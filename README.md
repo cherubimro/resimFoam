@@ -1,0 +1,86 @@
+# resimFoam
+
+**Minimal boundary-data extraction and re-simulation of 4D flow regions of
+interest** for OpenFOAM (v2512). GPLv3.
+
+Record the boundary data of a space-time window of a running simulation once;
+re-simulate the window interior at will — with the same or a different turbulence
+model, schemes, or interior mesh — at a small fraction of the source's storage and
+compute. Companion paper: *"Minimal boundary-data extraction for re-simulation of
+4D flow regions of interest"* (in preparation).
+
+## Status
+
+**v1.0-alpha** — box windows, both reconstruction modes, compile-verified.
+Runtime regression (R1: square-cylinder reference results; R2: swirl-generator
+showcase with a cylindrical window) is scheduled and pending cluster availability;
+until R1 passes, treat this tree as code-complete but not yet certified.
+v2 adds the cylindrical window region and the rotating-machinery showcase.
+
+## Components
+
+| piece | type | purpose |
+|---|---|---|
+| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-layer ghost band incl. interface flux (band mode); box region |
+| `resimValue` | fvPatchField (all types) | face-mode BC: table value + gradient arm, Catmull-Rom time interpolation, static-field support |
+| `resimPressure` | fvPatchScalarField | face-mode coupled pressure BC |
+| `resimTable`, `resimInletOutlet` | fvPatchFields | plain table / inlet-outlet variants (used by `resimInit`-generated cases) |
+| `resimBandConstraint` | fvOption (scalar+vector) | band mode: distance-based sponge constraint over the ghost-cell zone |
+| `resimInit` | application | builds the window (subset) case from the source mesh + store |
+| `tools/` | python | block-float quantizers with validated presets, static-field maker, store subsampler, validation harness |
+
+## Build
+
+```bash
+source <OpenFOAM-v2512>/etc/bashrc
+cd src/resimFoam && wmake libso
+cd ../../applications/resimInit/src && wmake
+```
+
+Solver linkage (recommended): add `-lresimFoam` (+ `-L$(FOAM_USER_LIBBIN)`) to your
+solver's `Make/options` and rebuild — this loads the library on every MPI rank at
+exec time. `libs (resimFoam)` in controlDict also works for serial/quick use; do
+not combine it with `LD_PRELOAD` of the same library (duplicate runtime-table
+registration).
+
+## Extraction example (controlDict.functions)
+
+```
+resimWindow
+{
+    type            resimExtract;
+    box             ( (x0 y0 z0) (x1 y1 z1) );
+    fields          ( U p k omega );
+    gradientFields  ( p k omega );
+    extractGradients true;
+    extractVectorGradients true;
+    vectorGradientFields ( U );
+    extractGhostCells true;    // band mode data (3 layers + phi)
+    nGhostLayers    3;
+    initialFields   ( );       // default; resim ICs come from source checkpoints
+    outputDir       "<store path>";
+    writeFormat     binary;
+    writeControl    timeStep;
+    writeInterval   1;
+    timeStart       <t0>;
+    timeEnd         <t1>;
+}
+```
+
+Keep **all** source checkpoints in the extraction interval (`purgeWrite 0`): they
+are the re-simulation initial conditions and the interior ground truth.
+
+## Provenance and robustness
+
+This tree is a clean import of the *validated* subset of a research codebase
+(space-time window studies on a square-cylinder LES at Re=22000, validated against
+Lyn 1995 LDV and Trias 2015 DNS; face mode to 22.2×/142× interior compression,
+band mode to 24.2×/48.4×). Hard-won parallel/AMI robustness rules are baked in —
+notably: initial-field extraction never constructs a live submesh as a side effect
+(on AMI-bearing meshes that corrupts cyclicAMI state and crashes later boundary
+evaluations); master-gathers use `globalIndex`; processor-cyclic patches are
+excluded from window exchanges; CI must smoke at production-like rank counts.
+
+## License
+
+GNU GPL v3 — see `COPYING`.

@@ -1,0 +1,419 @@
+/*---------------------------------------------------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     |
+    \\  /    A nd           | www.openfoam.com
+     \\/     M anipulation  |
+-------------------------------------------------------------------------------
+    Copyright (C) 2024 OpenFOAM Foundation
+-------------------------------------------------------------------------------
+License
+    This file is part of OpenFOAM.
+
+Class
+    Foam::functionObjects::resimExtract
+
+Group
+    grpFieldFunctionObjects
+
+Description
+    Function object to extract space-time window data during simulation.
+
+    Outputs:
+    - Subset mesh (once, at first write)
+    - Face-interpolated boundary values at each timestep
+
+    The face values are computed using linear interpolation between
+    adjacent cell centers, which is exact for OpenFOAM's cell-centered FVM.
+
+    Output structure:
+    \verbatim
+    outputDir/
+        constant/
+            polyMesh/           # Subset mesh files
+            boundaryData/
+                oldInternalFaces/
+                    points      # Face centres (for reference only)
+                    <time>/
+                        U       # Face-interpolated values
+                        p
+        <startTime>/            # Initial subset fields
+            U
+            p
+    \endverbatim
+
+Usage
+    \verbatim
+    resimExtract1
+    {
+        type            resimExtract;
+        libs            (resimFoam);
+
+        // Define extraction region (box or cylinder, fully internal to domain)
+        box             ((0.05 -0.25 0.01) (0.90 0.25 0.38));
+        // OR: cylinder  ((0.1 0.0 0.0) (0.65 0.0 0.0) 0.10);
+
+        outputDir       "../ufr2-02-subset"; // Output case directory
+        fields          (U);                // Fields for boundaryData (time-varying BC)
+        initialFields   (U p nut);          // Fields for initial conditions (optional)
+
+        // Optional: write format for boundary data
+        // Options: ascii, binary, deltaVarint
+        // Default: ascii
+        // deltaVarint provides ~2.7% compression ratio (vs raw binary)
+        writeFormat     deltaVarint;
+
+        // Optional: precision for deltaVarint (significant digits)
+        // Default: 6 (matches OpenFOAM's default writePrecision)
+        deltaVarintPrecision  6;
+
+        // Optional: compression (gzip) - ignored for deltaVarint
+        writeCompression on;
+
+        // Optional: encryption with libsodium (requires FOAM_USE_SODIUM=1 build)
+        // encrypt         true;
+        // publicKey       "base64-encoded-32-byte-public-key";
+
+        writeControl    timeStep;
+        writeInterval   1;
+    }
+    \endverbatim
+
+SourceFiles
+    resimExtract.C
+
+\*---------------------------------------------------------------------------*/
+
+#ifndef functionObjects_resimExtract_H
+#define functionObjects_resimExtract_H
+
+#include "fvMeshFunctionObject.H"
+#include "fvMeshSubset.H"
+#include "volFields.H"
+#include "globalIndex.H"
+#include "mapDistribute.H"
+#include "IOstreamOption.H"
+#include "extractionRegion.H"
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace Foam
+{
+namespace functionObjects
+{
+
+/*---------------------------------------------------------------------------*\
+                   Class resimExtract Declaration
+\*---------------------------------------------------------------------------*/
+
+class resimExtract
+:
+    public fvMeshFunctionObject
+{
+protected:
+
+    // Protected data
+
+        //- Extraction region (box or cylinder)
+        extractionRegion region_;
+
+        //- Output directory
+        fileName outputDir_;
+
+        //- Fields to extract for boundaryData (time-varying BC)
+        wordList fieldNames_;
+
+        //- Fields to extract for initial conditions (subset volume fields)
+        //  Defaults to fieldNames_ if not specified
+        wordList initialFieldNames_;
+
+        //- Extract gradients for specified fields (for pressure coupling)
+        bool extractGradients_;
+
+        //- List of fields for which to extract normal gradients
+        wordList gradientFieldNames_;
+
+        //- Option A (mode-3.5): extract per-component normal gradients of
+        //  named vector fields (e.g., U). Writes a vectorField at each face
+        //  whose i-th component is (grad(U_i) . n). Default false.
+        bool extractVectorGradients_;
+
+        //- List of vector fields for which to extract per-component normal
+        //  gradients. File written per timestep is "grad<fieldName>" (vector)
+        wordList vectorGradientFieldNames_;
+
+        //- Option A (mode-3.5, far-wake): extract the FULL velocity-gradient
+        //  tensor grad(U) (9 components) at oldInternalFaces, written per
+        //  timestep as "fullGrad<fieldName>" (tensor). This is a SUPERSET of
+        //  the normal-gradient vector: the BC recovers the directional
+        //  derivative d/dn = (fullGradU & n_outward) using its own outward
+        //  normal, so no sign baking is needed (the tensor is orientation-
+        //  independent). Heavier storage (tensor 72 B vs vector 24 B/face);
+        //  gate on whether far-wake u'v' fidelity actually needs the
+        //  tangential/cross terms. Independent of extractVectorGradients_ —
+        //  both may be on to compare. Default false.
+        bool extractFullGradientTensor_;
+
+        //- List of vector fields for which to extract the full gradient tensor
+        wordList fullGradientTensorFieldNames_;
+
+        //- Write format for boundary data (ascii or binary)
+        IOstreamOption::streamFormat writeFormat_;
+
+        //- Write compression for boundary data (compressed or uncompressed)
+        IOstreamOption::compressionType writeCompression_;
+
+        //- Use delta-varint codec for high-efficiency compression
+        bool useDeltaVarint_;
+
+        //- Use delta-varint-temporal codec for even higher compression
+        bool useDeltaVarintTemporal_;
+
+        //- Precision for delta-varint codec (number of significant digits)
+        label deltaVarintPrecision_;
+
+        //- Keyframe interval for DVZT (timesteps between keyframes)
+        label dvztKeyframeInterval_;
+
+        //- Previous timestep face values for DVZT temporal encoding
+        mutable HashTable<scalarField> prevScalarFields_;
+        mutable HashTable<vectorField> prevVectorFields_;
+
+        //- Enable encryption of boundary data
+        bool useEncryption_;
+
+        //- Public key for encryption (base64 encoded)
+        string publicKeyBase64_;
+
+        //- Mesh subset helper
+        autoPtr<fvMeshSubset> meshSubsetPtr_;
+
+        //- Whether subset has been initialized
+        bool subsetInitialized_;
+
+        //- Whether mesh has been written
+        bool meshWritten_;
+
+        //- Face indices of oldInternalFaces (in original mesh)
+        labelList oldInternalFaceIndices_;
+
+        //- Cell indices inside subset for each oldInternalFace
+        labelList faceCellsInside_;
+
+        //- Cell indices outside subset for each oldInternalFace
+        labelList faceCellsOutside_;
+
+        //- Interpolation weights for each face
+        scalarList faceWeights_;
+
+        //- Face centres for oldInternalFaces
+        vectorField faceCentres_;
+
+        //- List of extracted timestep names (precise strings)
+        wordList extractedTimesteps_;
+
+        // Parallel support data
+
+        //- Global index for combining face data across processors
+        autoPtr<globalIndex> globalFaceIndexPtr_;
+
+        //- Total number of boundary faces across all processors
+        label nGlobalFaces_;
+
+        //- Map for distributing "outside" cell data in parallel
+        //  For processor boundary faces where the outside cell is remote
+        autoPtr<mapDistribute> outsideCellMapPtr_;
+
+        //- Local indices of faces that need remote outside cell data
+        labelList remoteFaceIndices_;
+
+        //- Remote cell indices (in source processor numbering) needed for interpolation
+        labelList remoteCellIndices_;
+
+        //- Processor IDs for remote cells
+        labelList remoteCellProcs_;
+
+        //- Whether we have processor boundary faces crossing the extraction region
+        bool hasProcessorBoundaryFaces_;
+
+        //- Counter for timesteps since extraction started
+        label timestepCount_;
+
+        // Ghost cell support
+
+        //- Enable ghost cell data extraction
+        bool extractGhostCells_;
+
+        //- Number of ghost cell layers outside the extraction box
+        label nGhostLayers_;
+
+        //- Sorted unique ghost cell indices (original mesh, local processor)
+        labelList uniqueGhostCells_;
+
+        //- Ghost-interior face indices (faces between ghost and interior cells)
+        labelList ghostInteriorFaceIndices_;
+
+        //- Whether ghost cell centres have been written
+        bool ghostCellsWritten_;
+
+        //- Sort permutation: reorders gathered ghost data from per-processor
+        //  concatenation order to globally-sorted cell index order (parallel)
+        labelList ghostSortPermutation_;
+
+
+    // Protected Member Functions
+
+        //- Write FoamFile header (format defaults to ASCII for metadata/mesh)
+        void writeFoamFileHeader
+        (
+            Ostream& os,
+            const word& className,
+            const word& objectName,
+            IOstreamOption::streamFormat fmt = IOstreamOption::ASCII
+        ) const;
+
+        //- Initialize the mesh subset
+        void initializeSubset();
+
+        //- Initialize parallel communication structures
+        void initializeParallelComm();
+
+        //- Identify faces on processor boundaries that cross extraction region
+        void identifyProcessorBoundaryFaces
+        (
+            const labelList& cellsInBox
+        );
+
+        //- Gather face data to master processor
+        void gatherFaceDataToMaster
+        (
+            vectorField& allFaceCentres,
+            scalarField& allFaceWeights,
+            labelList& allFaceCellsInside,
+            labelList& allFaceCellsOutside
+        ) const;
+
+        //- Gather subset mesh to master and write combined mesh
+        void gatherAndWriteSubsetMesh();
+
+        //- Gather initial fields to master and write combined fields
+        void gatherAndWriteInitialFields();
+
+        //- Write subset mesh
+        void writeSubsetMesh();
+
+        //- Write initial fields (subset)
+        void writeInitialFields();
+
+        //- Write boundary data for current time
+        void writeBoundaryData();
+
+        //- Write ghost cell data for current time
+        void writeGhostCellData();
+
+        //- Update metadata with timestep list (called at end)
+        void updateMetadataTimesteps();
+
+        //- Interpolate field to face values (handles parallel)
+        template<class Type>
+        tmp<Field<Type>> interpolateToFaces
+        (
+            const GeometricField<Type, fvPatchField, volMesh>& vf
+        ) const;
+
+        //- Gather interpolated field values to master
+        template<class Type>
+        tmp<Field<Type>> gatherFieldToMaster
+        (
+            const Field<Type>& localField
+        ) const;
+
+        //- Write field to file in OpenFOAM format
+        template<class Type>
+        void writeField
+        (
+            const fileName& dir,
+            const word& fieldName,
+            const Field<Type>& field
+        ) const;
+
+        //- Compute normal gradient at extraction boundary faces
+        //  Returns field of (grad(phi) dot n) for each face
+        tmp<scalarField> computeNormalGradient
+        (
+            const volScalarField& field
+        ) const;
+
+        //- Compute per-component normal gradient of a vector field at
+        //  extraction boundary faces. Returns a vectorField where component
+        //  i at face f is (grad(U_i) . n_f). Option A (mode-3.5).
+        tmp<vectorField> computeNormalGradientVector
+        (
+            const volVectorField& field
+        ) const;
+
+        //- Compute the FULL velocity-gradient tensor grad(U) at the
+        //  extraction boundary faces: fvc::grad(field) interpolated to the
+        //  oldInternalFaces using the same inside/outside face weights as the
+        //  field extraction. Returns a tensorField (9 comp) per face. Option A
+        //  (mode-3.5, far-wake). Orientation-independent — sign handled by the
+        //  BC's own outward normal when it forms (fullGradU & n).
+        tmp<tensorField> computeFullGradientTensor
+        (
+            const volVectorField& field
+        ) const;
+
+
+private:
+
+        //- No copy construct
+        resimExtract(const resimExtract&) = delete;
+
+        //- No copy assignment
+        void operator=(const resimExtract&) = delete;
+
+
+public:
+
+    //- Runtime type information
+    TypeName("resimExtract");
+
+
+    // Constructors
+
+        //- Construct from Time and dictionary
+        resimExtract
+        (
+            const word& name,
+            const Time& runTime,
+            const dictionary& dict
+        );
+
+
+    //- Destructor - writes final metadata
+    virtual ~resimExtract();
+
+
+    // Member Functions
+
+        //- Read the dictionary
+        virtual bool read(const dictionary& dict);
+
+        //- Execute (called at each time step)
+        virtual bool execute();
+
+        //- Write (called at write intervals)
+        virtual bool write();
+};
+
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+} // End namespace functionObjects
+} // End namespace Foam
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+#endif
+
+// ************************************************************************* //

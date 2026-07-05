@@ -1,0 +1,12 @@
+codec/deltaVarintCodec.C
+codec/deltaVarintTemporalCodec.C
+codec/zstdWrapper.C
+interpolation/spatialInterpolation2D/spatialInterpolation2D.C
+fvPatchFields/resimTable/resimTableFvPatchFields.C
+fvPatchFields/resimValue/resimValueFvPatchFields.C
+fvPatchFields/resimInletOutlet/resimInletOutletFvPatchFields.C
+fvPatchFields/resimPressure/resimPressureFvPatchScalarField.C
+extraction/resimExtract/resimExtract.C
+fvOptions/resimBandConstraint/resimBandConstraints.C
+
+LIB = $(FOAM_USER_LIBBIN)/libresimFoam
