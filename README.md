@@ -11,11 +11,11 @@ compute. Companion paper: *"Minimal boundary-data extraction for re-simulation o
 
 ## Status
 
-**v1.0-alpha** — box windows, both reconstruction modes, compile-verified.
+**v1.0-alpha** — box AND cylinder windows, both reconstruction modes, compile-verified.
 Runtime regression (R1: square-cylinder reference results; R2: swirl-generator
 showcase with a cylindrical window) is scheduled and pending cluster availability;
 until R1 passes, treat this tree as code-complete but not yet certified.
-v2 adds the cylindrical window region and the rotating-machinery showcase.
+The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 
 ## Components
 
