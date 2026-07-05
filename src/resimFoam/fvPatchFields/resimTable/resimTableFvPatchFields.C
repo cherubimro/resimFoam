@@ -19,8 +19,8 @@ License
 
 namespace Foam
 {
-    makePatchTypeFieldTypedefs(resimFoam);
-    makePatchFields(resimFoam);
+    makePatchTypeFieldTypedefs(resimTable);
+    makePatchFields(resimTable);
 }
 
 // ************************************************************************* //

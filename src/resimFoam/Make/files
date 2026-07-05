@@ -1,6 +1,7 @@
 codec/deltaVarintCodec.C
 codec/deltaVarintTemporalCodec.C
 codec/zstdWrapper.C
+codec/sodiumCrypto.C
 interpolation/spatialInterpolation2D/spatialInterpolation2D.C
 fvPatchFields/resimTable/resimTableFvPatchFields.C
 fvPatchFields/resimValue/resimValueFvPatchFields.C
