@@ -32,47 +32,24 @@ namespace Foam
 
 struct extractionRegion
 {
-    enum Type { BOX, CYLINDER };
+    enum Type { BOX };
 
     Type type;
-    point p1, p2;      // box: min/max corners. cylinder: axis endpoints
-    scalar radius;     // cylinder only
-
-    // Computed for cylinder
-    vector axis;       // p2 - p1 (unnormalized)
-    scalar lengthSq;   // magSqr(axis)
+    point p1, p2;      // box: min/max corners
 
     extractionRegion()
     :
         type(BOX),
         p1(Zero),
-        p2(Zero),
-        radius(0),
-        axis(Zero),
-        lengthSq(0)
+        p2(Zero)
     {}
 
     void init()
-    {
-        if (type == CYLINDER)
-        {
-            axis = p2 - p1;
-            lengthSq = magSqr(axis);
-        }
-    }
+    {}
 
     bool contains(const point& pt) const
     {
-        if (type == BOX)
-        {
-            return boundBox(p1, p2).contains(pt);
-        }
-        // Cylinder: project onto axis, check axial + radial bounds
-        vector d = pt - p1;
-        scalar t = (d & axis) / lengthSq;
-        if (t < -SMALL || t > 1 + SMALL) return false;
-        vector proj = d - t * axis;
-        return magSqr(proj) <= radius * radius;
+        return boundBox(p1, p2).contains(pt);
     }
 
     point centre() const
@@ -82,7 +59,7 @@ struct extractionRegion
 
     word typeName() const
     {
-        return (type == BOX) ? "box" : "cylinder";
+        return "box";
     }
 };
 

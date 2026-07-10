@@ -1824,11 +1824,6 @@ int main(int argc, char *argv[])
                 pRefPoint = 0.5 * (metadata.get<vector>("boxMin")
                     + metadata.get<vector>("boxMax"));
             }
-            else if (metadata.found("cylinderPoint1"))
-            {
-                pRefPoint = 0.5 * (metadata.get<vector>("cylinderPoint1")
-                    + metadata.get<vector>("cylinderPoint2"));
-            }
 
             // Add pRefPoint to PIMPLE subdictionary (most common for incompressible)
             if (fvSolutionDict.found("PIMPLE"))
@@ -1952,7 +1947,7 @@ int main(int argc, char *argv[])
 
     if (needToCreateMesh)
     {
-        // Read extraction region parameters (box or cylinder)
+        // Read extraction region parameters (box)
         extractionRegion region;
 
         // Determine which dictionary has the region definition
@@ -1973,18 +1968,11 @@ int main(int argc, char *argv[])
             region.p1 = regionDict.get<vector>("boxMin");
             region.p2 = regionDict.get<vector>("boxMax");
         }
-        else if (regionType == "cylinder")
-        {
-            region.type = extractionRegion::CYLINDER;
-            region.p1 = regionDict.get<vector>("cylinderPoint1");
-            region.p2 = regionDict.get<vector>("cylinderPoint2");
-            region.radius = regionDict.get<scalar>("cylinderRadius");
-        }
         else
         {
             FatalErrorInFunction
                 << "Unknown regionType '" << regionType << "'" << nl
-                << "Valid types: box, cylinder"
+                << "Valid types: box"
                 << exit(FatalError);
         }
         region.init();
@@ -1993,11 +1981,6 @@ int main(int argc, char *argv[])
         if (region.type == extractionRegion::BOX)
         {
             Info<< " " << region.p1 << " to " << region.p2;
-        }
-        else
-        {
-            Info<< " axis " << region.p1 << " to " << region.p2
-                << " R=" << region.radius;
         }
         Info<< endl;
 
