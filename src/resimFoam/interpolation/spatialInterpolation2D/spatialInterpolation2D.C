@@ -642,6 +642,67 @@ Foam::spatialInterpolation2D::spatialInterpolation2D
         }
     }
 
+    // Exact-subset fast path: every target point coincides (within
+    // pointTol) with some source point — the case for same-mesh window
+    // replay under any parallel decomposition or store ordering.  Gather
+    // directly by index: geometric interpolation on a CLOSED surface
+    // mixes opposite sides (tangential components cancel).
+    {
+        treeBoundBox obb(srcPoints);
+        obb.grow(1e-3*obb.mag() + SMALL);
+
+        indexedOctree<treeDataPoint> tree
+        (
+            treeDataPoint(srcPoints),
+            obb,
+            8,
+            10,
+            3.0
+        );
+
+        const scalar matchTol = 100*max(pointTol, SMALL);
+
+        labelList exactMap(nTgtPoints_, -1);
+        bool allExact = (nTgtPoints_ > 0);
+
+        forAll(tgtPoints, ti)
+        {
+            const pointIndexHit hit =
+                tree.findNearest(tgtPoints[ti], sqr(matchTol));
+
+            if
+            (
+                hit.hit()
+             && mag(srcPoints[hit.index()] - tgtPoints[ti]) <= matchTol
+            )
+            {
+                exactMap[ti] = hit.index();
+            }
+            else
+            {
+                allExact = false;
+                break;
+            }
+        }
+
+        if (allExact)
+        {
+            mode_ = interpMode::AREA_WEIGHTED;  // reuse the gather path
+            sourceIndices_.setSize(nTgtPoints_);
+            weights_.setSize(nTgtPoints_);
+            forAll(exactMap, ti)
+            {
+                sourceIndices_[ti] = labelList(1, exactMap[ti]);
+                weights_[ti] = scalarList(1, scalar(1));
+            }
+
+            Info<< "spatialInterpolation2D: exact-subset direct map ("
+                << nTgtPoints_ << " of " << nSrcPoints_
+                << " source points)" << endl;
+            return;
+        }
+    }
+
     if (nTgtPoints_ > nSrcPoints_)
     {
         // Refinement: use barycentric interpolation
