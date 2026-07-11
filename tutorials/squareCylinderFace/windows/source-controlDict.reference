@@ -1,0 +1,109 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2512                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      controlDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+application     pimpleFoam;
+
+startFrom       startTime;
+
+startTime       1.0004;
+
+stopAt          endTime;
+
+endTime         1.002;
+
+// Fixed time step for exact field matching (no time interpolation)
+deltaT          2e-04;
+
+writeControl    timeStep;
+writeInterval   1;
+
+//writeControl    runTime;
+//writeInterval   0.5;
+
+purgeWrite      0;
+
+writeFormat     binary;
+
+writePrecision  6;
+
+writeCompression off;
+
+timeFormat      general;
+
+timePrecision   6;
+
+runTimeModifiable yes;
+
+// Disable adjustTimeStep to ensure exact timestep matching for reconstruction
+adjustTimeStep    no;
+
+maxCo             0.5;
+
+maxDeltaT         2.0e-3;
+
+functions
+{
+    fieldAverage1
+    {
+        type            fieldAverage;
+        libs            (fieldFunctionObjects);
+        enabled         true;
+        writeControl    writeTime;
+        fields
+        (
+            U
+            {
+                mean        on;
+                prime2Mean  on;
+                base        time;
+            }
+
+            p
+            {
+                mean        on;
+                prime2Mean  on;
+                base        time;
+            }
+        );
+    }
+
+    // Extract downstream cube-shaped window for reconstruction testing
+    extractSubset
+    {
+        type            resimExtract;
+        libs            (resimFoam);
+
+        // Cube-shaped bounding box downstream of cylinder
+        // Domain: x in [-0.4, 0.96], y in [-0.28, 0.28], z in [0, 0.392]
+        // Cylinder at origin with D=0.04
+        // Cube ~0.35m side: x in [0.10, 0.45], y in [-0.175, 0.175], z in [0.02, 0.37]
+        box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));
+
+        outputDir       "../ufr2-02-400k-subset";  // Output subset case directory
+        fields          (U p nut);                 // Fields to extract
+
+        // Time window for extraction (must be within global simulation [0, 10])
+        timeStart       1;
+        timeEnd         6;
+
+        writeControl    timeStep;
+        writeInterval   1;                         // Extract every timestep
+    }
+}
+
+
+// ************************************************************************* //

@@ -1,0 +1,49 @@
+// resimFoam 4D window — extraction functionObject (cubic/box window)
+// Add this block under functions{} in the SOURCE case system/controlDict.
+// Geometry below matches tutorials/squareCylinderFace/case:
+//   domain x[-0.4,0.96] y[-0.28,0.28] z[0,0.392], square cylinder D=0.04 at origin.
+//
+// NOTE: resimExtract force-sets pRefPoint/pRefValue in fvSolution to the box
+// centre. If the window interior contains an energetic vortex core, move the
+// reference to a wall-adjacent quiet point afterwards (see Runbook, trap T4).
+
+extract4DWindow
+{
+    type            resimExtract;
+    libs            (resimFoam);
+
+    // ---- when to sample (standard functionObject controls) ----
+    writeControl    timeStep;
+    writeInterval   1;          // every step; >1 needs allowTimeInterpolation
+                                // on the consumer side (mode-2/3 support cubic)
+    timeStart       1.0;
+    timeEnd         6.0;
+
+    // ---- where (box window, ~0.35 m cube downstream of the cylinder) ----
+    box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));
+
+    // ---- what ----
+    outputDir       "../sqc-subset";
+    fields          (U p nut);      // rim-face tables (all modes)
+    initialFields   (U p nut);      // interior snapshot for resimInit
+
+    // mode-1 (ghost band) and mode-2 (band + sponge) consume the band store:
+    extractGhostCells true;
+    nGhostLayers    3;              // 3 layers: strict-0 minimum store {U,p,nut}
+
+    // mode-3 (mixed rim BCs) additionally needs stored gradients:
+    extractGradients        true;
+    gradientFields          (p);    // -> gradp tables for resimPressure
+    extractVectorGradients  true;
+    vectorGradientFields    (U);    // -> gradU tables for resimValue refGrad
+
+    // ---- storage formats (optional) ----
+    writeFormat     ascii;          // ascii | binary | deltaVarint (dvz)
+                                    //       | deltaVarintTemporal (dvzt)
+    // deltaVarintPrecision  6;     // significant digits for dvz/dvzt
+    // dvztKeyframeInterval  20;    // keyframe spacing for dvzt
+    // writeCompression      on;    // gzip on ascii/binary (ignored for dvz/dvzt;
+                                    //  zstd on dvz/dvzt is compile-time FOAM_USE_ZSTD)
+    // encrypt   true;              // libsodium sealed box (FOAM_USE_SODIUM)
+    // publicKey "<base64 32-byte key>";
+}

@@ -1,0 +1,52 @@
+// resimFoam 4D window — mode-2: ghost-cell band with sponge blending
+// Place in <subset>/system/fvOptions. Requires a subset built with
+//   resimInit -sourceCase <src> -ghostCells -nGhostLayers 3 ...
+// (resimInit writes the ghostCells cellZone into the subset mesh, and the
+//  extraction must have been run with extractGhostCells true;).
+//
+// Values below are the production-validated recipe (square cylinder LES and
+// the swirl case on the extend branch). Beware the code defaults differ:
+// spongeProfile default is cubicHermite and spongeMinWeight default is 0.0 —
+// spell them out.
+//
+// Row replacement in the band: diag=alpha, off-diag=0,
+//   rhs = alpha * ( w(d)*x_store + (1-w(d))*x_num ),  w(d)=max(0.3, 1-d/0.010)
+
+ghostU
+{
+    type            vectorResimBandConstraint;
+    selectionMode   cellZone;
+    cellZone        ghostCells;
+    dataDir         "constant/boundaryData";
+    fields          ( U );
+    allowTimeInterpolation true;
+    timeInterpolationScheme cubic;
+    sponge          true;
+    spongeThickness 0.010;
+    spongeProfile   linear;
+    spongeMinWeight 0.3;
+}
+
+ghostP
+{
+    type            scalarResimBandConstraint;
+    selectionMode   cellZone;
+    cellZone        ghostCells;
+    dataDir         "constant/boundaryData";
+    fields          ( p );
+    allowTimeInterpolation true;
+    timeInterpolationScheme cubic;
+    sponge          true;
+    spongeThickness 0.010;
+    spongeProfile   linear;
+    spongeMinWeight 0.3;
+}
+
+// Transported-turbulence models (e.g. k-omega SST-SAS on the extend branch)
+// add the transported fields the same way:
+//   ghostK     { type scalarResimBandConstraint; ... fields ( k );     ... }
+//   ghostOmega { type scalarResimBandConstraint; ... fields ( omega ); ... }
+
+// mode-1 functional replay (pure band pinning, no blending) is this same
+// constraint with:   sponge false;
+// mode-1 STRICT-0 (bit-exact) is a different pipeline — see ../mode1-ghost/.

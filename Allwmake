@@ -1,0 +1,7 @@
+#!/bin/sh
+cd "${0%/*}" || exit
+# resimFoam 4D window: library + init utility + precise (strict-0) solver
+wmake libso src/resimFoam || exit 1
+wmake applications/resimInit/src || exit 1
+wmake applications/pimpleFoamPrecise || exit 1
+echo "resimFoam: build complete"

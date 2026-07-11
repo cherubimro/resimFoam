@@ -1,0 +1,868 @@
+/*---------------------------------------------------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     |
+    \\  /    A nd           |
+     \\/     M anipulation  |
+-------------------------------------------------------------------------------
+Description
+    Direct solver wrapper using PETSc MUMPS for OpenFOAM's lduMatrix.
+    Converts ldu format to PETSc AIJ and solves with MUMPS direct factorization.
+    Ghost cells are pinned as Dirichlet (identity rows).
+
+    Supports both serial (PETSC_COMM_SELF) and MPI-parallel MUMPS.
+    In parallel mode, rank 0 owns all matrix rows and provides all data;
+    MUMPS distributes the factorization across ranks via ScaLAPACK.
+
+\*---------------------------------------------------------------------------*/
+
+#ifndef directSolve_H
+#define directSolve_H
+
+#include <petscksp.h>
+#include <fenv.h>
+#include "lduMatrix.H"
+#include "lduAddressing.H"
+#include "scalarField.H"
+#include "labelList.H"
+#include "boolList.H"
+
+namespace Foam
+{
+
+// Concrete lduAddressing with stored owner/neighbour lists.
+// Used to create a reduced-size addressing from source mesh faces
+// that connect cells within the sourceCellMap subset.
+class ReducedAddressing
+:
+    public lduAddressing
+{
+    labelList lower_;
+    labelList upper_;
+
+public:
+
+    ReducedAddressing
+    (
+        label nCells,
+        const labelList& lower,
+        const labelList& upper
+    )
+    :
+        lduAddressing(nCells),
+        lower_(lower),
+        upper_(upper)
+    {}
+
+    virtual ~ReducedAddressing() = default;
+
+    const labelUList& lowerAddr() const { return lower_; }
+    const labelUList& upperAddr() const { return upper_; }
+
+    const labelUList& patchAddr(const label) const
+    {
+        static const labelList empty;
+        return empty;
+    }
+
+    const lduSchedule& patchSchedule() const
+    {
+        static const lduSchedule empty;
+        return empty;
+    }
+};
+
+
+class DirectSolver
+{
+    Mat A_;
+    KSP ksp_;
+    Vec b_, x_;
+    bool initialized_;
+    bool symmetric_;
+    bool matrixDirty_;  // true when matrix values changed, needs re-factorization
+    label nRows_;
+
+    // MPI communicator and rank info
+    MPI_Comm comm_;
+    PetscMPIInt commRank_;
+    PetscMPIInt commSize_;
+
+    // Per-row non-zero counts for preallocation
+    labelList dNnz_;  // diagonal block
+    labelList oNnz_;  // off-diagonal block (always 0 for sequential)
+
+    // Direct CSR index maps (avoid MatSetValues overhead)
+    labelList diagIdx_;       // CSR value index for diagonal of each row
+    labelList faceUpperIdx_;  // CSR value index for upper[f] (row=owner, col=neighbour)
+    labelList faceLowerIdx_;  // CSR value index for lower[f] (row=neighbour, col=owner)
+
+    word tag_;
+
+public:
+
+    DirectSolver(bool symmetric, MPI_Comm comm = PETSC_COMM_SELF)
+    :
+        A_(nullptr),
+        ksp_(nullptr),
+        b_(nullptr),
+        x_(nullptr),
+        initialized_(false),
+        symmetric_(symmetric),
+        matrixDirty_(true),
+        nRows_(0),
+        comm_(comm),
+        commRank_(0),
+        commSize_(1),
+        tag_("unknown")
+    {
+        MPI_Comm_rank(comm_, &commRank_);
+        MPI_Comm_size(comm_, &commSize_);
+    }
+
+    ~DirectSolver()
+    {
+        destroy();
+    }
+
+    void setTag(const word& t) { tag_ = t; }
+
+    // Explicit cleanup (call before PetscFinalize)
+    void destroy()
+    {
+        if (ksp_) { KSPDestroy(&ksp_); ksp_ = nullptr; }
+        if (A_) { MatDestroy(&A_); A_ = nullptr; }
+        if (b_) { VecDestroy(&b_); b_ = nullptr; }
+        if (x_) { VecDestroy(&x_); x_ = nullptr; }
+        initialized_ = false;
+    }
+
+    // Build sparsity pattern and configure MUMPS solver.
+    // Called once at startup (or when mesh changes).
+    // For parallel mode (commSize_ > 1): addr and nCells must be the
+    // full (non-decomposed) mesh data on rank 0.  nCells must be the
+    // same global value on all ranks.
+    void initPattern(
+        const lduAddressing& addr,
+        label nCells
+    )
+    {
+        nRows_ = nCells;
+
+        if (commSize_ == 1)
+        {
+            // ============================================================
+            // Serial path (unchanged)
+            // ============================================================
+            const labelUList& owner = addr.lowerAddr();
+            const labelUList& neighbour = addr.upperAddr();
+            const label nFaces = owner.size();
+
+            // Count non-zeros per row: 1 (diagonal) + off-diag connections
+            dNnz_.setSize(nRows_, 1);  // at least the diagonal
+            for (label f = 0; f < nFaces; f++)
+            {
+                dNnz_[owner[f]]++;
+                dNnz_[neighbour[f]]++;
+            }
+
+            // Create matrix
+            MatCreate(PETSC_COMM_SELF, &A_);
+            MatSetSizes(A_, nRows_, nRows_, nRows_, nRows_);
+            MatSetType(A_, MATSEQAIJ);
+            MatSeqAIJSetPreallocation(A_, 0, dNnz_.cdata());
+            MatSetOption(A_, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE);
+
+            // Preallocate with zero values to establish sparsity pattern
+            for (label row = 0; row < nRows_; row++)
+            {
+                PetscInt r = row;
+                PetscScalar v = 0.0;
+                MatSetValues(A_, 1, &r, 1, &r, &v, INSERT_VALUES);
+            }
+            for (label f = 0; f < nFaces; f++)
+            {
+                PetscInt o = owner[f];
+                PetscInt n = neighbour[f];
+                PetscScalar v = 0.0;
+                MatSetValues(A_, 1, &o, 1, &n, &v, INSERT_VALUES);
+                MatSetValues(A_, 1, &n, 1, &o, &v, INSERT_VALUES);
+            }
+            MatAssemblyBegin(A_, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(A_, MAT_FINAL_ASSEMBLY);
+
+            // Create vectors
+            VecCreateSeq(PETSC_COMM_SELF, nRows_, &b_);
+            VecCreateSeq(PETSC_COMM_SELF, nRows_, &x_);
+
+            // Create KSP with PREONLY + MUMPS
+            KSPCreate(PETSC_COMM_SELF, &ksp_);
+            KSPSetOperators(ksp_, A_, A_);
+            KSPSetType(ksp_, KSPPREONLY);
+
+            PC pc;
+            KSPGetPC(ksp_, &pc);
+
+            if (symmetric_)
+            {
+                PCSetType(pc, PCCHOLESKY);
+            }
+            else
+            {
+                PCSetType(pc, PCLU);
+            }
+            PCFactorSetMatSolverType(pc, MATSOLVERMUMPS);
+
+            // Don't call KSPSetUp here — the matrix has zero values at this point.
+            // KSPSetUp will be called automatically by the first KSPSolve after
+            // actual matrix values are set.
+            // KSPSetUp will be called automatically by the first KSPSolve after
+            // actual matrix values are set.
+
+            // --- Build CSR index maps for direct array access ---
+            // This avoids per-element MatSetValues (hash lookups + debug assertions)
+            const PetscInt* ia;   // row pointers
+            const PetscInt* ja;   // column indices
+            PetscBool done;
+            MatGetRowIJ(A_, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+
+            // Map diagonal entries
+            diagIdx_.setSize(nRows_);
+            for (label row = 0; row < nRows_; row++)
+            {
+                for (PetscInt k = ia[row]; k < ia[row + 1]; k++)
+                {
+                    if (ja[k] == row)
+                    {
+                        diagIdx_[row] = k;
+                        break;
+                    }
+                }
+            }
+
+            // Map face entries: upper[f] at (owner, neighbour), lower[f] at (neighbour, owner)
+            faceUpperIdx_.setSize(nFaces);
+            faceLowerIdx_.setSize(nFaces);
+            for (label f = 0; f < nFaces; f++)
+            {
+                PetscInt o = owner[f];
+                PetscInt n = neighbour[f];
+
+                // Find column n in row o
+                for (PetscInt k = ia[o]; k < ia[o + 1]; k++)
+                {
+                    if (ja[k] == n)
+                    {
+                        faceUpperIdx_[f] = k;
+                        break;
+                    }
+                }
+                // Find column o in row n
+                for (PetscInt k = ia[n]; k < ia[n + 1]; k++)
+                {
+                    if (ja[k] == o)
+                    {
+                        faceLowerIdx_[f] = k;
+                        break;
+                    }
+                }
+            }
+
+            MatRestoreRowIJ(A_, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+
+            initialized_ = true;
+
+            Info<< "DirectSolver::initPattern: " << nRows_ << " rows, "
+                << nFaces << " internal faces, "
+                << (symmetric_ ? "Cholesky" : "LU") << " + MUMPS" << endl;
+        }
+        else
+        {
+            // ============================================================
+            // Parallel MUMPS path: rank 0 owns all rows, others own 0.
+            // MUMPS distributes factorization across all ranks.
+            // ============================================================
+            const PetscInt localRows = (commRank_ == 0) ? nRows_ : 0;
+
+            // Count non-zeros per row (rank 0 only)
+            label nFaces = 0;
+            const labelUList* ownerPtr = nullptr;
+            const labelUList* neighbourPtr = nullptr;
+            if (commRank_ == 0)
+            {
+                ownerPtr = &addr.lowerAddr();
+                neighbourPtr = &addr.upperAddr();
+                nFaces = ownerPtr->size();
+
+                dNnz_.setSize(nRows_, 1);
+                for (label f = 0; f < nFaces; f++)
+                {
+                    dNnz_[(*ownerPtr)[f]]++;
+                    dNnz_[(*neighbourPtr)[f]]++;
+                }
+            }
+
+            // Create distributed matrix (collective)
+            MatCreate(comm_, &A_);
+            MatSetSizes(A_, localRows, localRows, nRows_, nRows_);
+            MatSetType(A_, MATAIJ);
+
+            if (commRank_ == 0)
+            {
+                MatMPIAIJSetPreallocation(A_, 0, dNnz_.cdata(), 0, nullptr);
+            }
+            else
+            {
+                MatMPIAIJSetPreallocation(A_, 0, nullptr, 0, nullptr);
+            }
+            MatSetOption(A_, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE);
+
+            // Rank 0: fill sparsity pattern via MatSetValues
+            if (commRank_ == 0)
+            {
+                const labelUList& owner = *ownerPtr;
+                const labelUList& neighbour = *neighbourPtr;
+
+                for (label row = 0; row < nRows_; row++)
+                {
+                    PetscInt r = row;
+                    PetscScalar v = 0.0;
+                    MatSetValues(A_, 1, &r, 1, &r, &v, INSERT_VALUES);
+                }
+                for (label f = 0; f < nFaces; f++)
+                {
+                    PetscInt o = owner[f];
+                    PetscInt n = neighbour[f];
+                    PetscScalar v = 0.0;
+                    MatSetValues(A_, 1, &o, 1, &n, &v, INSERT_VALUES);
+                    MatSetValues(A_, 1, &n, 1, &o, &v, INSERT_VALUES);
+                }
+            }
+
+            // Collective assembly
+            MatAssemblyBegin(A_, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(A_, MAT_FINAL_ASSEMBLY);
+
+            // Create distributed vectors (collective)
+            VecCreateMPI(comm_, localRows, nRows_, &b_);
+            VecCreateMPI(comm_, localRows, nRows_, &x_);
+
+            // Create KSP with PREONLY + MUMPS (collective)
+            KSPCreate(comm_, &ksp_);
+            KSPSetOperators(ksp_, A_, A_);
+            KSPSetType(ksp_, KSPPREONLY);
+
+            PC pc;
+            KSPGetPC(ksp_, &pc);
+
+            if (symmetric_)
+            {
+                PCSetType(pc, PCCHOLESKY);
+            }
+            else
+            {
+                PCSetType(pc, PCLU);
+            }
+            PCFactorSetMatSolverType(pc, MATSOLVERMUMPS);
+
+            // Set MUMPS ICNTL parameters for reproducibility.
+            // Must call PCFactorSetUpMatSolverType first to create
+            // the MUMPS factor matrix, then set ICNTLs on it.
+            PCFactorSetUpMatSolverType(pc);
+            {
+                Mat F;
+                PCFactorGetMatrix(pc, &F);
+                // ICNTL(13)=1: disable ScaLAPACK on root node.
+                // Forces sequential dense factorization of the root
+                // front, eliminating non-determinism from parallel
+                // dense operations.
+                MatMumpsSetIcntl(F, 13, 1);
+            }
+
+            // --- Build CSR index maps on rank 0 (from diagonal block) ---
+            // Since rank 0 owns all rows, the diagonal block of the
+            // MPIAIJ matrix IS the full matrix.
+            if (commRank_ == 0)
+            {
+                const labelUList& owner = *ownerPtr;
+                const labelUList& neighbour = *neighbourPtr;
+
+                Mat Ad;
+                MatMPIAIJGetSeqAIJ(A_, &Ad, NULL, NULL);
+
+                const PetscInt* ia;
+                const PetscInt* ja;
+                PetscBool done;
+                MatGetRowIJ(Ad, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+
+                // Map diagonal entries
+                diagIdx_.setSize(nRows_);
+                for (label row = 0; row < nRows_; row++)
+                {
+                    for (PetscInt k = ia[row]; k < ia[row + 1]; k++)
+                    {
+                        if (ja[k] == row)
+                        {
+                            diagIdx_[row] = k;
+                            break;
+                        }
+                    }
+                }
+
+                // Map face entries
+                faceUpperIdx_.setSize(nFaces);
+                faceLowerIdx_.setSize(nFaces);
+                for (label f = 0; f < nFaces; f++)
+                {
+                    PetscInt o = owner[f];
+                    PetscInt n = neighbour[f];
+
+                    for (PetscInt k = ia[o]; k < ia[o + 1]; k++)
+                    {
+                        if (ja[k] == n)
+                        {
+                            faceUpperIdx_[f] = k;
+                            break;
+                        }
+                    }
+                    for (PetscInt k = ia[n]; k < ia[n + 1]; k++)
+                    {
+                        if (ja[k] == o)
+                        {
+                            faceLowerIdx_[f] = k;
+                            break;
+                        }
+                    }
+                }
+
+                MatRestoreRowIJ(Ad, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+            }
+
+            initialized_ = true;
+
+            if (commRank_ == 0)
+            {
+                Info<< "DirectSolver::initPattern: " << nRows_ << " rows, "
+                    << nFaces << " internal faces, "
+                    << (symmetric_ ? "Cholesky" : "LU") << " + MUMPS"
+                    << " (MPI-parallel, " << commSize_ << " ranks)" << endl;
+            }
+        }
+    }
+
+    // Solve A*x = b with ghost rows as Dirichlet.
+    // Ghost cells get identity rows; interior cells get ldu coefficients.
+    // The RHS for interior rows is: source - sum(A_IG * x_G)
+    // (ghost coupling moved to RHS).
+    void solve(
+        const scalarField& diag,
+        const scalarField& upper,
+        const scalarField& lower,
+        const scalarField& source,
+        scalarField& psi,
+        const labelList& ghostCellIds,
+        const boolList& isGhost,
+        const lduAddressing& addr,
+        label nCells
+    )
+    {
+        if (!initialized_)
+        {
+            FatalErrorInFunction
+                << "DirectSolver not initialized. Call initPattern() first."
+                << exit(FatalError);
+        }
+
+        const labelUList& owner = addr.lowerAddr();
+        const labelUList& neighbour = addr.upperAddr();
+        const label nFaces = owner.size();
+
+        if (commSize_ == 1)
+        {
+            // ============================================================
+            // Serial path (unchanged)
+            // ============================================================
+
+            // --- Direct CSR array access (avoid MatSetValues overhead) ---
+            PetscScalar* aArray;
+            MatSeqAIJGetArray(A_, &aArray);
+
+            // Zero all entries
+            const PetscInt* ia;
+            const PetscInt* ja;
+            PetscBool done;
+            MatGetRowIJ(A_, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+            const PetscInt nnz = ia[nCells];
+            for (PetscInt k = 0; k < nnz; k++)
+            {
+                aArray[k] = 0.0;
+            }
+            MatRestoreRowIJ(A_, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+
+            // Set diagonal entries
+            for (label row = 0; row < nCells; row++)
+            {
+                aArray[diagIdx_[row]] = isGhost[row] ? 1.0 : diag[row];
+            }
+
+            // Set off-diagonal entries for interior-interior faces
+            for (label f = 0; f < nFaces; f++)
+            {
+                if (!isGhost[owner[f]] && !isGhost[neighbour[f]])
+                {
+                    aArray[faceUpperIdx_[f]] = upper[f];
+                    aArray[faceLowerIdx_[f]] = lower[f];
+                }
+            }
+
+            MatSeqAIJRestoreArray(A_, &aArray);
+
+            // Signal that values changed (but pattern is same)
+            MatAssemblyBegin(A_, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(A_, MAT_FINAL_ASSEMBLY);
+            matrixDirty_ = true;
+
+            // --- Set RHS ---
+            PetscScalar* bArray;
+            VecGetArray(b_, &bArray);
+
+            for (label row = 0; row < nCells; row++)
+            {
+                if (isGhost[row])
+                {
+                    // Ghost: RHS = ghost value (Dirichlet)
+                    bArray[row] = psi[row];
+                }
+                else
+                {
+                    // Interior: source - A_IG * x_G
+                    bArray[row] = source[row];
+                }
+            }
+
+            // Move ghost coupling to RHS for interior cells
+            for (label f = 0; f < nFaces; f++)
+            {
+                label o = owner[f];
+                label n = neighbour[f];
+
+                if (!isGhost[o] && isGhost[n])
+                {
+                    // Owner is interior, neighbour is ghost
+                    bArray[o] -= upper[f] * psi[n];
+                }
+                else if (isGhost[o] && !isGhost[n])
+                {
+                    // Owner is ghost, neighbour is interior
+                    bArray[n] -= lower[f] * psi[o];
+                }
+            }
+
+            VecRestoreArray(b_, &bArray);
+
+            // --- Set initial guess from psi ---
+            PetscScalar* xArray;
+            VecGetArray(x_, &xArray);
+            for (label i = 0; i < nCells; i++)
+            {
+                xArray[i] = psi[i];
+            }
+            VecRestoreArray(x_, &xArray);
+
+            // --- Solve ---
+            // Only signal matrix change when values were actually updated.
+            // This avoids re-factorization when solving multiple RHS with same matrix.
+            if (matrixDirty_)
+            {
+                KSPSetOperators(ksp_, A_, A_);
+                matrixDirty_ = false;
+            }
+
+            // --- Solve ---
+            {
+                int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
+                KSPSolve(ksp_, b_, x_);
+                feclearexcept(FE_ALL_EXCEPT);
+                if (savedFPE >= 0) feenableexcept(savedFPE);
+            }
+
+            // Check convergence
+            KSPConvergedReason reason;
+            KSPGetConvergedReason(ksp_, &reason);
+            if (reason < 0)
+            {
+                Info<< "  WARNING: KSP diverged, reason = " << reason << endl;
+            }
+
+            // --- Copy solution back ---
+            const PetscScalar* xResult;
+            VecGetArrayRead(x_, &xResult);
+            for (label i = 0; i < nCells; i++)
+            {
+                psi[i] = xResult[i];
+            }
+            VecRestoreArrayRead(x_, &xResult);
+        }
+        else
+        {
+            // ============================================================
+            // Parallel MUMPS path
+            // ============================================================
+            // Rank 0: fill matrix via CSR on diagonal block
+            if (commRank_ == 0)
+            {
+                Mat Ad;
+                MatMPIAIJGetSeqAIJ(A_, &Ad, NULL, NULL);
+
+                PetscScalar* aArray;
+                MatSeqAIJGetArray(Ad, &aArray);
+
+                // Zero all entries
+                const PetscInt* ia;
+                const PetscInt* ja;
+                PetscBool done;
+                MatGetRowIJ(Ad, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+                const PetscInt nnz = ia[nCells];
+                for (PetscInt k = 0; k < nnz; k++)
+                {
+                    aArray[k] = 0.0;
+                }
+                MatRestoreRowIJ(Ad, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
+
+                // Set diagonal entries
+                for (label row = 0; row < nCells; row++)
+                {
+                    aArray[diagIdx_[row]] = isGhost[row] ? 1.0 : diag[row];
+                }
+
+                // Set off-diagonal entries for interior-interior faces
+                for (label f = 0; f < nFaces; f++)
+                {
+                    if (!isGhost[owner[f]] && !isGhost[neighbour[f]])
+                    {
+                        aArray[faceUpperIdx_[f]] = upper[f];
+                        aArray[faceLowerIdx_[f]] = lower[f];
+                    }
+                }
+
+                MatSeqAIJRestoreArray(Ad, &aArray);
+            }
+
+            // Signal that values changed (collective)
+            MatAssemblyBegin(A_, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(A_, MAT_FINAL_ASSEMBLY);
+            matrixDirty_ = true;
+
+            // Rank 0: set RHS
+            if (commRank_ == 0)
+            {
+                PetscScalar* bArray;
+                VecGetArray(b_, &bArray);
+
+                for (label row = 0; row < nCells; row++)
+                {
+                    if (isGhost[row])
+                    {
+                        bArray[row] = psi[row];
+                    }
+                    else
+                    {
+                        bArray[row] = source[row];
+                    }
+                }
+
+                // Move ghost coupling to RHS for interior cells
+                for (label f = 0; f < nFaces; f++)
+                {
+                    label o = owner[f];
+                    label n = neighbour[f];
+
+                    if (!isGhost[o] && isGhost[n])
+                    {
+                        bArray[o] -= upper[f] * psi[n];
+                    }
+                    else if (isGhost[o] && !isGhost[n])
+                    {
+                        bArray[n] -= lower[f] * psi[o];
+                    }
+                }
+
+                VecRestoreArray(b_, &bArray);
+            }
+
+            // Rank 0: set initial guess from psi
+            if (commRank_ == 0)
+            {
+                PetscScalar* xArray;
+                VecGetArray(x_, &xArray);
+                for (label i = 0; i < nCells; i++)
+                {
+                    xArray[i] = psi[i];
+                }
+                VecRestoreArray(x_, &xArray);
+            }
+
+            // All ranks: signal matrix change
+            if (matrixDirty_)
+            {
+                KSPSetOperators(ksp_, A_, A_);
+                matrixDirty_ = false;
+            }
+
+            // All ranks: solve
+            {
+                int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
+                KSPSolve(ksp_, b_, x_);
+                feclearexcept(FE_ALL_EXCEPT);
+                if (savedFPE >= 0) feenableexcept(savedFPE);
+            }
+
+            // Check convergence
+            KSPConvergedReason reason;
+            KSPGetConvergedReason(ksp_, &reason);
+            if (reason < 0 && commRank_ == 0)
+            {
+                Info<< "  WARNING: KSP diverged, reason = " << reason << endl;
+            }
+
+            // Rank 0: copy solution back
+            if (commRank_ == 0)
+            {
+                const PetscScalar* xResult;
+                VecGetArrayRead(x_, &xResult);
+                for (label i = 0; i < nCells; i++)
+                {
+                    psi[i] = xResult[i];
+                }
+                VecRestoreArrayRead(x_, &xResult);
+            }
+
+            // Broadcast solution to all ranks so callers on every
+            // process see the same result (needed when all ranks run
+            // the full OpenFOAM code with the same non-decomposed mesh).
+            MPI_Bcast(psi.data(), nCells, MPI_DOUBLE, 0, comm_);
+        }
+    }
+
+    // Solve with the SAME matrix (no re-assembly, no re-factorization).
+    // Only the RHS (source) and initial guess (psi) change.
+    // Used for per-component momentum solve where A is the same for Ux, Uy, Uz.
+    void solveRHSOnly(
+        const scalarField& source,
+        scalarField& psi,
+        const boolList& isGhost,
+        label nCells
+    )
+    {
+        if (commSize_ == 1)
+        {
+            // ============================================================
+            // Serial path (unchanged)
+            // ============================================================
+
+            // --- Set RHS ---
+            PetscScalar* bArray;
+            VecGetArray(b_, &bArray);
+            for (label row = 0; row < nCells; row++)
+            {
+                if (isGhost[row])
+                    bArray[row] = psi[row];
+                else
+                    bArray[row] = source[row];
+            }
+            VecRestoreArray(b_, &bArray);
+
+            // --- Set initial guess ---
+            PetscScalar* xArray;
+            VecGetArray(x_, &xArray);
+            for (label i = 0; i < nCells; i++)
+                xArray[i] = psi[i];
+            VecRestoreArray(x_, &xArray);
+
+            // --- Solve (no re-factorization needed) ---
+            int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
+            KSPSolve(ksp_, b_, x_);
+            feclearexcept(FE_ALL_EXCEPT);
+            if (savedFPE >= 0) feenableexcept(savedFPE);
+
+            KSPConvergedReason reason;
+            KSPGetConvergedReason(ksp_, &reason);
+            if (reason < 0)
+            {
+                Info<< "  WARNING: KSP diverged (RHS-only), reason = "
+                    << reason << endl;
+            }
+
+            // --- Copy solution back ---
+            const PetscScalar* xResult;
+            VecGetArrayRead(x_, &xResult);
+            for (label i = 0; i < nCells; i++)
+                psi[i] = xResult[i];
+            VecRestoreArrayRead(x_, &xResult);
+        }
+        else
+        {
+            // ============================================================
+            // Parallel MUMPS path
+            // ============================================================
+
+            // Rank 0: set RHS
+            if (commRank_ == 0)
+            {
+                PetscScalar* bArray;
+                VecGetArray(b_, &bArray);
+                for (label row = 0; row < nCells; row++)
+                {
+                    if (isGhost[row])
+                        bArray[row] = psi[row];
+                    else
+                        bArray[row] = source[row];
+                }
+                VecRestoreArray(b_, &bArray);
+            }
+
+            // Rank 0: set initial guess
+            if (commRank_ == 0)
+            {
+                PetscScalar* xArray;
+                VecGetArray(x_, &xArray);
+                for (label i = 0; i < nCells; i++)
+                    xArray[i] = psi[i];
+                VecRestoreArray(x_, &xArray);
+            }
+
+            // All ranks: solve (no re-factorization needed)
+            int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
+            KSPSolve(ksp_, b_, x_);
+            feclearexcept(FE_ALL_EXCEPT);
+            if (savedFPE >= 0) feenableexcept(savedFPE);
+
+            KSPConvergedReason reason;
+            KSPGetConvergedReason(ksp_, &reason);
+            if (reason < 0 && commRank_ == 0)
+            {
+                Info<< "  WARNING: KSP diverged (RHS-only), reason = "
+                    << reason << endl;
+            }
+
+            // Rank 0: copy solution back
+            if (commRank_ == 0)
+            {
+                const PetscScalar* xResult;
+                VecGetArrayRead(x_, &xResult);
+                for (label i = 0; i < nCells; i++)
+                    psi[i] = xResult[i];
+                VecRestoreArrayRead(x_, &xResult);
+            }
+
+            // Broadcast solution to all ranks
+            MPI_Bcast(psi.data(), nCells, MPI_DOUBLE, 0, comm_);
+        }
+    }
+};
+
+} // End namespace Foam
+
+#endif
+
+// ************************************************************************* //

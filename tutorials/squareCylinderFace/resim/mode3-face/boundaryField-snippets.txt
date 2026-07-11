@@ -1,0 +1,67 @@
+// resimFoam 4D window — mode-3: mixed boundary conditions on the window rim
+// (patch oldInternalFaces created by resimInit; no ghost band, no fvOptions).
+// Paste into the boundaryField of the subset initial-time files.
+//
+// Production-validated recipe (square cylinder). The extraction must store
+// gradU and gradp tables (see ../../windows/extraction-box.dict).
+
+// ---------------- U : advective (non-reflecting) value table ----------------
+// Inflow-classified faces take the stored value; outflow faces are advected
+// out with relaxation toward the store on length lInf.
+oldInternalFaces
+{
+    type            resimValue;
+    dataDir         "constant/boundaryData";
+    fieldTableName  U;              // plain U tables; the pressure-coupled
+                                    // variant uses  fieldTableName HbyA;
+    fixesValue      true;
+    allowTimeInterpolation  false;  // store written every step at fixed deltaT;
+                                    // set true + cubic for subsampled stores
+    timeInterpolationScheme cubic;
+    useRefGrad      true;
+    refGradFieldName gradU;
+    lInf            0.04;           // REQUIRED (no default). ~1 cylinder D here.
+                                    // TRAP: on strongly swirling flow small lInf
+                                    // drains angular momentum — use a large value
+                                    // (>= 10, effectively pure Sommerfeld).
+    value           uniform (0 0 0);
+}
+
+// ---------------- p : Robin coupled pressure with flux blending ----------------
+// Dirichlet/Neumann fractions blended per-face by normalised flux magnitude:
+//   w = wD + ((1-wN) - wD) * tanh(|phi_f|/W)
+oldInternalFaces
+{
+    type            resimPressure;
+    dataDir         "constant/boundaryData";
+    pressureField   p;              // NOTE: not fieldTableName
+    gradientField   gradp;
+    blendingMode    fluxMagnitude;  // or flowDirection
+    dirichletWeight 0.8;
+    neumannWeight   0.8;
+    transitionWidth 0.1;
+    allowTimeInterpolation  false;
+    timeInterpolationScheme cubic;
+    value           uniform 0;
+}
+
+// ------------- transported turbulence fields (extend branch, SST-SAS) -------------
+// k, omega: plain Dirichlet value tables (registered type string is "resim").
+// TRAP: resimInit writes  value uniform 0;  — construction-time FPE in
+// kOmegaSSTSAS::correctNut. Patch the initial patch value to the interior mean.
+oldInternalFaces
+{
+    type            resim;
+    dataDir         "constant/boundaryData";
+    fieldTableName  k;
+    allowTimeInterpolation false;
+    value           uniform 0.256;  // interior mean, NOT 0
+}
+
+// ---------------- pressure reference (fvSolution) ----------------
+// TRAP T4: resimExtract force-sets pRefPoint to the window centre. If a vortex
+// core lives there, the window gauge gets pinned to a fluctuating negative-p
+// point: uniform offsets + a permanent pRef-vs-Robin fight at the rim.
+// Move it to a wall-adjacent quiet point and set pRefValue to the source mean:
+//   pRefPoint  (0.0496 -0.0008 0.1208);   // example: wall tap location
+//   pRefValue  -2.864;                    // source mean p there

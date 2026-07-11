@@ -1,0 +1,80 @@
+# squareCylinderFace — end-to-end runbook
+
+resimFoam 4D window on the UFR2-02 square cylinder (LES, sigma model), cubic
+(box) window. `case/` is the self-generating source case (parametric
+blockMesh); `windows/` holds the extraction configuration; `resim/` holds the
+per-mode re-simulation configurations.
+
+## 0. Build
+
+```sh
+./Allwmake            # repo root: libresimFoam + resimInit + pimpleFoamPrecise
+# pimpleFoamPrecise needs PETSc: export PETSC_DIR=... PETSC_ARCH=... first if
+# not at the defaults in applications/pimpleFoamPrecise/Make/options
+```
+
+## 1. Source run with extraction
+
+```sh
+cd case
+./Allrun              # generates blockMeshDict (perl), blockMesh, runs solver
+```
+
+Before running, append the functionObject block from
+`../windows/extraction-box.dict` to `system/controlDict` `functions{}`
+(a full reference controlDict is `../windows/source-controlDict.reference`).
+For a quick functional test shorten the run: `endTime 0.3;`, extraction
+`timeStart 0.2; timeEnd 0.3;`.
+
+The extraction writes into `outputDir` (default `../sqc-subset`): rim-face
+tables (`boundaryData/oldInternalFaces/`), the ghost band store
+(`boundaryData/ghostCells/`), gradients, initial fields and geometry/maps.
+
+## 2. Build the subset case
+
+```sh
+cd ../sqc-subset
+resimInit -sourceCase ../case -ghostCells -nGhostLayers 3 -overwrite \
+          -initialFields "(U p nut)"
+```
+
+Useful variants: `-preciseBC` (HbyA velocity + resimPressure rim),
+`-inletOutletBC` (resimInletOutlet for U), `-refineLevel N` / `-coarsenLevel N`
+(multiresolution), `-outletDirection`/`-outletFraction`, `-correctMassFlux`.
+
+Checks after resimInit (traps):
+* `startTime` = source IC time (one deltaT before the first stored frame);
+* `timeFormat general;` in controlDict (`fixed` breaks time-dir lookups);
+* pRefPoint was force-set to the window centre by the extraction — move it to
+  a wall-adjacent quiet point if a vortex core sits there (see mode-3 notes).
+
+## 3. Re-simulate
+
+* **mode-1 functional** (band Dirichlet replay): `system/fvOptions` from
+  `resim/mode2-band/fvOptions-snippet.txt` with `sponge false;` — stock
+  `pimpleFoam`.
+* **mode-1 strict-0** (bit-exact): congruent pair with `pimpleFoamPrecise` —
+  full recipe in `resim/mode1-ghost/strict0-recipe.md`.
+* **mode-2** (band + sponge): `resim/mode2-band/fvOptions-snippet.txt` —
+  stock `pimpleFoam`.
+* **mode-3** (mixed rim BCs, no band): rim boundaryField blocks from
+  `resim/mode3-face/boundaryField-snippets.txt` on the subset initial time
+  files — stock `pimpleFoam`. Needs gradU/gradp in the store.
+
+```sh
+cd ../sqc-subset && pimpleFoam   # (or pimpleFoamPrecise for strict-0)
+```
+
+## 4. Verify
+
+* mode-1 strict-0: numpy/field compare through `sourceCellMap` → 0.0.
+* mode-2/3: replays statistics, not trajectories (phase decorrelates over a
+  few shedding cycles). Compare probe RMS/means and spectra against the
+  source at matching stations; Courant should sit in the source regime.
+
+## Storage formats
+
+`writeFormat deltaVarint|deltaVarintTemporal` (+`deltaVarintPrecision`,
+`dvztKeyframeInterval`) for quantized varint stores (zstd applied when built
+with FOAM_USE_ZSTD); `writeCompression on` for gzip on ascii/binary; sealed-box
+encryption via `encrypt true; publicKey ...;` (FOAM_USE_SODIUM).
