@@ -78,3 +78,7 @@ cd ../sqc-subset && pimpleFoam   # (or pimpleFoamPrecise for strict-0)
 `dvztKeyframeInterval`) for quantized varint stores (zstd applied when built
 with FOAM_USE_ZSTD); `writeCompression on` for gzip on ascii/binary; sealed-box
 encryption via `encrypt true; publicKey ...;` (FOAM_USE_SODIUM).
+
+## Storage quantization (offline)
+
+Solver-validated compression recipes for the extracted stores (mode-3: 6/3/1/static — U 6-bit, p 3-bit, gradp 1-bit, static gradU, 20.9x/133x; mode-2: block-float 12-bit U+p at N=50 cadence) live with the tools: ../../tools/README.md.
