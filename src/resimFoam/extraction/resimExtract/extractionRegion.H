@@ -11,7 +11,10 @@ License
     This file is part of OpenFOAM.
 
 Description
-    Lightweight extraction region descriptor for cell selection (box or cylinder).
+    Lightweight extraction region descriptor for cell selection.
+    NOTE (main branch): the descriptor supports box and cylinder geometry, but
+    extraction/init on this branch parse ONLY box windows; cylindrical windows
+    live on the extend branch.
 
 \*---------------------------------------------------------------------------*/
 
