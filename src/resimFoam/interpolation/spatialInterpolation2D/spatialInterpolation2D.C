@@ -647,6 +647,7 @@ Foam::spatialInterpolation2D::spatialInterpolation2D
     // replay under any parallel decomposition or store ordering.  Gather
     // directly by index: geometric interpolation on a CLOSED surface
     // mixes opposite sides (tangential components cancel).
+    if (nSrcPoints_ > 0 && nTgtPoints_ > 0)
     {
         treeBoundBox obb(srcPoints);
         obb.grow(1e-3*obb.mag() + SMALL);
@@ -660,10 +661,10 @@ Foam::spatialInterpolation2D::spatialInterpolation2D
             3.0
         );
 
-        const scalar matchTol = 100*max(pointTol, SMALL);
+        const scalar matchTol = 1e-5;  // legacy points files are ASCII (6 sig. digits): centres carry ~1e-7 error
 
         labelList exactMap(nTgtPoints_, -1);
-        bool allExact = (nTgtPoints_ > 0);
+        bool allExact = true;
 
         forAll(tgtPoints, ti)
         {
@@ -696,7 +697,7 @@ Foam::spatialInterpolation2D::spatialInterpolation2D
                 weights_[ti] = scalarList(1, scalar(1));
             }
 
-            Info<< "spatialInterpolation2D: exact-subset direct map ("
+            Pout<< "spatialInterpolation2D: exact-subset direct map ("
                 << nTgtPoints_ << " of " << nSrcPoints_
                 << " source points)" << endl;
             return;

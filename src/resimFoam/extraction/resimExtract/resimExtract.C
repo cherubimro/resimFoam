@@ -1340,8 +1340,8 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
         mkDir(boundaryDir);
 
         {
-            OFstream os(boundaryDir / "points");
-            writeFoamFileHeader(os, "vectorField", "points");
+            OFstream os(boundaryDir / "points", IOstreamOption(writeFormat_));
+            writeFoamFileHeader(os, "vectorField", "points", writeFormat_);
             os << allFaceCentres;
         }
 
