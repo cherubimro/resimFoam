@@ -19,7 +19,7 @@ simulationType  LES;
 
 LES
 {
-    LESModel        Smagorinsky;
+    LESModel        sigma;
     turbulence      on;
     printCoeffs     on;
     delta           cubeRootVol;
