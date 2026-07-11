@@ -81,4 +81,4 @@ encryption via `encrypt true; publicKey ...;` (FOAM_USE_SODIUM).
 
 ## Storage quantization (offline)
 
-Solver-validated compression recipes for the extracted stores (mode-3: 6/3/1/static — U 6-bit, p 3-bit, gradp 1-bit, static gradU, 20.9x/133x; mode-2: block-float 12-bit U+p at N=50 cadence) live with the tools: ../../tools/README.md.
+Solver-validated compression recipes for the extracted stores (mode-3: **6/3/static/static** — U 6-bit, p 3-bit, both gradients as static means, 22.2x/142x; mode-2: **A12 + p8** — vector-potential 12-bit + band-p 8-bit, 24.2x at N=50) live with the tools: ../../tools/README.md.

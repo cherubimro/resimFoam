@@ -14,27 +14,42 @@ symlinks/hardlinks) precisely so a shared store cannot be mutilated by accident.
 
 ## Solver-validated winner recipes (square cylinder, sigma LES)
 
-**mode 3 (rim face tables):**
-* Per-field floors: **U 6-bit / p 3-bit / gradp 1-bit** — composed 6/3/1/1 gives
-  17.7x (face) / 113x (window-total) at <=1.3% wake error: the strict-clean pick.
-* **6/3/1/static** (static time-mean gradU — 1.1% of the signal energy) validates
-  at 20.9x / 133x with <=3%: the best composed ratio.
-* Optional: layered U (6-bit inflow / 2-bit outflow) 20.9x at <=4.1%; every-Nth
-  cadence N=100 doubles any ratio at a measured -8..-10% peak softening.
+**mode 3 (rim face tables): `6/3/static/static` — 22.2x face / 142x window-total.**
+U 6-bit, p 3-bit, and BOTH gradient time series replaced by single time-mean
+fields (static gradp + static gradU): the extraction then writes no per-step
+gradient data at all. Validates at +0.1/+0.7/-3.5% peak Reynolds-stress error;
+the whole static ladder (6/3/1/1 at 17.7x/113x, 6/3/1/static at 20.9x/133x,
+6/3/static/static) overlays within line width. Optional: layered U (6-bit
+inflow / 2-bit outflow); N=100 cadence doubles ratios at -8..-10% softening.
+The vector potential is a net PENALTY here (no divergence lock to protect,
+more DOF than face velocity) — quantize U directly.
 
-**mode 2 (ghost band):**
-* **Block-float 12-bit U + 12-bit p** (direct), validated with N=50 cadence and
-  cubic time interpolation: statistics indistinguishable from full precision.
-* The discrete vector-potential route (quantize A, reconstruct U = curl A) keeps
-  div U at machine zero for ANY bit depth and is the divergence-safe fallback;
-  the direct 12-bit scheme proved stable without it.
+**mode 2 (ghost band): `A12 + p8` — 590 KB/frame = 24.2x interior at N=50.**
+The band velocity is stored as a discrete vector potential A (one circulation
+per edge, LSMR fit of curl A to the source band fluxes), quantized block-float
+12-bit, and reconstructed as U = curl A (Green-Gauss): div U stays at machine
+zero for ANY bit depth, because rounding A cannot break the telescoping d2.d1=0
+cancellation. This is load-bearing, not optional: rounding U or the fluxes
+directly re-injects a mass source (float32 fluxes -> div ~5e-7 = exactly the
+divergence at which direct runs crash; the failure is stride-dependent and
+worsens at sparser cadence). Band p carries no divergence constraint and is
+quantized DIRECTLY block-float 8-bit (12-bit if conservative). Do NOT grid/dvzt-
+quantize p: absolute grid steps kink the pressure BC and diverge at any step
+size; block-float's proportional per-block error is what stays stable.
+
+**Methodological trap (both modes): quantize what the solver actually reads.**
+The BCs resolve tables via `fieldTableName` (and `refGradFieldName`) — a case
+configured with `fieldTableName HbyA` never reads the U table, and a sweep that
+quantizes U then only measures the tolerance of the fields that WERE read.
+Verify the consumed table names from the BC dicts before any sweep.
 
 **Transported-turbulence stores (k, omega — extend branch, SST-SAS):** floors are
-campaign-pending; see `tutorials/swirlBandAMI/quantization/PLAN.md`. Expect log-domain
-quantization to matter (k, omega span decades) and static means to fail in
-precessing flows.
+campaign-pending; see `tutorials/swirlBandAMI/quantization/PLAN.md`. Expect
+log-domain quantization to matter (k, omega span decades) and static means to
+fail in precessing flows.
 
-The runtime side (`writeFormat deltaVarint|deltaVarintTemporal`, zstd, and the
-.dvzt keyframe/temporal-delta consumption inside the resim* boundary conditions)
-is independent of these offline tools and documented in the tutorial extraction
-dicts.
+Entropy coding on top of block-float buys ~2% (per-block scaling whitens the
+blocks) — not worth the pipeline. The runtime side (`writeFormat deltaVarint|
+deltaVarintTemporal`, zstd, .dvzt keyframe consumption in the resim* BCs) is
+independent of these offline tools; note dvzt loses to block-float at sparse
+cadence (frames decorrelate) and is the right choice only at dense N=1 stores.
