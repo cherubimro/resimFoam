@@ -11,10 +11,7 @@ License
     This file is part of OpenFOAM.
 
 Description
-    Lightweight extraction region descriptor for cell selection.
-    NOTE (main branch): the descriptor supports box and cylinder geometry, but
-    extraction/init on this branch parse ONLY box windows; cylindrical windows
-    live on the extend branch.
+    Lightweight extraction region descriptor for cell selection (box or cylinder).
 
 \*---------------------------------------------------------------------------*/
 
@@ -35,24 +32,47 @@ namespace Foam
 
 struct extractionRegion
 {
-    enum Type { BOX };
+    enum Type { BOX, CYLINDER };
 
     Type type;
-    point p1, p2;      // box: min/max corners
+    point p1, p2;      // box: min/max corners. cylinder: axis endpoints
+    scalar radius;     // cylinder only
+
+    // Computed for cylinder
+    vector axis;       // p2 - p1 (unnormalized)
+    scalar lengthSq;   // magSqr(axis)
 
     extractionRegion()
     :
         type(BOX),
         p1(Zero),
-        p2(Zero)
+        p2(Zero),
+        radius(0),
+        axis(Zero),
+        lengthSq(0)
     {}
 
     void init()
-    {}
+    {
+        if (type == CYLINDER)
+        {
+            axis = p2 - p1;
+            lengthSq = magSqr(axis);
+        }
+    }
 
     bool contains(const point& pt) const
     {
-        return boundBox(p1, p2).contains(pt);
+        if (type == BOX)
+        {
+            return boundBox(p1, p2).contains(pt);
+        }
+        // Cylinder: project onto axis, check axial + radial bounds
+        vector d = pt - p1;
+        scalar t = (d & axis) / lengthSq;
+        if (t < -SMALL || t > 1 + SMALL) return false;
+        vector proj = d - t * axis;
+        return magSqr(proj) <= radius * radius;
     }
 
     point centre() const
@@ -62,7 +82,7 @@ struct extractionRegion
 
     word typeName() const
     {
-        return "box";
+        return (type == BOX) ? "box" : "cylinder";
     }
 };
 
