@@ -242,3 +242,83 @@ worktree into `FOAM_USER_LIBBIN/APPBIN = <worktree>/_bin/{lib,bin}`.
 - Pre-registered architectural note for stage B (ii-b): subset-vs-run1
   bit-equality is excluded by the G3 two-run design (iterative full-mesh flow
   of record vs reduced-MUMPS congruent pair). Measured gap to be recorded.
+
+## 7. Results — stage A (threaded single-rank dump run)
+
+Rig: fresh EVRIKA-3L copies under `_camp/` (115k source cells, 30 steps,
+28432-cell subset incl. 3-layer band). Binaries: this tree @ stage-A code.
+Environment fingerprint: gcc 7.5.0, `libgomp.so.1` (/usr/lib64),
+`libopenblas_pthreads.so.0` (/usr/lib64, pthreads variant), `libpetsc.so.3.24`
+(PETSc 3.24.3 arch-linux-c-opt-sysopenblas, MUMPS static, built w/o
+--with-openmp), OpenFOAM v2512 build f573cdb91d-20260114, host
+192.168.1.19 (linux 5.14.21-SP4 x86_64). Same shared objects for every leg
+(one binary set), per the law.
+
+- BASELINE (pre-change binaries, T=1): full chain STRICT-0 PASS, all 30
+  steps p_max=U_max=0.0 (`_camp/base/log.campaign`).
+- NO-REGRESSION at T=1 (new binaries vs baseline): run1 products, the G3
+  store, and both pair members BYTE-IDENTICAL (`bytecmp base t1`:
+  [run1][source][subset] all "BYTE-IDENTICAL"; `serialGhostRef` excluded —
+  intentionally retired for g3OnlyDump). ICNTL(13)=1 on the single-process
+  MUMPS path verified inert at T=1, as predicted.
+- DETERMINISM at fixed width: two independent full campaigns per width:
+  - T=2: `bytecmp t2-r1 t2-r2` => [run1] [source] [subset] BYTE-IDENTICAL.
+  - T=4: `bytecmp t4-r1 t4-r2` => [run1] [source] [subset] BYTE-IDENTICAL.
+  (run1 section covers all 30 written time dirs; subset section covers the
+  G3 store: frames {U,p,HbyA,rAU,nut,phi} per step + maps sourceGhostCells/
+  sourceCellMap/ghostCellMap/cellCentres/ghostInteriorFace*/…bin.)
+- WIDTH-INVARIANCE of the dump (measured, stronger than required): run1
+  written fields and the store are BYTE-IDENTICAL across T=1/T=2/T=4
+  (`diff -rq t1/run1 t4-r1/run1` clean; store clean). Where threads act in
+  the dump run: only the bit-safe per-element loops (gather lambdas in
+  pimpleFoamPrecise.C, resimExtract writeGhostData collection loops) — no
+  FP-order change by construction; the iterative flow of record calls no
+  BLAS. OMP_NUM_THREADS therefore cannot and does not perturb the store.
+
+## 8. Results — stage B (threaded single-process congruent pair)
+
+Both pair members single-process at the same OMP_NUM_THREADS=T, reading the
+byte-identical store (section 7 makes "fixed store" hold across campaigns).
+
+- (i) pair strict-0, per step over all 30 steps, subset vs source-rerun
+  through sourceCellMap: p_max = U_max = 0.0 exactly, at T=2 (t2-r1, t2-r2)
+  and T=4 (t4-r1, t4-r2). Log: `_camp/*/log.chaincheck`.
+- (ii-a) bit-level chain check at final step 0.003000 (uint64 word compare,
+  catches ±0.0/NaN): p 0/28432 words differ, U 0/85296 words differ, at
+  T=2 and T=4. REQUIRED gate: PASS.
+- (ii-b) measured gap vs the dump-writing run1 at 0.003000 (NOT gated,
+  architectural): p 16016/28432 words differ, max|dp|=3.367e-12,
+  max|dU|=1.554e-12 (same picture at T=1/2/4). This is the G3 two-run
+  design: run1's window interior comes from full-mesh PCG/PBiCGStab
+  iterates (tol 1e-30 => noise-floor), the pair's from reduced MUMPS. Band
+  cells agree bitwise (store pins them); interior differs at solver-noise.
+  Bit-equality against run1 would require the flow of record itself to run
+  congruent solves — out of scope, recorded under section 6's note.
+- (iii) replay determinism: covered by the campaign-repeat byte-identity in
+  section 7 ([source] and [subset] BYTE-IDENTICAL at fixed T, both widths).
+- MUMPS actually threads (subset leg, 28432-row reduced systems, 180
+  P-solves + 90+180 U-solves): ExecutionTime(CPU)/ClockTime =
+  T=1: 124.4/125 s (ratio 1.0) — T=2: 226.5/114 s (2.0) — T=4: 476.2/121 s
+  (3.9). OpenBLAS-pthreads engages OMP_NUM_THREADS threads as expected.
+  MUMPS wall totals (P tag): 75.4 s (T1) -> 68.0 s (T2) -> 70.6 s (T4):
+  threading is ACTIVE but does not scale past 2 threads at this front size
+  (~10% wall win; honest number, no speedup claim beyond it).
+- Cross-width (informational, allowed by the law): pair fields differ
+  between T=1 and T=2 at max|dp|≈9.2e-15 (16015/28432 p words @0.003000),
+  non-accumulating (8.9e-15 @step 1). Within a width: exact 0.0. This is
+  the measured demonstration of the same-width precondition.
+
+## 9. Results — stage C (combined chain, per width)
+
+Each campaign is the full ported chain end-to-end (single-rank threaded dump
+-> resimInit -> same-width threaded pair -> compare):
+
+| campaign | T | dump determinism | store vs T=1  | (i) strict-0  | (ii-a) bit | verdict |
+|----------|---|------------------|---------------|---------------|------------|---------|
+| base     | 1 | (pre-change ref) | ==            | 0.0 all steps | 0 words    | PASS |
+| t1       | 1 | == baseline      | ==            | 0.0 all steps | 0 words    | PASS |
+| t2-r1/r2 | 2 | byte-identical   | byte-identical| 0.0 all steps | 0 words    | PASS |
+| t4-r1/r2 | 4 | byte-identical   | byte-identical| 0.0 all steps | 0 words    | PASS |
+
+No blockers were hit at any stage; section 6 carries only the pre-registered
+(ii-b) architectural note with its measured magnitude (3.367e-12).
