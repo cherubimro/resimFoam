@@ -22,6 +22,16 @@ The 4-scalar/3-layer variant is "practically exact" (2e-13, decaying, −20% byt
 Transported-variable models (k-omega SST-SAS) additionally carry the
 transported fields.
 
+## Parallel model (threads, not ranks)
+
+Strict-0 parallelism comes from OpenMP threads only: the dump run executes
+on a single rank (any `OMP_NUM_THREADS`), and the replay pair runs as single
+processes at the SAME thread count with the same OpenMP/OpenBLAS library
+(threads act inside MUMPS via OpenBLAS; `ICNTL(13)=1` is set by the solver
+for operation-order stability). Verified: pair bit-exact 0.0 at T=2 and T=4,
+dump byte-deterministic at fixed width. Multi-rank sources are incompatible
+with strict-0 by construction.
+
 ## Pipeline (congruent pair)
 
 1. **Dump run** (source case, iterative solvers) — writes per-step converged
