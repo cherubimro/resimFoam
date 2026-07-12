@@ -18,10 +18,6 @@ License
 #include "foamVersion.H"
 #include "token.H"
 #include "IOstreamOption.H"
-#include "deltaVarintCodec.H"
-#include "deltaVarintTemporalCodec.H"
-#include "zstdWrapper.H"
-#include <fstream>
 #include "pTraits.H"
 #include "volFields.H"
 #include "surfaceFields.H"
@@ -100,178 +96,7 @@ Foam::resimValueFvPatchField<Type>::readFieldDataNamed
       / timeDir.name()
     );
 
-    // Delta-varint-TEMPORAL codec (.dvzt[.zstd]) — preferred over the
-    // spatial-only .dvz below when present. Keeps EVERY timestep (full
-    // fidelity, no sparse-sampling loss) while compressing the temporal stream;
-    // the right tool for gradU/gradp which can't tolerate temporal subsampling.
-    // Decoded with prevField=nullptr (keyframe), matching the
-    // resimPressure consumer. NOTE: for BC random-access
-    // reads each file must be self-contained, so extract with
-    // dvztKeyframeInterval=1 (every file a keyframe); delta frames would need
-    // the previous decoded step, which this read path does not carry.
-#ifdef FOAM_USE_ZSTD
-    {
-        const fileName dvztZstdPath = baseDir / (fieldName + "."
-            + deltaVarintTemporalCodec::fileExtension() + "."
-            + zstdWrapper::fileExtension);
-        if (isFile(dvztZstdPath))
-        {
-            std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(dvztZstdPath);
-            Field<Type> data;
-            if constexpr (std::is_same_v<Type, scalar>)
-                data = deltaVarintTemporalCodec::decodeScalar(buf);
-            else if constexpr (std::is_same_v<Type, vector>)
-                data = deltaVarintTemporalCodec::decodeVector(buf);
-            else
-                FatalErrorInFunction
-                    << "dvzt codec supports scalar/vector only" << nl
-                    << exit(FatalError);
-            if (data.size() != this->patch().size())
-            {
-                initSpatialInterpolation();
-                if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-                    return spatialInterpPtr_->interpolate(data)();
-                FatalErrorInFunction
-                    << "dvzt field size " << data.size() << " != patch size "
-                    << this->patch().size() << " (" << dvztZstdPath << ")" << nl
-                    << exit(FatalError);
-            }
-            return data;
-        }
-    }
-#endif
-    {
-        const fileName dvztPath = baseDir / (fieldName + "."
-            + deltaVarintTemporalCodec::fileExtension());
-        if (isFile(dvztPath))
-        {
-            Field<Type> data;
-            if constexpr (std::is_same_v<Type, scalar>)
-                data = deltaVarintTemporalCodec::readScalar(dvztPath);
-            else if constexpr (std::is_same_v<Type, vector>)
-                data = deltaVarintTemporalCodec::readVector(dvztPath);
-            else
-                FatalErrorInFunction
-                    << "dvzt codec supports scalar/vector only" << nl
-                    << exit(FatalError);
-            if (data.size() != this->patch().size())
-            {
-                initSpatialInterpolation();
-                if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-                    return spatialInterpPtr_->interpolate(data)();
-                FatalErrorInFunction
-                    << "dvzt field size " << data.size() << " != patch size "
-                    << this->patch().size() << " (" << dvztPath << ")" << nl
-                    << exit(FatalError);
-            }
-            return data;
-        }
-    }
-
-#ifdef FOAM_USE_ZSTD
-    // Check for zstd-compressed delta-varint file (.dvz.zstd)
-    const fileName dvzZstdPath = baseDir / (fieldName + "."
-        + deltaVarintCodec::fileExtension() + "." + zstdWrapper::fileExtension);
-
-    if (isFile(dvzZstdPath))
-    {
-        std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(dvzZstdPath);
-        Field<Type> data;
-
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            data = deltaVarintCodec::decodeScalar(buf);
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            data = deltaVarintCodec::decodeVector(buf);
-        }
-        else
-        {
-            FatalErrorInFunction
-                << "Delta-varint codec only supports scalar and vector fields" << nl
-                << "    File: " << dvzZstdPath << nl
-                << "    Type: " << pTraits<Type>::typeName << nl
-                << exit(FatalError);
-        }
-
-        if (data.size() != this->patch().size())
-        {
-            initSpatialInterpolation();
-
-            if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-            {
-                return spatialInterpPtr_->interpolate(data)();
-            }
-            else
-            {
-                FatalErrorInFunction
-                    << "Field size " << data.size()
-                    << " does not match patch size " << this->patch().size() << nl
-                    << "    File: " << dvzZstdPath << nl
-                    << "    Patch: " << this->patch().name() << nl
-                    << "    Spatial interpolation not available (missing points file?)" << nl
-                    << exit(FatalError);
-            }
-        }
-
-        return data;
-    }
-#endif
-
-    // Check for delta-varint compressed file first (.dvz extension)
-    const fileName dvzPath = baseDir / (fieldName + "." + deltaVarintCodec::fileExtension());
-
-    if (isFile(dvzPath))
-    {
-        // Read using delta-varint codec
-        // Use type traits to determine scalar vs vector
-        Field<Type> data;
-
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            data = deltaVarintCodec::readScalar(dvzPath);
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            data = deltaVarintCodec::readVector(dvzPath);
-        }
-        else
-        {
-            FatalErrorInFunction
-                << "Delta-varint codec only supports scalar and vector fields" << nl
-                << "    File: " << dvzPath << nl
-                << "    Type: " << pTraits<Type>::typeName << nl
-                << exit(FatalError);
-        }
-
-        // Check if spatial interpolation is needed
-        if (data.size() != this->patch().size())
-        {
-            // Initialize spatial interpolation if not done
-            initSpatialInterpolation();
-
-            if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-            {
-                // Apply spatial interpolation
-                return spatialInterpPtr_->interpolate(data)();
-            }
-            else
-            {
-                FatalErrorInFunction
-                    << "Field size " << data.size()
-                    << " does not match patch size " << this->patch().size() << nl
-                    << "    File: " << dvzPath << nl
-                    << "    Patch: " << this->patch().name() << nl
-                    << "    Spatial interpolation not available (missing points file?)" << nl
-                    << exit(FatalError);
-            }
-        }
-
-        return data;
-    }
-
-    // Fall back to standard OpenFOAM format
+    // Standard OpenFOAM format (FoamFile ascii/binary, or raw field data)
     const fileName dataPath = baseDir / fieldName;
 
     IFstream is(dataPath);
@@ -280,7 +105,6 @@ Foam::resimValueFvPatchField<Type>::readFieldDataNamed
     {
         FatalErrorInFunction
             << "Cannot open file " << dataPath << nl
-            << "    (also checked for " << dvzPath << ")" << nl
             << exit(FatalError);
     }
 
@@ -378,8 +202,7 @@ Foam::resimValueFvPatchField<Type>::readTensorFieldNamed
 {
     // Option A (mode-3.5, far-wake): read the full gradient tensor (fullGradU).
     // The extractor writes it via writeField<tensor> (standard OpenFOAM format,
-    // ascii or binary; the delta-varint codec only handles scalar/vector, so a
-    // tensor never takes the .dvz path). Mirror the standard-format branch of
+    // ascii or binary). Mirror the standard-format branch of
     // readFieldDataNamed, including the spatial-interpolation size fallback.
     const fileName baseDir
     (
@@ -490,110 +313,6 @@ Foam::resimValueFvPatchField<Type>::readRefGrad
 
 
 template<class Type>
-bool Foam::resimValueFvPatchField<Type>::dvztFileIsKeyframe
-(
-    const fileName& path
-) const
-{
-    // .dvzt header: magic(4)+nFaces(4)+nComp(4)+precision(4)+flags(4).
-    // flags is at byte offset 16; bit 0 (0x01) = isKeyframe.
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.good()) return true;            // missing -> treat as keyframe
-    char hdr[20];
-    ifs.read(hdr, 20);
-    if (ifs.gcount() < 20) return true;
-    return (static_cast<unsigned char>(hdr[16]) & 0x01) != 0;
-}
-
-
-template<class Type>
-Foam::Field<Type>
-Foam::resimValueFvPatchField<Type>::readRefGradTemporalAt
-(
-    label idx
-) const
-{
-    // gradU is a vector field; the temporal codec path is vector-only.
-    // if constexpr discards the body for non-vector instantiations so the
-    // template still compiles.
-    if constexpr (!std::is_same_v<Type, vector>)
-    {
-        FatalErrorInFunction
-            << "refGradTemporal supports vector gradU only" << nl
-            << exit(FatalError);
-        return Field<Type>();
-    }
-    else
-    {
-        const fileName base
-        (
-            this->db().time().globalPath()
-          / dataDir_
-          / this->patch().name()
-        );
-        const word ext(deltaVarintTemporalCodec::fileExtension());
-        auto pathOf = [&](label i) -> fileName
-        {
-            return base / sampleTimes_[i].name() / (refGradFieldName_ + "." + ext);
-        };
-
-        // ---- Reconstruct the GLOBAL decoded gradU frame at idx ----
-        // refGradTemporalPrev_ always holds the GLOBAL (un-interpolated) frame,
-        // because the encoder's delta prediction is against the global decoded
-        // frame; so the cache/walk must run on global fields. The per-patch
-        // (parallel / multi-resolution) mapping is applied only on return.
-        if (refGradTemporalHavePrev_ && refGradTemporalPrevIdx_ == idx)
-        {
-            // already current
-        }
-        else if (refGradTemporalHavePrev_ && refGradTemporalPrevIdx_ == idx - 1)
-        {
-            // Fast path: immediate successor. readVector auto-detects keyframe
-            // vs delta from the header flag and ignores prevField on a keyframe.
-            refGradTemporalPrev_ = deltaVarintTemporalCodec::readVector
-            (
-                pathOf(idx), &refGradTemporalPrev_
-            );
-            refGradTemporalPrevIdx_ = idx;
-        }
-        else
-        {
-            // Cache miss (startup / restart / jump): walk back to the nearest
-            // keyframe k <= idx, decode standalone, then decode forward to idx.
-            label k = idx;
-            while (k > 0 && !dvztFileIsKeyframe(pathOf(k))) --k;
-            vectorField prev = deltaVarintTemporalCodec::readVector(pathOf(k));
-            for (label j = k + 1; j <= idx; ++j)
-            {
-                prev = deltaVarintTemporalCodec::readVector(pathOf(j), &prev);
-            }
-            refGradTemporalPrev_ = prev;
-            refGradTemporalPrevIdx_ = idx;
-        }
-        refGradTemporalHavePrev_ = true;
-
-        // ---- Map the GLOBAL frame to THIS patch ----
-        // In parallel each processor's patch holds a SUBSET of the global faces;
-        // mirror readFieldDataNamed's size-mismatch -> spatial-interp handling.
-        if (refGradTemporalPrev_.size() != this->patch().size())
-        {
-            initSpatialInterpolation();
-            if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-            {
-                return spatialInterpPtr_->interpolate(refGradTemporalPrev_)();
-            }
-            FatalErrorInFunction
-                << "temporal gradU size " << refGradTemporalPrev_.size()
-                << " != patch size " << this->patch().size()
-                << " and no spatial interpolation available" << nl
-                << exit(FatalError);
-        }
-        return refGradTemporalPrev_;
-    }
-}
-
-
-template<class Type>
 void Foam::resimValueFvPatchField<Type>::checkTable()
 {
     if (sampleTimes_.empty())
@@ -607,8 +326,6 @@ void Foam::resimValueFvPatchField<Type>::checkTable()
         gradTimeIndex1_ = -1;
         gradTimeIndex2_ = -1;
         gradTimeIndex3_ = -1;
-        refGradTemporalPrevIdx_ = -1;
-        refGradTemporalHavePrev_ = false;
     }
 
     const scalar currentTime = this->db().time().value();
@@ -716,47 +433,25 @@ void Foam::resimValueFvPatchField<Type>::checkTable()
     // -------- GRADIENT loads (dense indices) --------
     if (useRefGrad_ || useEffectiveGrad_)
     {
-        if (refGradTemporal_)
+        if (gi0 != gradTimeIndex0_)
         {
-            // TEMPORAL-DELTA gradU: sequential decode of the EXACT frame gi1
-            // only. At source dt gi1==gi2 (dense exact) so the updateCoeffs
-            // gradient blend uses sampledRefGrad1_ directly; the cubic levels
-            // 0/2/3 are mirrored to keep the exact-match branch consistent.
-            // readRefGradTemporalAt walks from a keyframe on cache miss.
-            if (gi1 != gradTimeIndex1_)
-            {
-                sampledRefGrad1_ = readRefGradTemporalAt(gi1);
-                gradTimeIndex1_ = gi1;
-                sampledRefGrad0_ = sampledRefGrad1_;
-                sampledRefGrad2_ = sampledRefGrad1_;
-                sampledRefGrad3_ = sampledRefGrad1_;
-                gradTimeIndex0_ = gi1;
-                gradTimeIndex2_ = gi1;
-                gradTimeIndex3_ = gi1;
-            }
+            gradTimeIndex0_ = gi0;
+            sampledRefGrad0_ = readRefGrad(sampleTimes_[gi0]);
         }
-        else
+        if (gi1 != gradTimeIndex1_)
         {
-            if (gi0 != gradTimeIndex0_)
-            {
-                gradTimeIndex0_ = gi0;
-                sampledRefGrad0_ = readRefGrad(sampleTimes_[gi0]);
-            }
-            if (gi1 != gradTimeIndex1_)
-            {
-                gradTimeIndex1_ = gi1;
-                sampledRefGrad1_ = readRefGrad(sampleTimes_[gi1]);
-            }
-            if (gi2 != gradTimeIndex2_)
-            {
-                gradTimeIndex2_ = gi2;
-                sampledRefGrad2_ = readRefGrad(sampleTimes_[gi2]);
-            }
-            if (gi3 != gradTimeIndex3_)
-            {
-                gradTimeIndex3_ = gi3;
-                sampledRefGrad3_ = readRefGrad(sampleTimes_[gi3]);
-            }
+            gradTimeIndex1_ = gi1;
+            sampledRefGrad1_ = readRefGrad(sampleTimes_[gi1]);
+        }
+        if (gi2 != gradTimeIndex2_)
+        {
+            gradTimeIndex2_ = gi2;
+            sampledRefGrad2_ = readRefGrad(sampleTimes_[gi2]);
+        }
+        if (gi3 != gradTimeIndex3_)
+        {
+            gradTimeIndex3_ = gi3;
+            sampledRefGrad3_ = readRefGrad(sampleTimes_[gi3]);
         }
     }
 }
@@ -1194,10 +889,6 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     gradTimeIndex1_(-1),
     gradTimeIndex2_(-1),
     gradTimeIndex3_(-1),
-    refGradTemporal_(false),
-    refGradTemporalPrev_(),
-    refGradTemporalPrevIdx_(-1),
-    refGradTemporalHavePrev_(false),
     sampledRefGrad0_(),
     sampledRefGrad1_(),
     sampledRefGrad2_(),
@@ -1291,10 +982,6 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     gradTimeIndex1_(-1),
     gradTimeIndex2_(-1),
     gradTimeIndex3_(-1),
-    refGradTemporal_(dict.getOrDefault("refGradTemporal", false)),
-    refGradTemporalPrev_(),
-    refGradTemporalPrevIdx_(-1),
-    refGradTemporalHavePrev_(false),
     sampledRefGrad0_(),
     sampledRefGrad1_(),
     sampledRefGrad2_(),
@@ -1398,10 +1085,6 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     gradTimeIndex1_(ptf.gradTimeIndex1_),
     gradTimeIndex2_(ptf.gradTimeIndex2_),
     gradTimeIndex3_(ptf.gradTimeIndex3_),
-    refGradTemporal_(ptf.refGradTemporal_),
-    refGradTemporalPrev_(),
-    refGradTemporalPrevIdx_(-1),
-    refGradTemporalHavePrev_(false),
     sampledRefGrad0_(),
     sampledRefGrad1_(),
     sampledRefGrad2_(),
@@ -1472,10 +1155,6 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     gradTimeIndex1_(ptf.gradTimeIndex1_),
     gradTimeIndex2_(ptf.gradTimeIndex2_),
     gradTimeIndex3_(ptf.gradTimeIndex3_),
-    refGradTemporal_(ptf.refGradTemporal_),
-    refGradTemporalPrev_(),
-    refGradTemporalPrevIdx_(-1),
-    refGradTemporalHavePrev_(false),
     sampledRefGrad0_(ptf.sampledRefGrad0_),
     sampledRefGrad1_(ptf.sampledRefGrad1_),
     sampledRefGrad2_(ptf.sampledRefGrad2_),
@@ -1547,10 +1226,6 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     gradTimeIndex1_(ptf.gradTimeIndex1_),
     gradTimeIndex2_(ptf.gradTimeIndex2_),
     gradTimeIndex3_(ptf.gradTimeIndex3_),
-    refGradTemporal_(ptf.refGradTemporal_),
-    refGradTemporalPrev_(),
-    refGradTemporalPrevIdx_(-1),
-    refGradTemporalHavePrev_(false),
     sampledRefGrad0_(ptf.sampledRefGrad0_),
     sampledRefGrad1_(ptf.sampledRefGrad1_),
     sampledRefGrad2_(ptf.sampledRefGrad2_),
@@ -2030,10 +1705,6 @@ void Foam::resimValueFvPatchField<Type>::write(Ostream& os) const
     if (valueSubsampleStride_ != 1)
     {
         os.writeEntry("valueSubsampleStride", valueSubsampleStride_);
-    }
-    if (refGradTemporal_)
-    {
-        os.writeEntry("refGradTemporal", refGradTemporal_);
     }
 
     if (reportFlux_)

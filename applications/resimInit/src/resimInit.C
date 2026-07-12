@@ -64,10 +64,7 @@ Usage
 #include "SortableList.H"
 #include "boundBox.H"
 #include "extractionRegion.H"
-#include "deltaVarintCodec.H"
-#include "deltaVarintTemporalCodec.H"
 #include "sodiumCrypto.H"
-#include "zstdWrapper.H"
 #include "multiDirRefinement.H"
 #include "cellShape.H"
 #include "cellModel.H"
@@ -105,10 +102,9 @@ void copyDirectory(const fileName& src, const fileName& dst)
 }
 
 
-// Decrypt and decompress boundary data files
+// Decrypt boundary data files
 // Returns the base field name (without .enc extension layer)
-// For .dvz.zstd.enc -> strips .enc, writes .dvz.zstd (preserving zstd layer)
-// For .dvz.enc -> strips .enc, writes as plain OpenFOAM format (decompressing dvz)
+// For fieldName.enc -> strips .enc, writes as plain OpenFOAM format
 word decryptBoundaryFile
 (
     const fileName& encryptedPath,
@@ -120,25 +116,9 @@ word decryptBoundaryFile
 {
     word fieldName = encryptedPath.name();
 
-    // Determine file type from extension
-    // Possible patterns:
-    //   fieldName.enc
-    //   fieldName.dvz.enc
-    //   fieldName.dvz.zstd.enc
-    //   fieldName.dvzt.zstd.enc
+    // Determine file type from extension: fieldName.enc
     const word encExt = "." + sodiumCrypto::fileExtension;
-    const word dvzExt = "." + deltaVarintCodec::fileExtension();
-    const word dvztExt = "." + deltaVarintTemporalCodec::fileExtension();
-    const word zstdExt = "." + zstdWrapper::fileExtension;
-    const word dvzZstdEncExt = dvzExt + zstdExt + encExt;
-    const word dvztZstdEncExt = dvztExt + zstdExt + encExt;
-    const word dvzEncExt = dvzExt + encExt;
-    const word dvztEncExt = dvztExt + encExt;
 
-    bool isDvzZstdEnc = fieldName.ends_with(dvzZstdEncExt);
-    bool isDvztZstdEnc = fieldName.ends_with(dvztZstdEncExt);
-    bool isDvzEnc = !isDvzZstdEnc && fieldName.ends_with(dvzEncExt);
-    bool isDvztEnc = !isDvztZstdEnc && fieldName.ends_with(dvztEncExt);
     bool isEnc = fieldName.ends_with(encExt);
 
     if (!isEnc)
@@ -147,32 +127,8 @@ word decryptBoundaryFile
         return word::null;
     }
 
-    // Determine base field name and output file name
-    word baseFieldName;
-    word outputFileName;  // What to write after stripping .enc
-
-    if (isDvzZstdEnc)
-    {
-        baseFieldName = fieldName.substr(0, fieldName.size() - dvzZstdEncExt.size());
-        outputFileName = baseFieldName + dvzExt + zstdExt;
-    }
-    else if (isDvztZstdEnc)
-    {
-        baseFieldName = fieldName.substr(0, fieldName.size() - dvztZstdEncExt.size());
-        outputFileName = baseFieldName + dvztExt + zstdExt;
-    }
-    else if (isDvzEnc)
-    {
-        baseFieldName = fieldName.substr(0, fieldName.size() - dvzEncExt.size());
-    }
-    else if (isDvztEnc)
-    {
-        baseFieldName = fieldName.substr(0, fieldName.size() - dvztEncExt.size());
-    }
-    else
-    {
-        baseFieldName = fieldName.substr(0, fieldName.size() - encExt.size());
-    }
+    // Determine base field name
+    word baseFieldName = fieldName.substr(0, fieldName.size() - encExt.size());
 
 #ifdef FOAM_USE_SODIUM
     // Decrypt the file
@@ -190,101 +146,8 @@ word decryptBoundaryFile
             << exit(FatalError);
     }
 
-    // For zstd-wrapped files, just write the raw decrypted data
-    // (it's still zstd-compressed codec data, which the BC reader handles)
-    if (isDvzZstdEnc || isDvztZstdEnc)
-    {
-        fileName outputPath = outputDir / outputFileName;
-        std::ofstream ofs(outputPath, std::ios::binary);
-        ofs.write(reinterpret_cast<const char*>(decrypted.data()), decrypted.size());
-
-        if (verbose)
-        {
-            Info<< "    Decrypted: " << fieldName
-                << " -> " << outputFileName << endl;
-        }
-
-        rm(encryptedPath);
-        return baseFieldName;
-    }
-
     fileName outputPath = outputDir / baseFieldName;
 
-    if (isDvzEnc || isDvztEnc)
-    {
-        // Decrypted data is dvz/dvzt-compressed - decompress and write as OpenFOAM format
-        // Detect if it's scalar or vector from the codec header
-        bool validCodec = isDvzEnc
-            ? deltaVarintCodec::isDeltaVarintBuffer(decrypted)
-            : deltaVarintTemporalCodec::isDvztBuffer(decrypted);
-
-        if (validCodec)
-        {
-            // Read header to determine type
-            // Format: magic(4) + nFaces(4) + nComponents(4) + precision(4) + data
-            uint32_t nComponents = 0;
-            if (decrypted.size() >= 12)
-            {
-                std::memcpy(&nComponents, decrypted.data() + 8, sizeof(uint32_t));
-            }
-
-            if (nComponents == 3)
-            {
-                // Vector field
-                vectorField field = isDvzEnc
-                    ? deltaVarintCodec::decodeVector(decrypted)
-                    : deltaVarintTemporalCodec::decodeVector(decrypted);
-
-                OFstream os(outputPath);
-                os  << "FoamFile" << nl
-                    << "{" << nl
-                    << "    version     2.0;" << nl
-                    << "    format      ascii;" << nl
-                    << "    class       vectorField;" << nl
-                    << "    object      " << baseFieldName << ";" << nl
-                    << "}" << nl << nl;
-                os << field;
-
-                if (verbose)
-                {
-                    Info<< "    Decrypted+decompressed: " << fieldName
-                        << " -> " << baseFieldName << " (vector, "
-                        << field.size() << " values)" << endl;
-                }
-            }
-            else
-            {
-                // Scalar field
-                scalarField field = isDvzEnc
-                    ? deltaVarintCodec::decodeScalar(decrypted)
-                    : deltaVarintTemporalCodec::decodeScalar(decrypted);
-
-                OFstream os(outputPath);
-                os  << "FoamFile" << nl
-                    << "{" << nl
-                    << "    version     2.0;" << nl
-                    << "    format      ascii;" << nl
-                    << "    class       scalarField;" << nl
-                    << "    object      " << baseFieldName << ";" << nl
-                    << "}" << nl << nl;
-                os << field;
-
-                if (verbose)
-                {
-                    Info<< "    Decrypted+decompressed: " << fieldName
-                        << " -> " << baseFieldName << " (scalar, "
-                        << field.size() << " values)" << endl;
-                }
-            }
-        }
-        else
-        {
-            FatalErrorInFunction
-                << "Decrypted data is not valid codec format: " << encryptedPath << nl
-                << exit(FatalError);
-        }
-    }
-    else
     {
         // Decrypted data is raw binary - write as-is
         // Format: label(size) + raw Type data
@@ -361,262 +224,6 @@ word decryptBoundaryFile
 
     return word::null;
 #endif
-}
-
-
-// Convert all DVZT (delta-varint-temporal) files to DVZ (delta-varint) in boundaryData
-// DVZT requires sequential processing because delta frames need previous timestep data
-// Output is DVZ format which the resim BC can handle at runtime
-// Returns the number of files converted
-label convertDvztToDvzBoundaryData
-(
-    const fileName& patchBoundaryDir,
-    const DynamicList<Tuple2<scalar, word>>& timeList,  // Must be sorted by time!
-    label dvzPrecision = 6,
-    bool verbose = true
-)
-{
-    const word dvztExt = "." + deltaVarintTemporalCodec::fileExtension();
-    const word dvzExt = "." + deltaVarintCodec::fileExtension();
-    const word zstdExt = "." + zstdWrapper::fileExtension;
-    const word dvztZstdExt = dvztExt + zstdExt;
-    const word dvzZstdExt = dvzExt + zstdExt;
-    label totalConverted = 0;
-
-    // Track previous timestep fields for each field name
-    // Needed for delta frame decompression
-    HashTable<scalarField> prevScalarFields;
-    HashTable<vectorField> prevVectorFields;
-
-    Info<< nl << "Converting DVZT to DVZ boundary data files..." << endl;
-    Info<< "    (Sequential processing required for temporal delta frames)" << endl;
-    Info<< "    Output: DVZ format (resim BC handles at runtime)" << endl;
-
-    // Process timesteps in chronological order (essential for DVZT!)
-    for (const auto& timePair : timeList)
-    {
-        const word& timeName = timePair.second();
-        fileName timeDir = patchBoundaryDir / timeName;
-
-        // Get all files in this time directory
-        fileNameList files = readDir(timeDir, fileName::FILE);
-
-        for (const fileName& f : files)
-        {
-            // Check if it's a DVZT file (with or without zstd)
-            bool isZstdWrapped = f.ends_with(dvztZstdExt);
-            bool isPlainDvzt = !isZstdWrapped && f.ends_with(dvztExt);
-
-            if (!isZstdWrapped && !isPlainDvzt)
-            {
-                continue;
-            }
-
-            // Get base field name (strip .dvzt or .dvzt.zstd extension)
-            word baseFieldName;
-            if (isZstdWrapped)
-            {
-                baseFieldName = f.substr(0, f.size() - dvztZstdExt.size());
-            }
-            else
-            {
-                baseFieldName = f.substr(0, f.size() - dvztExt.size());
-            }
-
-            fileName dvztPath = timeDir / f;
-
-            // For zstd-wrapped files, decompress to get raw DVZT buffer
-            std::vector<uint8_t> dvztBuffer;
-            if (isZstdWrapped)
-            {
-#ifdef FOAM_USE_ZSTD
-                dvztBuffer = zstdWrapper::decompressFromFile(dvztPath);
-#else
-                FatalErrorInFunction
-                    << "Cannot read zstd-compressed file - built without FOAM_USE_ZSTD" << nl
-                    << "    File: " << dvztPath << nl
-                    << exit(FatalError);
-#endif
-            }
-
-            // Determine output format: if input was zstd, output as .dvz.zstd
-            word outputExt;
-            bool outputZstd = isZstdWrapped;
-            if (outputZstd)
-            {
-                outputExt = dvzZstdExt;
-            }
-            else
-            {
-                outputExt = dvzExt;
-            }
-            fileName dvzOutputPath = timeDir / (baseFieldName + outputExt);
-
-            // Read header to determine keyframe status and type
-            // For zstd-wrapped, use the decompressed buffer
-            uint32_t magic, nFaces, nComponents, precision;
-            bool isKeyframe;
-
-            if (isZstdWrapped)
-            {
-                if (dvztBuffer.size() < 20)
-                {
-                    WarningInFunction
-                        << "DVZT buffer too small: " << dvztPath << endl;
-                    continue;
-                }
-                std::memcpy(&magic, dvztBuffer.data(), sizeof(magic));
-                std::memcpy(&nFaces, dvztBuffer.data() + 4, sizeof(nFaces));
-                std::memcpy(&nComponents, dvztBuffer.data() + 8, sizeof(nComponents));
-                std::memcpy(&precision, dvztBuffer.data() + 12, sizeof(precision));
-                isKeyframe = deltaVarintTemporalCodec::isKeyframeBuffer(dvztBuffer);
-            }
-            else
-            {
-                isKeyframe = deltaVarintTemporalCodec::isKeyframe(dvztPath);
-
-                std::ifstream ifs(dvztPath.c_str(), std::ios::binary);
-                if (!ifs)
-                {
-                    WarningInFunction
-                        << "Cannot open DVZT file: " << dvztPath << endl;
-                    continue;
-                }
-
-                // Read header: magic(4) + nFaces(4) + nComponents(4) + precision(4)
-                ifs.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-                ifs.read(reinterpret_cast<char*>(&nFaces), sizeof(nFaces));
-                ifs.read(reinterpret_cast<char*>(&nComponents), sizeof(nComponents));
-                ifs.read(reinterpret_cast<char*>(&precision), sizeof(precision));
-                ifs.close();
-            }
-
-            // Verify magic number
-            if (magic != deltaVarintTemporalCodec::magic())
-            {
-                WarningInFunction
-                    << "Invalid DVZT magic number in: " << dvztPath << endl;
-                continue;
-            }
-
-            // Use precision from DVZT file for DVZ output
-            uint32_t outputPrecision = (precision > 0) ? precision : dvzPrecision;
-
-            if (nComponents == 3)
-            {
-                // Vector field
-                const vectorField* prevPtr = nullptr;
-                if (!isKeyframe && prevVectorFields.found(baseFieldName))
-                {
-                    prevPtr = &prevVectorFields[baseFieldName];
-                }
-                else if (!isKeyframe)
-                {
-                    FatalErrorInFunction
-                        << "DVZT delta frame requires previous timestep data" << nl
-                        << "    File: " << dvztPath << nl
-                        << "    Field: " << baseFieldName << nl
-                        << "    This usually means timesteps are out of order" << nl
-                        << exit(FatalError);
-                }
-
-                // Decompress DVZT
-                vectorField field;
-                if (isZstdWrapped)
-                {
-                    field = deltaVarintTemporalCodec::decodeVector(dvztBuffer, prevPtr);
-                }
-                else
-                {
-                    field = deltaVarintTemporalCodec::readVector(dvztPath, prevPtr);
-                }
-
-                // Store for next timestep
-                prevVectorFields.set(baseFieldName, field);
-
-                // Write as DVZ format (optionally zstd-compressed)
-                if (outputZstd)
-                {
-#ifdef FOAM_USE_ZSTD
-                    std::vector<uint8_t> dvzData = deltaVarintCodec::encode(field, outputPrecision);
-                    zstdWrapper::compressToFile(dvzOutputPath, dvzData);
-#endif
-                }
-                else
-                {
-                    deltaVarintCodec::write(dvzOutputPath, field, outputPrecision);
-                }
-
-                if (verbose)
-                {
-                    Info<< "    Converted: " << f << " -> " << baseFieldName << outputExt
-                        << " (vector, " << field.size() << " values, "
-                        << (isKeyframe ? "keyframe" : "delta") << ")" << endl;
-                }
-            }
-            else
-            {
-                // Scalar field
-                const scalarField* prevPtr = nullptr;
-                if (!isKeyframe && prevScalarFields.found(baseFieldName))
-                {
-                    prevPtr = &prevScalarFields[baseFieldName];
-                }
-                else if (!isKeyframe)
-                {
-                    FatalErrorInFunction
-                        << "DVZT delta frame requires previous timestep data" << nl
-                        << "    File: " << dvztPath << nl
-                        << "    Field: " << baseFieldName << nl
-                        << "    This usually means timesteps are out of order" << nl
-                        << exit(FatalError);
-                }
-
-                // Decompress DVZT
-                scalarField field;
-                if (isZstdWrapped)
-                {
-                    field = deltaVarintTemporalCodec::decodeScalar(dvztBuffer, prevPtr);
-                }
-                else
-                {
-                    field = deltaVarintTemporalCodec::readScalar(dvztPath, prevPtr);
-                }
-
-                // Store for next timestep
-                prevScalarFields.set(baseFieldName, field);
-
-                // Write as DVZ format (optionally zstd-compressed)
-                if (outputZstd)
-                {
-#ifdef FOAM_USE_ZSTD
-                    std::vector<uint8_t> dvzData = deltaVarintCodec::encode(field, outputPrecision);
-                    zstdWrapper::compressToFile(dvzOutputPath, dvzData);
-#endif
-                }
-                else
-                {
-                    deltaVarintCodec::write(dvzOutputPath, field, outputPrecision);
-                }
-
-                if (verbose)
-                {
-                    Info<< "    Converted: " << f << " -> " << baseFieldName << outputExt
-                        << " (scalar, " << field.size() << " values, "
-                        << (isKeyframe ? "keyframe" : "delta") << ")" << endl;
-                }
-            }
-
-            // Remove the DVZT file after successful conversion
-            rm(dvztPath);
-            totalConverted++;
-        }
-    }
-
-    Info<< "    Converted " << totalConverted << " DVZT files to DVZ across "
-        << timeList.size() << " timesteps" << nl << endl;
-
-    return totalConverted;
 }
 
 
@@ -959,7 +566,7 @@ void correctMassFluxInBoundaryData
         const word& timeName = timePair.second();
         fileName timeDir = patchBoundaryDir / timeName;
 
-        // Look for velocity field (U or U.dvz)
+        // Look for velocity field (U)
         fileName velocityPath;
         word velocityFileName;
 
@@ -1762,33 +1369,6 @@ int main(int argc, char *argv[])
 #endif
     }
 
-    // Check for DVZT (delta-varint-temporal) compressed files and decompress them
-    // DVZT files require sequential decompression because delta frames depend on previous timesteps
-    // Check by looking for .dvzt or .dvzt.zstd files in the first time directory
-    {
-        fileName firstTimeDir = patchBoundaryDir / timeList.first().second();
-        fileNameList files = readDir(firstTimeDir, fileName::FILE);
-        bool hasDvzt = false;
-        const word dvztExt = "." + deltaVarintTemporalCodec::fileExtension();
-        const word dvztZstdExt = dvztExt + "." + zstdWrapper::fileExtension;
-
-        for (const fileName& f : files)
-        {
-            if (f.ends_with(dvztZstdExt) || f.ends_with(dvztExt))
-            {
-                hasDvzt = true;
-                break;
-            }
-        }
-
-        if (hasDvzt)
-        {
-            // Convert all DVZT files to DVZ (must be done sequentially in time order)
-            // The resulting DVZ files are identical to what direct DVZ extraction produces
-            // If input was .dvzt.zstd, output will be .dvz.zstd
-            convertDvztToDvzBoundaryData(patchBoundaryDir, timeList, 6, false);
-        }
-    }
 
     // Create target directories
     mkDir(extractDir / "system");
@@ -2563,9 +2143,6 @@ int main(int argc, char *argv[])
                     // Get all field files in this time directory
                     fileNameList fieldFiles = readDir(timeDir, fileName::FILE);
 
-                    const word dvzExt = "." + deltaVarintCodec::fileExtension();
-                    const word dvzZstdExt = dvzExt + "." + zstdWrapper::fileExtension;
-
                     for (const fileName& fieldFile : fieldFiles)
                     {
                         // Skip metadata
@@ -2575,135 +2152,6 @@ int main(int argc, char *argv[])
                         }
 
                         fileName fieldPath = timeDir / fieldFile;
-
-#ifdef FOAM_USE_ZSTD
-                        // Check if this is a .dvz.zstd file
-                        if (fieldFile.ends_with(dvzZstdExt))
-                        {
-                            std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(fieldPath);
-
-                            if (deltaVarintCodec::isDeltaVarintBuffer(buf))
-                            {
-                                uint32_t nComponents = 0;
-                                if (buf.size() >= 12)
-                                {
-                                    std::memcpy(&nComponents, buf.data() + 8, sizeof(uint32_t));
-                                }
-
-                                if (nComponents == 3)
-                                {
-                                    vectorField fullField = deltaVarintCodec::decodeVector(buf);
-
-                                    if (fullField.size() != nTotalBndFaces)
-                                    {
-                                        WarningInFunction
-                                            << "Field " << fieldFile << " has " << fullField.size()
-                                            << " values but expected " << nTotalBndFaces << nl
-                                            << "    Skipping..." << endl;
-                                        continue;
-                                    }
-
-                                    vectorField reducedField(inletFaceIndices.size());
-                                    forAll(inletFaceIndices, i)
-                                    {
-                                        reducedField[i] = fullField[inletFaceIndices[i]];
-                                    }
-
-                                    // Write back as .dvz.zstd
-                                    std::vector<uint8_t> dvzData = deltaVarintCodec::encode(reducedField);
-                                    zstdWrapper::compressToFile(fieldPath, dvzData);
-                                }
-                                else
-                                {
-                                    scalarField fullField = deltaVarintCodec::decodeScalar(buf);
-
-                                    if (fullField.size() != nTotalBndFaces)
-                                    {
-                                        WarningInFunction
-                                            << "Field " << fieldFile << " has " << fullField.size()
-                                            << " values but expected " << nTotalBndFaces << nl
-                                            << "    Skipping..." << endl;
-                                        continue;
-                                    }
-
-                                    scalarField reducedField(inletFaceIndices.size());
-                                    forAll(inletFaceIndices, i)
-                                    {
-                                        reducedField[i] = fullField[inletFaceIndices[i]];
-                                    }
-
-                                    // Write back as .dvz.zstd
-                                    std::vector<uint8_t> dvzData = deltaVarintCodec::encode(reducedField);
-                                    zstdWrapper::compressToFile(fieldPath, dvzData);
-                                }
-                            }
-                            continue;
-                        }
-#endif
-
-                        // Check if this is a .dvz file (delta-varint compressed)
-                        if (fieldFile.ends_with(dvzExt))
-                        {
-                            // Handle .dvz compressed file
-                            // Read using deltaVarintCodec, detect type from header
-                            if (deltaVarintCodec::isDeltaVarintFile(fieldPath))
-                            {
-                                // Detect field type from DVZ header
-                                bool isVector = deltaVarintCodec::isVectorField(fieldPath);
-
-                                if (isVector)
-                                {
-                                    vectorField fullField = deltaVarintCodec::readVector(fieldPath);
-
-                                    if (fullField.size() != nTotalBndFaces)
-                                    {
-                                        WarningInFunction
-                                            << "Field " << fieldFile << " has " << fullField.size()
-                                            << " values but expected " << nTotalBndFaces << nl
-                                            << "    Skipping..." << endl;
-                                        continue;
-                                    }
-
-                                    vectorField reducedField(inletFaceIndices.size());
-                                    forAll(inletFaceIndices, i)
-                                    {
-                                        reducedField[i] = fullField[inletFaceIndices[i]];
-                                    }
-
-                                    // Write back as .dvz
-                                    deltaVarintCodec::write(fieldPath, reducedField);
-                                }
-                                else
-                                {
-                                    scalarField fullField = deltaVarintCodec::readScalar(fieldPath);
-
-                                    if (fullField.size() != nTotalBndFaces)
-                                    {
-                                        WarningInFunction
-                                            << "Field " << fieldFile << " has " << fullField.size()
-                                            << " values but expected " << nTotalBndFaces << nl
-                                            << "    Skipping..." << endl;
-                                        continue;
-                                    }
-
-                                    scalarField reducedField(inletFaceIndices.size());
-                                    forAll(inletFaceIndices, i)
-                                    {
-                                        reducedField[i] = fullField[inletFaceIndices[i]];
-                                    }
-
-                                    // Write back as .dvz
-                                    deltaVarintCodec::write(fieldPath, reducedField);
-                                }
-                            }
-                            else
-                            {
-                                WarningInFunction
-                                    << "File " << fieldFile << " has .dvz extension but is not valid DVZ format" << nl
-                                    << "    Skipping..." << endl;
-                            }
-                            continue;
-                        }
 
                         // Handle raw OpenFOAM format file
                         // Read the file content to determine field type and read data
@@ -3205,31 +2653,7 @@ int main(int argc, char *argv[])
         {
             if (f != "points" && f != "extractionMetadata")
             {
-                // Strip compression extensions if present
-                // Longer extensions must match first (.dvz.zstd before .dvz)
-                word fieldName = f;
-                const word dvztExt = "." + deltaVarintTemporalCodec::fileExtension();
-                const word dvzExt = "." + deltaVarintCodec::fileExtension();
-                const word zstdExt = "." + zstdWrapper::fileExtension;
-                const word dvztZstdExt = dvztExt + zstdExt;
-                const word dvzZstdExt = dvzExt + zstdExt;
-                if (fieldName.ends_with(dvztZstdExt))
-                {
-                    fieldName = fieldName.substr(0, fieldName.size() - dvztZstdExt.size());
-                }
-                else if (fieldName.ends_with(dvzZstdExt))
-                {
-                    fieldName = fieldName.substr(0, fieldName.size() - dvzZstdExt.size());
-                }
-                else if (fieldName.ends_with(dvztExt))
-                {
-                    fieldName = fieldName.substr(0, fieldName.size() - dvztExt.size());
-                }
-                else if (fieldName.ends_with(dvzExt))
-                {
-                    fieldName = fieldName.substr(0, fieldName.size() - dvzExt.size());
-                }
-                boundaryDataFields.append(fieldName);
+                boundaryDataFields.append(word(f));
             }
         }
 
@@ -3986,31 +3410,7 @@ int main(int argc, char *argv[])
     {
         if (f != "points" && f != "extractionMetadata")
         {
-            // Strip compression extensions if present
-            // Longer extensions must match first (.dvz.zstd before .dvz)
-            word fieldName = f;
-            const word dvztExt = "." + deltaVarintTemporalCodec::fileExtension();
-            const word dvzExt = "." + deltaVarintCodec::fileExtension();
-            const word zstdExt = "." + zstdWrapper::fileExtension;
-            const word dvztZstdExt = dvztExt + zstdExt;
-            const word dvzZstdExt = dvzExt + zstdExt;
-            if (fieldName.ends_with(dvztZstdExt))
-            {
-                fieldName = fieldName.substr(0, fieldName.size() - dvztZstdExt.size());
-            }
-            else if (fieldName.ends_with(dvzZstdExt))
-            {
-                fieldName = fieldName.substr(0, fieldName.size() - dvzZstdExt.size());
-            }
-            else if (fieldName.ends_with(dvztExt))
-            {
-                fieldName = fieldName.substr(0, fieldName.size() - dvztExt.size());
-            }
-            else if (fieldName.ends_with(dvzExt))
-            {
-                fieldName = fieldName.substr(0, fieldName.size() - dvzExt.size());
-            }
-            boundaryDataFields.append(fieldName);
+            boundaryDataFields.append(word(f));
         }
     }
 

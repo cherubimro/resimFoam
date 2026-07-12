@@ -32,7 +32,6 @@ License
 #include "foamVersion.H"
 #include "token.H"
 #include "IOstreamOption.H"
-#include "deltaVarintCodec.H"
 #include "pTraits.H"
 #include "volFields.H"
 #include "surfaceFields.H"
@@ -102,34 +101,10 @@ Foam::Field<Type> Foam::resimInletOutletFvPatchField<Type>::readFieldData
       / timeDir.name()
     );
 
-    // Check for delta-varint compressed file first (.dvz extension)
-    const fileName dvzPath = baseDir / (fieldTableName_ + "." + deltaVarintCodec::fileExtension());
-
     Field<Type> fineData;
 
-    if (isFile(dvzPath))
     {
-        // Read using delta-varint codec
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            fineData = deltaVarintCodec::readScalar(dvzPath);
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            fineData = deltaVarintCodec::readVector(dvzPath);
-        }
-        else
-        {
-            FatalErrorInFunction
-                << "Delta-varint codec only supports scalar and vector fields" << nl
-                << "    File: " << dvzPath << nl
-                << "    Type: " << pTraits<Type>::typeName << nl
-                << exit(FatalError);
-        }
-    }
-    else
-    {
-        // Fall back to standard OpenFOAM format
+        // Standard OpenFOAM format (FoamFile ascii/binary, or raw field data)
         const fileName dataPath = baseDir / fieldTableName_;
 
         IFstream is(dataPath);
@@ -138,7 +113,6 @@ Foam::Field<Type> Foam::resimInletOutletFvPatchField<Type>::readFieldData
         {
             FatalErrorInFunction
                 << "Cannot open file " << dataPath << nl
-                << "    (also checked for " << dvzPath << ")" << nl
                 << exit(FatalError);
         }
 

@@ -58,16 +58,11 @@ Usage
         initialFields   (U p nut);          // Fields for initial conditions (optional)
 
         // Optional: write format for boundary data
-        // Options: ascii, binary, deltaVarint
-        // Default: ascii
-        // deltaVarint provides ~2.7% compression ratio (vs raw binary)
-        writeFormat     deltaVarint;
+        // Options: ascii, binary
+        // Default: binary
+        writeFormat     binary;
 
-        // Optional: precision for deltaVarint (significant digits)
-        // Default: 6 (matches OpenFOAM's default writePrecision)
-        deltaVarintPrecision  6;
-
-        // Optional: compression (gzip) - ignored for deltaVarint
+        // Optional: compression (gzip)
         writeCompression on;
 
         // Optional: encryption with libsodium (requires FOAM_USE_SODIUM=1 build)
@@ -162,22 +157,6 @@ protected:
 
         //- Write compression for boundary data (compressed or uncompressed)
         IOstreamOption::compressionType writeCompression_;
-
-        //- Use delta-varint codec for high-efficiency compression
-        bool useDeltaVarint_;
-
-        //- Use delta-varint-temporal codec for even higher compression
-        bool useDeltaVarintTemporal_;
-
-        //- Precision for delta-varint codec (number of significant digits)
-        label deltaVarintPrecision_;
-
-        //- Keyframe interval for DVZT (timesteps between keyframes)
-        label dvztKeyframeInterval_;
-
-        //- Previous timestep face values for DVZT temporal encoding
-        mutable HashTable<scalarField> prevScalarFields_;
-        mutable HashTable<vectorField> prevVectorFields_;
 
         //- Enable encryption of boundary data
         bool useEncryption_;

@@ -355,23 +355,6 @@ private:
         label gradTimeIndex2_;
         label gradTimeIndex3_;
 
-        //- If true, the gradU .dvzt stream is TEMPORAL-DELTA encoded (keyframe
-        //  every K steps, spatio-temporal delta frames between) rather than the
-        //  default all-keyframe (spatial-only, random-access) layout. ~13%
-        //  smaller gradU; requires SEQUENTIAL decode (each delta frame needs the
-        //  previous decoded frame). Only valid for the DENSE exact gradient read
-        //  (gi1==gi2 at source dt) — the combined minimal-storage config. The BC
-        //  reads gradU at consecutive steps in time order, so a 1-frame cache
-        //  hits every step; a keyframe-walk handles startup/restart. Default
-        //  false => byte-for-byte the all-keyframe path.
-        bool refGradTemporal_;
-
-        //- Sequential-decode cache for refGradTemporal_: previous decoded gradU
-        //  frame and its sampleTimes_ index.
-        mutable Field<Type> refGradTemporalPrev_;
-        mutable label refGradTemporalPrevIdx_;
-        mutable bool refGradTemporalHavePrev_;
-
         //- Option A: cached refGrad data at the 4 time levels (cubic) or
         //  2 (linear). Mirrors sampledValues{0..3}_ but stores source's
         //  wall-normal gradient vector at each face.
@@ -402,7 +385,7 @@ private:
         Field<Type> readFieldData(const instant& timeDir) const;
 
         //- Option A (mode-3.5): read a named field from the boundary time
-        //  dir using the same codec stack as readFieldData (used to fetch
+        //  dir using the same reader as readFieldData (used to fetch
         //  the per-step source refGrad).
         Field<Type> readFieldDataNamed
         (
@@ -428,16 +411,6 @@ private:
         //  normal -> nf() & fullGradU. Centralizes the vector/tensor
         //  choice so checkTable stays a single call site.
         Field<Type> readRefGrad(const instant& timeDir) const;
-
-        //- refGradTemporal_: decode the gradU TEMPORAL-DELTA .dvzt at sample
-        //  index idx, using the sequential cache (refGradTemporalPrev_); on a
-        //  cache miss, walk back to the nearest keyframe and decode forward.
-        //  Vector (gradU) only.
-        Field<Type> readRefGradTemporalAt(label idx) const;
-
-        //- refGradTemporal_: true if the .dvzt file at path is a keyframe
-        //  (header flags byte, offset 16, bit 0). Used to anchor the walk.
-        bool dvztFileIsKeyframe(const fileName& path) const;
 
         //- Update the sampled data
         void checkTable();

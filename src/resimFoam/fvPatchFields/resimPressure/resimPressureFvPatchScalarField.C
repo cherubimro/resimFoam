@@ -32,9 +32,6 @@ License
 #include "surfaceFields.H"
 #include "IFstream.H"
 #include "Time.H"
-#include "deltaVarintCodec.H"
-#include "deltaVarintTemporalCodec.H"
-#include "zstdWrapper.H"
 #include <iostream>
 
 // * * * * * * * * * * * * * * Static Data Members * * * * * * * * * * * * * //
@@ -118,8 +115,7 @@ Foam::resimPressureFvPatchScalarField::readPressureData
 {
     fileName dataPath = dataDir_ / patch().name() / timeDir.name();
 
-    // Try different file formats
-    // 1. Standard OpenFOAM format
+    // Standard OpenFOAM format (FoamFile ascii/binary)
     fileName filePath = dataPath / pressureFieldName_;
     if (isFile(filePath))
     {
@@ -155,47 +151,9 @@ Foam::resimPressureFvPatchScalarField::readPressureData
         return data;
     }
 
-#ifdef FOAM_USE_ZSTD
-    // 2a. Delta-varint + zstd format (.dvz.zstd)
-    filePath = dataPath / (pressureFieldName_ + "."
-        + deltaVarintCodec::fileExtension() + "." + zstdWrapper::fileExtension);
-    if (isFile(filePath))
-    {
-        std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(filePath);
-        return deltaVarintCodec::decodeScalar(buf);
-    }
-
-    // 2b. Delta-varint-temporal + zstd format (.dvzt.zstd)
-    filePath = dataPath / (pressureFieldName_ + "."
-        + deltaVarintTemporalCodec::fileExtension() + "." + zstdWrapper::fileExtension);
-    if (isFile(filePath))
-    {
-        std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(filePath);
-        return deltaVarintTemporalCodec::decodeScalar(buf);
-    }
-#endif
-
-    // 3. Delta-varint format (.dvz)
-    filePath = dataPath / (pressureFieldName_ + "." + deltaVarintCodec::fileExtension());
-    if (isFile(filePath))
-    {
-        return deltaVarintCodec::readScalar(filePath);
-    }
-
-    // 4. Delta-varint-temporal format (.dvzt)
-    filePath = dataPath / (pressureFieldName_ + "." + deltaVarintTemporalCodec::fileExtension());
-    if (isFile(filePath))
-    {
-        return deltaVarintTemporalCodec::readScalar(filePath);
-    }
-
     FatalErrorInFunction
         << "Cannot find pressure data file for time " << timeDir.name() << nl
-        << "Searched for: " << pressureFieldName_ << ", "
-        << pressureFieldName_ + "." + deltaVarintCodec::fileExtension() + "." + zstdWrapper::fileExtension << ", "
-        << pressureFieldName_ + "." + deltaVarintTemporalCodec::fileExtension() + "." + zstdWrapper::fileExtension << ", "
-        << pressureFieldName_ + "." + deltaVarintCodec::fileExtension() << ", "
-        << pressureFieldName_ + "." + deltaVarintTemporalCodec::fileExtension() << nl
+        << "Searched for: " << pressureFieldName_ << nl
         << "in directory: " << dataPath << nl
         << exit(FatalError);
 
@@ -211,8 +169,7 @@ Foam::resimPressureFvPatchScalarField::readGradientData
 {
     fileName dataPath = dataDir_ / patch().name() / timeDir.name();
 
-    // Try different file formats
-    // 1. Standard OpenFOAM format
+    // Standard OpenFOAM format (FoamFile ascii/binary)
     fileName filePath = dataPath / gradientFieldName_;
     if (isFile(filePath))
     {
@@ -248,47 +205,9 @@ Foam::resimPressureFvPatchScalarField::readGradientData
         return data;
     }
 
-#ifdef FOAM_USE_ZSTD
-    // 2a. Delta-varint + zstd format (.dvz.zstd)
-    filePath = dataPath / (gradientFieldName_ + "."
-        + deltaVarintCodec::fileExtension() + "." + zstdWrapper::fileExtension);
-    if (isFile(filePath))
-    {
-        std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(filePath);
-        return deltaVarintCodec::decodeScalar(buf);
-    }
-
-    // 2b. Delta-varint-temporal + zstd format (.dvzt.zstd)
-    filePath = dataPath / (gradientFieldName_ + "."
-        + deltaVarintTemporalCodec::fileExtension() + "." + zstdWrapper::fileExtension);
-    if (isFile(filePath))
-    {
-        std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(filePath);
-        return deltaVarintTemporalCodec::decodeScalar(buf);
-    }
-#endif
-
-    // 3. Delta-varint format (.dvz)
-    filePath = dataPath / (gradientFieldName_ + "." + deltaVarintCodec::fileExtension());
-    if (isFile(filePath))
-    {
-        return deltaVarintCodec::readScalar(filePath);
-    }
-
-    // 4. Delta-varint-temporal format (.dvzt)
-    filePath = dataPath / (gradientFieldName_ + "." + deltaVarintTemporalCodec::fileExtension());
-    if (isFile(filePath))
-    {
-        return deltaVarintTemporalCodec::readScalar(filePath);
-    }
-
     FatalErrorInFunction
         << "Cannot find gradient data file for time " << timeDir.name() << nl
-        << "Searched for: " << gradientFieldName_ << ", "
-        << gradientFieldName_ + "." + deltaVarintCodec::fileExtension() + "." + zstdWrapper::fileExtension << ", "
-        << gradientFieldName_ + "." + deltaVarintTemporalCodec::fileExtension() + "." + zstdWrapper::fileExtension << ", "
-        << gradientFieldName_ + "." + deltaVarintCodec::fileExtension() << ", "
-        << gradientFieldName_ + "." + deltaVarintTemporalCodec::fileExtension() << nl
+        << "Searched for: " << gradientFieldName_ << nl
         << "in directory: " << dataPath << nl
         << exit(FatalError);
 

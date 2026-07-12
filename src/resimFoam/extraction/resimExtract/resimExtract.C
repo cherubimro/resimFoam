@@ -33,11 +33,7 @@ License
 #include "Tuple2.H"
 #include "globalIndex.H"
 #include "ListOps.H"
-#include "deltaVarintCodec.H"
-#include "deltaVarintTemporalCodec.H"
 #include "sodiumCrypto.H"
-#include "zstdWrapper.H"
-#include <fstream>
 #include <type_traits>
 #include <cstring>
 
@@ -1412,11 +1408,6 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
 
             // Write format info
             os << nl << "// Boundary data format" << nl;
-            os.writeEntry("useDeltaVarint", useDeltaVarint_);
-            if (useDeltaVarint_)
-            {
-                os.writeEntry("deltaVarintPrecision", deltaVarintPrecision_);
-            }
             os.writeEntry("encrypted", useEncryption_);
 
             // Output format (mesh and initial fields)
@@ -2437,139 +2428,8 @@ void Foam::functionObjects::resimExtract::writeField
     const Field<Type>& field
 ) const
 {
-    // Check if we should use delta-varint-temporal codec
-    if (useDeltaVarintTemporal_)
-    {
-        // Determine if this is a keyframe
-        // Keyframe if: first timestep (timestepCount_==0), or at keyframe interval
-        bool isKeyframe = (timestepCount_ == 0) ||
-                          ((timestepCount_ % dvztKeyframeInterval_) == 0);
-
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            // Get previous field (nullptr for keyframe)
-            const scalarField* prevPtr = nullptr;
-            if (!isKeyframe && prevScalarFields_.found(fieldName))
-            {
-                prevPtr = &prevScalarFields_[fieldName];
-            }
-
-            std::vector<uint8_t> data = deltaVarintTemporalCodec::encode(
-                field, prevPtr, isKeyframe, deltaVarintPrecision_);
-            word ext = deltaVarintTemporalCodec::fileExtension();
-
-#ifdef FOAM_USE_ZSTD
-            data = zstdWrapper::compress(data);
-            ext = ext + "." + zstdWrapper::fileExtension;
-#endif
-
 #ifdef FOAM_USE_SODIUM
-            if (useEncryption_)
-            {
-                fileName outPath = dir / (fieldName + "." + ext + "." + sodiumCrypto::fileExtension);
-                sodiumCrypto::encryptToFile(outPath, data, publicKeyBase64_);
-                prevScalarFields_.set(fieldName, field);
-                return;
-            }
-#endif
-            fileName outPath = dir / (fieldName + "." + ext);
-            std::ofstream ofs(outPath, std::ios::binary);
-            ofs.write(reinterpret_cast<const char*>(data.data()), data.size());
-
-            // Store current field for next timestep
-            prevScalarFields_.set(fieldName, field);
-            return;
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            const vectorField* prevPtr = nullptr;
-            if (!isKeyframe && prevVectorFields_.found(fieldName))
-            {
-                prevPtr = &prevVectorFields_[fieldName];
-            }
-
-            std::vector<uint8_t> data = deltaVarintTemporalCodec::encode(
-                field, prevPtr, isKeyframe, deltaVarintPrecision_);
-            word ext = deltaVarintTemporalCodec::fileExtension();
-
-#ifdef FOAM_USE_ZSTD
-            data = zstdWrapper::compress(data);
-            ext = ext + "." + zstdWrapper::fileExtension;
-#endif
-
-#ifdef FOAM_USE_SODIUM
-            if (useEncryption_)
-            {
-                fileName outPath = dir / (fieldName + "." + ext + "." + sodiumCrypto::fileExtension);
-                sodiumCrypto::encryptToFile(outPath, data, publicKeyBase64_);
-                prevVectorFields_.set(fieldName, field);
-                return;
-            }
-#endif
-            fileName outPath = dir / (fieldName + "." + ext);
-            std::ofstream ofs(outPath, std::ios::binary);
-            ofs.write(reinterpret_cast<const char*>(data.data()), data.size());
-
-            prevVectorFields_.set(fieldName, field);
-            return;
-        }
-        // For other types, fall through to standard format
-    }
-
-    // Check if we should use delta-varint codec (only for scalar and vector)
-    if (useDeltaVarint_)
-    {
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            std::vector<uint8_t> data = deltaVarintCodec::encode(field, deltaVarintPrecision_);
-            word ext = deltaVarintCodec::fileExtension();
-
-#ifdef FOAM_USE_ZSTD
-            data = zstdWrapper::compress(data);
-            ext = ext + "." + zstdWrapper::fileExtension;
-#endif
-
-#ifdef FOAM_USE_SODIUM
-            if (useEncryption_)
-            {
-                fileName outPath = dir / (fieldName + "." + ext + "." + sodiumCrypto::fileExtension);
-                sodiumCrypto::encryptToFile(outPath, data, publicKeyBase64_);
-                return;
-            }
-#endif
-            fileName outPath = dir / (fieldName + "." + ext);
-            std::ofstream ofs(outPath, std::ios::binary);
-            ofs.write(reinterpret_cast<const char*>(data.data()), data.size());
-            return;
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            std::vector<uint8_t> data = deltaVarintCodec::encode(field, deltaVarintPrecision_);
-            word ext = deltaVarintCodec::fileExtension();
-
-#ifdef FOAM_USE_ZSTD
-            data = zstdWrapper::compress(data);
-            ext = ext + "." + zstdWrapper::fileExtension;
-#endif
-
-#ifdef FOAM_USE_SODIUM
-            if (useEncryption_)
-            {
-                fileName outPath = dir / (fieldName + "." + ext + "." + sodiumCrypto::fileExtension);
-                sodiumCrypto::encryptToFile(outPath, data, publicKeyBase64_);
-                return;
-            }
-#endif
-            fileName outPath = dir / (fieldName + "." + ext);
-            std::ofstream ofs(outPath, std::ios::binary);
-            ofs.write(reinterpret_cast<const char*>(data.data()), data.size());
-            return;
-        }
-        // For other types, fall through to standard format
-    }
-
-#ifdef FOAM_USE_SODIUM
-    // Encryption without delta-varint: encrypt raw binary data
+    // Encryption: encrypt raw binary data
     if (useEncryption_)
     {
         if constexpr (std::is_same_v<Type, scalar> || std::is_same_v<Type, vector>)
@@ -2651,12 +2511,6 @@ Foam::functionObjects::resimExtract::resimExtract
     fullGradientTensorFieldNames_(),
     writeFormat_(IOstreamOption::ASCII),
     writeCompression_(IOstreamOption::UNCOMPRESSED),
-    useDeltaVarint_(false),
-    useDeltaVarintTemporal_(false),
-    deltaVarintPrecision_(6),
-    dvztKeyframeInterval_(20),
-    prevScalarFields_(),
-    prevVectorFields_(),
     useEncryption_(false),
     publicKeyBase64_(),
     meshSubsetPtr_(),
@@ -2820,47 +2674,23 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
             << " (writes fullGrad<field>, 9-comp tensor)" << endl;
     }
 
-    // Read write format (ascii, binary, deltaVarint, or deltaVarintTemporal), default to ascii
+    // Read write format (ascii or binary), default to binary
     const word writeFormatStr = dict.getOrDefault<word>("writeFormat", "binary");
     if (writeFormatStr == "binary")
     {
         writeFormat_ = IOstreamOption::BINARY;
-        useDeltaVarint_ = false;
-        useDeltaVarintTemporal_ = false;
     }
     else if (writeFormatStr == "ascii")
     {
         writeFormat_ = IOstreamOption::ASCII;
-        useDeltaVarint_ = false;
-        useDeltaVarintTemporal_ = false;
-    }
-    else if (writeFormatStr == "deltaVarint" || writeFormatStr == "dvz")
-    {
-        // Delta-varint codec for high-efficiency compression (spatial only)
-        useDeltaVarint_ = true;
-        useDeltaVarintTemporal_ = false;
-        writeFormat_ = IOstreamOption::BINARY;  // Not used but set for consistency
-    }
-    else if (writeFormatStr == "deltaVarintTemporal" || writeFormatStr == "dvzt")
-    {
-        // Delta-varint-temporal codec for maximum compression (spatial + temporal)
-        useDeltaVarint_ = false;
-        useDeltaVarintTemporal_ = true;
-        writeFormat_ = IOstreamOption::BINARY;
     }
     else
     {
         FatalIOErrorInFunction(dict)
             << "Invalid writeFormat '" << writeFormatStr << "'" << nl
-            << "Valid options are: ascii, binary, deltaVarint, deltaVarintTemporal" << nl
+            << "Valid options are: ascii, binary" << nl
             << exit(FatalIOError);
     }
-
-    // Read optional keyframe interval for DVZT (default: 20 timesteps)
-    dvztKeyframeInterval_ = dict.getOrDefault<label>("dvztKeyframeInterval", 20);
-
-    // Read delta-varint precision (significant digits)
-    deltaVarintPrecision_ = dict.getOrDefault<label>("deltaVarintPrecision", 6);
 
     // Read write compression (on/off/true/false/compressed/uncompressed), default to off
     const word writeCompressionStr = dict.getOrDefault<word>("writeCompression", "off");
@@ -2897,24 +2727,9 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
         << "    initialFields:         " << initialFieldNames_ << nl
         << "    writeFormat: " << writeFormatStr;
 
-    if (useDeltaVarint_ || useDeltaVarintTemporal_)
-    {
-        Info<< " (precision: " << deltaVarintPrecision_ << " digits)";
-        if (useDeltaVarintTemporal_)
-        {
-            Info<< " (keyframe every " << dvztKeyframeInterval_ << " timesteps)";
-        }
-    }
     Info<< nl;
 
-    if (!useDeltaVarint_ && !useDeltaVarintTemporal_)
-    {
-        Info<< "    writeCompression: " << writeCompressionStr << endl;
-    }
-    else
-    {
-        Info<< endl;
-    }
+    Info<< "    writeCompression: " << writeCompressionStr << endl;
 
     // Read optional encryption settings
     useEncryption_ = dict.getOrDefault<bool>("encrypt", false);

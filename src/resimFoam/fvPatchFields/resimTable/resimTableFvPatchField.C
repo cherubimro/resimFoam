@@ -18,8 +18,6 @@ License
 #include "foamVersion.H"
 #include "token.H"
 #include "IOstreamOption.H"
-#include "deltaVarintCodec.H"
-#include "zstdWrapper.H"
 #include "pTraits.H"
 #include "volFields.H"
 #include "surfaceFields.H"
@@ -86,110 +84,7 @@ Foam::Field<Type> Foam::resimTableFvPatchField<Type>::readFieldData
       / timeDir.name()
     );
 
-#ifdef FOAM_USE_ZSTD
-    // Check for zstd-compressed delta-varint file (.dvz.zstd)
-    const fileName dvzZstdPath = baseDir / (fieldTableName_ + "."
-        + deltaVarintCodec::fileExtension() + "." + zstdWrapper::fileExtension);
-
-    if (isFile(dvzZstdPath))
-    {
-        std::vector<uint8_t> buf = zstdWrapper::decompressFromFile(dvzZstdPath);
-        Field<Type> data;
-
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            data = deltaVarintCodec::decodeScalar(buf);
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            data = deltaVarintCodec::decodeVector(buf);
-        }
-        else
-        {
-            FatalErrorInFunction
-                << "Delta-varint codec only supports scalar and vector fields" << nl
-                << "    File: " << dvzZstdPath << nl
-                << "    Type: " << pTraits<Type>::typeName << nl
-                << exit(FatalError);
-        }
-
-        if (data.size() != this->patch().size())
-        {
-            initSpatialInterpolation();
-
-            if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-            {
-                return spatialInterpPtr_->interpolate(data)();
-            }
-            else
-            {
-                FatalErrorInFunction
-                    << "Field size " << data.size()
-                    << " does not match patch size " << this->patch().size() << nl
-                    << "    File: " << dvzZstdPath << nl
-                    << "    Patch: " << this->patch().name() << nl
-                    << "    Spatial interpolation not available (missing points file?)" << nl
-                    << exit(FatalError);
-            }
-        }
-
-        return data;
-    }
-#endif
-
-    // Check for delta-varint compressed file first (.dvz extension)
-    const fileName dvzPath = baseDir / (fieldTableName_ + "." + deltaVarintCodec::fileExtension());
-
-    if (isFile(dvzPath))
-    {
-        // Read using delta-varint codec
-        // Use type traits to determine scalar vs vector
-        Field<Type> data;
-
-        if constexpr (std::is_same_v<Type, scalar>)
-        {
-            data = deltaVarintCodec::readScalar(dvzPath);
-        }
-        else if constexpr (std::is_same_v<Type, vector>)
-        {
-            data = deltaVarintCodec::readVector(dvzPath);
-        }
-        else
-        {
-            FatalErrorInFunction
-                << "Delta-varint codec only supports scalar and vector fields" << nl
-                << "    File: " << dvzPath << nl
-                << "    Type: " << pTraits<Type>::typeName << nl
-                << exit(FatalError);
-        }
-
-        // Check if spatial interpolation is needed
-        if (data.size() != this->patch().size())
-        {
-            // Initialize spatial interpolation if not done
-            initSpatialInterpolation();
-
-            if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
-            {
-                // Apply spatial interpolation
-                return spatialInterpPtr_->interpolate(data)();
-            }
-            else
-            {
-                FatalErrorInFunction
-                    << "Field size " << data.size()
-                    << " does not match patch size " << this->patch().size() << nl
-                    << "    File: " << dvzPath << nl
-                    << "    Patch: " << this->patch().name() << nl
-                    << "    Spatial interpolation not available (missing points file?)" << nl
-                    << exit(FatalError);
-            }
-        }
-
-        return data;
-    }
-
-    // Fall back to standard OpenFOAM format
+    // Standard OpenFOAM format (FoamFile ascii/binary, or raw field data)
     const fileName dataPath = baseDir / fieldTableName_;
 
     IFstream is(dataPath);
@@ -198,7 +93,6 @@ Foam::Field<Type> Foam::resimTableFvPatchField<Type>::readFieldData
     {
         FatalErrorInFunction
             << "Cannot open file " << dataPath << nl
-            << "    (also checked for " << dvzPath << ")" << nl
             << exit(FatalError);
     }
 
