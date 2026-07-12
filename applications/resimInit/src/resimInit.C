@@ -435,7 +435,7 @@ void writeInitialField
         if (patchName == "oldInternalFaces")
         {
             // Use resim BC
-            os  << "        type            resimTable;" << nl
+            os  << "        type            resim;" << nl
                 << "        dataDir         \"constant/boundaryData\";" << nl
                 << "        fixesValue      true;" << nl;
 
@@ -2882,7 +2882,7 @@ int main(int argc, char *argv[])
                     if (usePreciseBC && fieldName == "U")
                     {
                         // With -preciseBC: U reads HbyA data via fieldTableName
-                        os << "        type            resimTable;" << nl
+                        os << "        type            resim;" << nl
                            << "        dataDir         \"constant/boundaryData\";" << nl
                            << "        fieldTableName  HbyA;" << nl
                            << "        fixesValue      true;" << nl
@@ -2904,7 +2904,7 @@ int main(int argc, char *argv[])
                         }
                         else
                         {
-                            os << "        type            resimTable;" << nl
+                            os << "        type            resim;" << nl
                                << "        dataDir         \"constant/boundaryData\";" << nl
                                << "        fixesValue      true;" << nl
                                << "        value           uniform (0 0 0);" << nl;
@@ -3019,7 +3019,7 @@ int main(int argc, char *argv[])
                     else if (fieldInBoundaryData && !useInletOutletBC && !usePreciseBC)
                     {
                         // Field is in boundaryData and not using inletOutletBC - use resim
-                        os << "        type            resimTable;" << nl
+                        os << "        type            resim;" << nl
                            << "        dataDir         \"constant/boundaryData\";" << nl
                            << "        fixesValue      true;" << nl
                            << "        value           uniform 0;" << nl;
@@ -3158,7 +3158,7 @@ int main(int argc, char *argv[])
                     else if (fieldInBoundaryData && !useInletOutletBC && !usePreciseBC)
                     {
                         // Field is in boundaryData and not using inletOutletBC - use resim
-                        os << "        type            resimTable;" << nl
+                        os << "        type            resim;" << nl
                            << "        dataDir         \"constant/boundaryData\";" << nl
                            << "        fixesValue      true;" << nl
                            << "        value           uniform 0;" << nl;
@@ -3276,7 +3276,7 @@ int main(int argc, char *argv[])
                     else if (usePreciseBC && fieldName == "U")
                     {
                         // With -preciseBC: U reads HbyA data via fieldTableName
-                        os << "        type            resimTable;" << nl
+                        os << "        type            resim;" << nl
                            << "        dataDir         \"constant/boundaryData\";" << nl
                            << "        fieldTableName  HbyA;" << nl
                            << "        fixesValue      true;" << nl
@@ -3300,7 +3300,7 @@ int main(int argc, char *argv[])
                         else
                         {
                             // Default: all fields use resim
-                            os << "        type            resimTable;" << nl
+                            os << "        type            resim;" << nl
                                << "        dataDir         \"constant/boundaryData\";" << nl
                                << "        fixesValue      true;" << nl
                                << "        value           uniform (0 0 0);" << nl;
@@ -3771,7 +3771,7 @@ int main(int argc, char *argv[])
                 else if (usePreciseBC && fieldName == "U")
                 {
                     // With -preciseBC: U reads HbyA data via fieldTableName
-                    newBoundaryField += "        type            resimTable;\n";
+                    newBoundaryField += "        type            resim;\n";
                     newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                     newBoundaryField += "        fieldTableName  HbyA;\n";
                     newBoundaryField += "        fixesValue      true;\n";
@@ -3811,7 +3811,7 @@ int main(int argc, char *argv[])
                         }
                         else
                         {
-                            newBoundaryField += "        type            resimTable;\n";
+                            newBoundaryField += "        type            resim;\n";
                             newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                             newBoundaryField += "        fixesValue      true;\n";
                             newBoundaryField += "        value           uniform (0 0 0);\n";
@@ -3828,7 +3828,7 @@ int main(int argc, char *argv[])
                         }
                         else
                         {
-                            newBoundaryField += "        type            resimTable;\n";
+                            newBoundaryField += "        type            resim;\n";
                             newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                             newBoundaryField += "        fixesValue      true;\n";
                             newBoundaryField += "        value           uniform 0;\n";
@@ -4344,7 +4344,7 @@ int main(int argc, char *argv[])
 
                     if (usePreciseBC && fieldName == "U")
                     {
-                        newBoundaryField += "        type            resimTable;\n";
+                        newBoundaryField += "        type            resim;\n";
                         newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                         newBoundaryField += "        fieldTableName  HbyA;\n";
                         newBoundaryField += "        fixesValue      true;\n";
@@ -4382,7 +4382,7 @@ int main(int argc, char *argv[])
                             }
                             else
                             {
-                                newBoundaryField += "        type            resimTable;\n";
+                                newBoundaryField += "        type            resim;\n";
                                 newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                                 newBoundaryField += "        fixesValue      true;\n";
                                 newBoundaryField += "        value           uniform (0 0 0);\n";
@@ -4398,7 +4398,7 @@ int main(int argc, char *argv[])
                             }
                             else
                             {
-                                newBoundaryField += "        type            resimTable;\n";
+                                newBoundaryField += "        type            resim;\n";
                                 newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                                 newBoundaryField += "        fixesValue      true;\n";
                                 newBoundaryField += "        value           uniform 0;\n";

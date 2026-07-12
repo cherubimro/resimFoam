@@ -82,7 +82,7 @@ Usage
     \verbatim
     <patchName>
     {
-        type            resimTable;
+        type            resimValue;
         dataDir         "constant/boundaryData";
         setAverage      false;
         offset          (0 0 0);    // For vectors
