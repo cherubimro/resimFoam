@@ -38,15 +38,10 @@ extract4DWindow
     vectorGradientFields    (U);    // -> gradU tables for resimValue refGrad
 
     // ---- storage formats (optional) ----
-    writeFormat     binary;         // production default (TSG campaign ran
-                                    //  binary; ascii is debug-only and can
-                                    //  dominate source cost at every-step
-                                    //  cadence) | ascii | deltaVarint (dvz)
-                                    //  | deltaVarintTemporal (dvzt)
-    // deltaVarintPrecision  6;     // significant digits for dvz/dvzt
-    // dvztKeyframeInterval  20;    // keyframe spacing for dvzt
-    // writeCompression      on;    // gzip on ascii/binary (ignored for dvz/dvzt;
-                                    //  zstd on dvz/dvzt is compile-time FOAM_USE_ZSTD)
-    // encrypt   true;              // libsodium sealed box (FOAM_USE_SODIUM)
-    // publicKey "<base64 32-byte key>";
+    writeFormat     binary;         // the production setting (TSG campaign,
+                                    //  strict-0 stores). For the validated
+                                    //  COMPRESSED stores use the offline
+                                    //  block-float winners in tools/README.md
+                                    //  (mode-3 6/3/static/static, mode-2 A12+p8)
+                                    //  on a binary store. ascii = debug only.
 }

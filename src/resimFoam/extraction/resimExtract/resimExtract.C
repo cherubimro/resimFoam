@@ -2821,7 +2821,7 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
     }
 
     // Read write format (ascii, binary, deltaVarint, or deltaVarintTemporal), default to ascii
-    const word writeFormatStr = dict.getOrDefault<word>("writeFormat", "ascii");
+    const word writeFormatStr = dict.getOrDefault<word>("writeFormat", "binary");
     if (writeFormatStr == "binary")
     {
         writeFormat_ = IOstreamOption::BINARY;
