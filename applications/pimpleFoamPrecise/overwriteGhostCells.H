@@ -35,7 +35,11 @@
                 }
 
                 vectorField ghostU(is);
-                forAll(ghostCells, i)
+                const label nGC = ghostCells.size();
+                // bit-safe threading: per-element op on unique cells,
+                // no cross-element FP accumulation
+                #pragma omp parallel for schedule(static)
+                for (label i = 0; i < nGC; i++)
                 {
                     // Sponge blend.  (Note: fvOption GhostCellConstraint
                     // also blends U via setValues at UEqn matrix solve;
@@ -78,7 +82,10 @@
                 }
 
                 scalarField ghostP(is);
-                forAll(ghostCells, i)
+                const label nGC = ghostCells.size();
+                // bit-safe threading (see U loop above)
+                #pragma omp parallel for schedule(static)
+                for (label i = 0; i < nGC; i++)
                 {
                     // Sponge blend (see U comment above).
                     const scalar w = ghostSpongeWeight[i];

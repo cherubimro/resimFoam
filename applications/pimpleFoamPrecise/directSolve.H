@@ -99,6 +99,16 @@ class DirectSolver
 
     word tag_;
 
+    // Threaded-MUMPS evidence (g3-parallel-port): wall time spent inside
+    // KSPSolve, split into calls that include a numerical refactorization
+    // (matrix values changed) and back/forward-solve-only calls. Printed
+    // once by destroy(). Timing is log-only: no effect on field bytes.
+    double tFactorSolve_ = 0.0;   // seconds, KSPSolve incl. refactorization
+    double tSolveOnly_ = 0.0;     // seconds, KSPSolve reusing factors
+    label nFactorSolve_ = 0;
+    label nSolveOnly_ = 0;
+    bool firstFactorReported_ = false;
+
 public:
 
     DirectSolver(bool symmetric, MPI_Comm comm = PETSC_COMM_SELF)
@@ -130,6 +140,17 @@ public:
     // Explicit cleanup (call before PetscFinalize)
     void destroy()
     {
+        if (initialized_ && (nFactorSolve_ + nSolveOnly_) > 0)
+        {
+            // Threaded-MUMPS evidence (log-only)
+            Info<< "MUMPS[" << tag_ << "] timing summary: "
+                << nFactorSolve_ << " factor+solve calls ("
+                << tFactorSolve_ << " s), "
+                << nSolveOnly_ << " solve-only calls ("
+                << tSolveOnly_ << " s)" << endl;
+            nFactorSolve_ = 0;
+            nSolveOnly_ = 0;
+        }
         if (ksp_) { KSPDestroy(&ksp_); ksp_ = nullptr; }
         if (A_) { MatDestroy(&A_); A_ = nullptr; }
         if (b_) { VecDestroy(&b_); b_ = nullptr; }
@@ -213,9 +234,21 @@ public:
             }
             PCFactorSetMatSolverType(pc, MATSOLVERMUMPS);
 
+            // MUMPS ordering/reproducibility discipline (g3-parallel-port):
+            // ICNTL(13)=1 disables ScaLAPACK on the root front. At one MPI
+            // rank the root is processed locally anyway, but the law of the
+            // ported execution model pins this explicitly on the path the
+            // single-process threaded pair actually runs (previously only
+            // the multi-rank path set it). Verified against the serial
+            // baseline: byte-identical results at OMP_NUM_THREADS=1.
+            PCFactorSetUpMatSolverType(pc);
+            {
+                Mat F;
+                PCFactorGetMatrix(pc, &F);
+                MatMumpsSetIcntl(F, 13, 1);
+            }
+
             // Don't call KSPSetUp here — the matrix has zero values at this point.
-            // KSPSetUp will be called automatically by the first KSPSolve after
-            // actual matrix values are set.
             // KSPSetUp will be called automatically by the first KSPSolve after
             // actual matrix values are set.
 
@@ -580,10 +613,22 @@ public:
 
             // --- Solve ---
             {
+                PetscLogDouble t0, t1;
+                PetscTime(&t0);
                 int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
                 KSPSolve(ksp_, b_, x_);
                 feclearexcept(FE_ALL_EXCEPT);
                 if (savedFPE >= 0) feenableexcept(savedFPE);
+                PetscTime(&t1);
+                tFactorSolve_ += (t1 - t0);
+                nFactorSolve_++;
+                if (!firstFactorReported_)
+                {
+                    Info<< "MUMPS[" << tag_ << "] first factor+solve: "
+                        << (t1 - t0) << " s (" << nRows_ << " rows)"
+                        << endl;
+                    firstFactorReported_ = true;
+                }
             }
 
             // Check convergence
@@ -780,10 +825,15 @@ public:
             VecRestoreArray(x_, &xArray);
 
             // --- Solve (no re-factorization needed) ---
+            PetscLogDouble t0, t1;
+            PetscTime(&t0);
             int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
             KSPSolve(ksp_, b_, x_);
             feclearexcept(FE_ALL_EXCEPT);
             if (savedFPE >= 0) feenableexcept(savedFPE);
+            PetscTime(&t1);
+            tSolveOnly_ += (t1 - t0);
+            nSolveOnly_++;
 
             KSPConvergedReason reason;
             KSPGetConvergedReason(ksp_, &reason);

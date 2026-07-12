@@ -43,7 +43,10 @@ if (sourceGhostDirichlet && sourceGhostCells.size() > 0)
          && g3U.size() == sourceGhostCells.size()
         )
         {
-            forAll(sourceGhostCells, i)
+            const label nSGC = sourceGhostCells.size();
+            // bit-safe threading: pure per-element copy
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nSGC; i++)
             {
                 U[sourceGhostCells[i]] = g3U[i];
             }
@@ -56,7 +59,10 @@ if (sourceGhostDirichlet && sourceGhostCells.size() > 0)
          && g3P.size() == sourceGhostCells.size()
         )
         {
-            forAll(sourceGhostCells, i)
+            const label nSGC = sourceGhostCells.size();
+            // bit-safe threading: pure per-element copy
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nSGC; i++)
             {
                 p[sourceGhostCells[i]] = g3P[i];
             }
