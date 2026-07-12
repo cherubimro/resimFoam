@@ -33,9 +33,9 @@ cancellation. This is load-bearing, not optional: rounding U or the fluxes
 directly re-injects a mass source (float32 fluxes -> div ~5e-7 = exactly the
 divergence at which direct runs crash; the failure is stride-dependent and
 worsens at sparser cadence). Band p carries no divergence constraint and is
-quantized DIRECTLY block-float 8-bit (12-bit if conservative). Do NOT grid/dvzt-
-quantize p: absolute grid steps kink the pressure BC and diverge at any step
-size; block-float's proportional per-block error is what stays stable.
+quantized DIRECTLY block-float 8-bit (12-bit if conservative). Do NOT
+grid-quantize p: absolute grid steps kink the pressure BC and diverge at any
+step size; block-float's proportional per-block error is what stays stable.
 
 **Methodological trap (both modes): quantize what the solver actually reads.**
 The BCs resolve tables via `fieldTableName` (and `refGradFieldName`) — a case
@@ -49,7 +49,5 @@ log-domain quantization to matter (k, omega span decades) and static means to
 fail in precessing flows.
 
 Entropy coding on top of block-float buys ~2% (per-block scaling whitens the
-blocks) — not worth the pipeline. The runtime side (`writeFormat deltaVarint|
-deltaVarintTemporal`, zstd, .dvzt keyframe consumption in the resim* BCs) is
-independent of these offline tools; note dvzt loses to block-float at sparse
-cadence (frames decorrelate) and is the right choice only at dense N=1 stores.
+blocks) — not worth the pipeline. Stores are written `binary`; the two recipes
+above are the only validated compression paths.

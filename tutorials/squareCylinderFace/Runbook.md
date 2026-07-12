@@ -74,13 +74,6 @@ cd ../sqc-subset && pimpleFoam   # (or pimpleFoamPrecise for strict-0)
   few shedding cycles). Compare probe RMS/means and spectra against the
   source at matching stations; Courant should sit in the source regime.
 
-## Storage formats
-
-`writeFormat deltaVarint|deltaVarintTemporal` (+`deltaVarintPrecision`,
-`dvztKeyframeInterval`) for quantized varint stores (zstd applied when built
-with FOAM_USE_ZSTD); `writeCompression on` for gzip on ascii/binary; sealed-box
-encryption via `encrypt true; publicKey ...;` (FOAM_USE_SODIUM).
-
 ## Storage quantization (offline)
 
 Solver-validated compression recipes for the extracted stores (mode-3: **6/3/static/static** — U 6-bit, p 3-bit, both gradients as static means, 22.2x/142x; mode-2: **A12 + p8** — vector-potential 12-bit + band-p 8-bit, 24.2x at N=50) live with the tools: ../../tools/README.md.
