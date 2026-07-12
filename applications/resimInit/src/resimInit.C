@@ -323,7 +323,7 @@ void writeControlDict
     os  << nl
         << "libs" << nl
         << "(" << nl
-        << "    resim" << nl
+        << "    resimFoam" << nl
         << ");" << nl;
 
     Info<< "    Created: system/controlDict" << nl
