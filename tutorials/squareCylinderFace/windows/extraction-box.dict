@@ -38,8 +38,11 @@ extract4DWindow
     vectorGradientFields    (U);    // -> gradU tables for resimValue refGrad
 
     // ---- storage formats (optional) ----
-    writeFormat     ascii;          // ascii | binary | deltaVarint (dvz)
-                                    //       | deltaVarintTemporal (dvzt)
+    writeFormat     binary;         // production default (TSG campaign ran
+                                    //  binary; ascii is debug-only and can
+                                    //  dominate source cost at every-step
+                                    //  cadence) | ascii | deltaVarint (dvz)
+                                    //  | deltaVarintTemporal (dvzt)
     // deltaVarintPrecision  6;     // significant digits for dvz/dvzt
     // dvztKeyframeInterval  20;    // keyframe spacing for dvzt
     // writeCompression      on;    // gzip on ascii/binary (ignored for dvz/dvzt;
