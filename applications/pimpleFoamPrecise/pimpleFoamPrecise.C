@@ -105,6 +105,9 @@ Note
 #include <cmath>
 #include <algorithm>
 #include <fstream>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "GAMGAgglomeration.H"
 #include "directSolve.H"
 #include "Tuple2.H"
@@ -154,6 +157,24 @@ int main(int argc, char *argv[])
     // default) to avoid spurious traps during MUMPS factorization.
     PetscInitializeNoArguments();
     PetscSetFPTrap(PETSC_FP_TRAP_OFF);
+
+    // g3-parallel-port thread-width banner. The execution-model law:
+    // dump on one rank only; replay single process, same OpenMP thread
+    // count, same OpenMP/OpenBLAS library. Threads act in (a) the MUMPS
+    // numerical phases through the threaded OpenBLAS that PETSc links
+    // (openblas-pthreads reads OMP_NUM_THREADS at startup), and (b) the
+    // bit-safe per-element loops marked "omp parallel for" in this code
+    // base (pure copies / element-wise ops: byte-identical at any width).
+#ifdef _OPENMP
+    {
+        const char* ompEnv = getenv("OMP_NUM_THREADS");
+        Info<< "OpenMP width: max threads = " << omp_get_max_threads()
+            << " (OMP_NUM_THREADS=" << (ompEnv ? ompEnv : "<unset>")
+            << "); MUMPS/OpenBLAS + bit-safe per-element loops" << endl;
+    }
+#else
+    Info<< "OpenMP width: compiled without OpenMP" << endl;
+#endif
 
     // Save/load serial mesh cell geometry for parallel bitwise
     // reproducibility.  decomposePar changes the face ordering within
@@ -1325,7 +1346,10 @@ int main(int argc, char *argv[])
         if (!Pstream::parRun())
         {
             scalarField result(sourceGhostCells.size());
-            forAll(sourceGhostCells, i)
+            const label nG = sourceGhostCells.size();
+            // bit-safe: pure per-element copy, no cross-element FP
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nG; i++)
             {
                 result[i] = field[sourceGhostCells[i]];
             }
@@ -1363,7 +1387,10 @@ int main(int argc, char *argv[])
         if (!Pstream::parRun())
         {
             vectorField result(sourceGhostCells.size());
-            forAll(sourceGhostCells, i)
+            const label nG = sourceGhostCells.size();
+            // bit-safe: pure per-element copy, no cross-element FP
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nG; i++)
             {
                 result[i] = field[sourceGhostCells[i]];
             }
@@ -3727,8 +3754,13 @@ int main(int argc, char *argv[])
                     {
                         // Serial: save reference after writing
                     }
-                    else if (dumpAuxGhostFields)
+                    else if (dumpAuxGhostFields && !g3OnlyDump)
                     {
+                        // serialGhostRef is the old MPI-validation crutch
+                        // (parallel run replays serial reference bytes).
+                        // Retired for g3OnlyDump: the ported execution
+                        // model dumps on ONE rank only — the single-rank
+                        // dump IS the reference (see PORT-PLAN.md).
                         // Parallel + bit-exact mode: load serial reference
                         // (skipped in minimal-dump mode since ref contains
                         // aux fields we're not writing)
@@ -3866,8 +3898,10 @@ int main(int argc, char *argv[])
                     // Serial: save reference binary blob (skipped in
                     // minimal-dump mode — ref's purpose is bit-exact
                     // parallel-vs-serial cross-check, not relevant when
-                    // we're not bit-exact)
-                    if (!Pstream::parRun() && dumpAuxGhostFields)
+                    // we're not bit-exact). Also skipped for g3OnlyDump:
+                    // single-rank law makes the ref meaningless (retired
+                    // MPI crutch; see PORT-PLAN.md).
+                    if (!Pstream::parRun() && dumpAuxGhostFields && !g3OnlyDump)
                     {
                         mkDir(refDir);
                         const label nG =

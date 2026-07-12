@@ -3,7 +3,11 @@ PETSC_ARCH ?= arch-linux-c-opt-sysopenblas
 
 PETSC_MPI_INC ?= $(MPI_ARCH_PATH)/include
 
+/* g3-parallel-port: OpenMP for bit-safe per-element loops + the runtime
+   thread-width banner; MUMPS/OpenBLAS threading itself needs no flags
+   (openblas-pthreads reads OMP_NUM_THREADS at process start) */
 EXE_INC = \
+    -fopenmp \
     -Wno-old-style-cast \
     -Wno-unused-parameter \
     -I$(LIB_SRC)/finiteVolume/lnInclude \
@@ -39,4 +43,5 @@ EXE_LIBS = \
     -lPstream \
     -L$(PETSC_DIR)/$(PETSC_ARCH)/lib \
     -lpetsc \
-    -Wl,-rpath,$(PETSC_DIR)/$(PETSC_ARCH)/lib
+    -Wl,-rpath,$(PETSC_DIR)/$(PETSC_ARCH)/lib \
+    -fopenmp

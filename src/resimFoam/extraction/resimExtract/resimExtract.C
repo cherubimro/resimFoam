@@ -2070,9 +2070,15 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
     if (!ghostCellsWritten_)
     {
         vectorField centres(uniqueGhostCells_.size());
-        forAll(uniqueGhostCells_, i)
         {
-            centres[i] = mesh_.cellCentres()[uniqueGhostCells_[i]];
+            const vectorField& cc = mesh_.cellCentres();
+            const label nGC = uniqueGhostCells_.size();
+            // bit-safe threading: pure per-element copy
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nGC; i++)
+            {
+                centres[i] = cc[uniqueGhostCells_[i]];
+            }
         }
 
         // Gather to master and write (reorder to globally-sorted order)
@@ -2126,7 +2132,10 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
         if (sfPtr)
         {
             scalarField values(uniqueGhostCells_.size());
-            forAll(uniqueGhostCells_, i)
+            const label nGC = uniqueGhostCells_.size();
+            // bit-safe threading: pure per-element copy
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nGC; i++)
             {
                 values[i] = (*sfPtr)[uniqueGhostCells_[i]];
             }
@@ -2156,7 +2165,10 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
         if (vfPtr)
         {
             vectorField values(uniqueGhostCells_.size());
-            forAll(uniqueGhostCells_, i)
+            const label nGC = uniqueGhostCells_.size();
+            // bit-safe threading: pure per-element copy
+            #pragma omp parallel for schedule(static)
+            for (label i = 0; i < nGC; i++)
             {
                 values[i] = (*vfPtr)[uniqueGhostCells_[i]];
             }
