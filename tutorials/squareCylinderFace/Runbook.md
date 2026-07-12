@@ -56,7 +56,9 @@ Checks after resimInit (traps):
 * **mode-1 strict-0** (bit-exact): congruent pair with `pimpleFoamPrecise` —
   full recipe in `resim/mode1-ghost/strict0-recipe.md`.
 * **mode-2** (band + sponge): `resim/mode2-band/fvOptions-snippet.txt` —
-  stock `pimpleFoam`.
+  stock `pimpleFoam` constrains U/k/omega; the p-band needs
+  `pimpleFoamPrecise` (stock pEqn lacks `fvOptions.constrain(pEqn)` — see
+  the snippet's solver caveat).
 * **mode-3** (mixed rim BCs, no band): rim boundaryField blocks from
   `resim/mode3-face/boundaryField-snippets.txt` on the subset initial time
   files — stock `pimpleFoam`. Needs gradU/gradp in the store.

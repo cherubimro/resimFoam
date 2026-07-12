@@ -47,6 +47,14 @@ ghostP
 //   ghostK     { type scalarResimBandConstraint; ... fields ( k );     ... }
 //   ghostOmega { type scalarResimBandConstraint; ... fields ( omega ); ... }
 
+// SOLVER CAVEAT (measured in code): stock pimpleFoam calls
+// fvOptions.constrain() on the U and turbulence equations but NOT on the
+// pressure equation — so the ghostP entry is inert on a stock solver.
+// For the full recipe including the p-band, run the shipped
+// pimpleFoamPrecise (its pEqn carries the one-line
+// fvOptions.constrain(pEqn)), or add that line to your solver's pEqn.
+// U/k/omega band constraints work on stock solvers as-is.
+
 // mode-1 functional replay (pure band pinning, no blending) is this same
 // constraint with:   sponge false;
 // mode-1 STRICT-0 (bit-exact) is a different pipeline — see ../mode1-ghost/.
