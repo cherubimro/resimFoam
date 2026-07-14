@@ -1,0 +1,159 @@
+#!/bin/bash
+#------------------------------------------------------------------------------
+# resimFoam 4D window — one-command functional test.
+#
+#   git clone <repo> && cd resimFoam && ./Allwmake
+#   cd tutorials/squareCylinderFace && ./Alltest
+#
+# Exercises, from nothing, on a laptop (~10-20 min, serial):
+#   extraction (resimExtract, binary store, ghost band + gradients)
+#   window initialization (resimInit)
+#   mode 2 replay (band + sponge fvOptions)   -> PASS requires ACTIVATION proof
+#   mode 3 replay (rim mixed BCs)             -> PASS requires clean End
+# Mode 1 (strict-0) is a separate two-run recipe: resim/mode1-ghost/strict0-recipe.md
+#
+# Requirements: OpenFOAM v2512 environment sourced; libresimFoam + resimInit
+# built (./Allwmake at repo root); python3.
+#------------------------------------------------------------------------------
+cd "${0%/*}" || exit 1
+set -u
+export OMP_NUM_THREADS=1   # explicit width: OpenBLAS grabs every core otherwise
+
+fail() { echo "ALLTEST FAIL: $1"; exit 1; }
+command -v pimpleFoam  >/dev/null || fail "pimpleFoam not in PATH (source OpenFOAM v2512)"
+command -v resimInit   >/dev/null || fail "resimInit not built (run ./Allwmake at repo root)"
+command -v python3     >/dev/null || fail "python3 required"
+[ -e "$FOAM_USER_LIBBIN/libresimFoam.so" ] || fail "libresimFoam.so not in FOAM_USER_LIBBIN (run ./Allwmake)"
+
+W=Alltest-run
+rm -rf $W && mkdir $W
+cp -a case $W/source
+cd $W/source
+
+# ---- short source run with extraction: 0 -> 0.03 s, extract 0.02 -> 0.03 ----
+./generateMeshDict.pl 0.04 0.392 0.4 1.36 0.56 0.001 > constant/polyMesh/blockMeshDict
+sed -i -e 's/^endTime.*/endTime         0.03;/' \
+       -e 's/^writeControl.*/writeControl    timeStep;/' \
+       -e 's/^writeInterval.*/writeInterval   100;/' \
+       -e 's/^adjustTimeStep.*/adjustTimeStep  no;/' \
+       -e 's/^deltaT.*/deltaT          1e-04;/' system/controlDict
+python3 - <<'PY'
+import re
+s=open('system/controlDict').read()
+m=re.search(r'functions\s*\{',s)
+if m:
+    i=m.end(); d=1
+    while d>0: d += (s[i]=='{') - (s[i]=='}'); i += 1
+    s=s[:m.start()]+s[i:]
+s+='''
+functions
+{
+    extract4DWindow
+    {
+        type            resimExtract;
+        libs            (resimFoam);
+        writeControl    timeStep;
+        writeInterval   1;
+        timeStart       0.02;
+        timeEnd         0.03;
+        box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));
+        outputDir       "../store";
+        fields          (U p nut);
+        initialFields   (U p nut);
+        extractGhostCells true;
+        nGhostLayers    3;
+        extractGradients        true;
+        gradientFields          (p);
+        extractVectorGradients  true;
+        vectorGradientFields    (U);
+    }
+}
+'''
+open('system/controlDict','w').write(s)
+PY
+cp -r 0.orig 0
+echo "[1/4] source run + extraction (300 steps, serial)..."
+blockMesh  > log.blockMesh 2>&1 || fail "blockMesh (see $W/source/log.blockMesh)"
+pimpleFoam > log.source     2>&1
+grep -q "^End$" log.source || fail "source run (see $W/source/log.source)"
+NF=$(ls ../store/constant/boundaryData/ghostCells/ 2>/dev/null | grep -c "^0")
+[ "$NF" -gt 90 ] || fail "extraction wrote only $NF ghost frames (expected ~100)"
+echo "      extraction OK: $NF ghost frames"
+# aliases: resimInit derives startTime near the first stored frame
+for t in 0.0199 0.0201 0.0202; do cp -al 0.02 $t 2>/dev/null || cp -a 0.02 $t; done
+cd ..
+
+# ---- mode 2: ghost band + sponge on stock pimpleFoam ----
+echo "[2/4] mode-2 window (band + sponge)..."
+cp -a store m2 && cd m2
+resimInit -sourceCase ../source -ghostCells -nGhostLayers 3 \
+          -initialFields "(U p nut)" -overwrite > log.resimInit 2>&1 \
+  || fail "mode-2 resimInit (see $W/m2/log.resimInit)"
+for d in 0.0199*; do [ -d "$d" ] && mv "$d" 0.02; done
+sed -i -e 's/^startTime.*/startTime       0.02;/' \
+       -e 's/^timeFormat.*/timeFormat      general;/' system/controlDict
+cp ../../resim/mode2-band/fvOptions-snippet.txt system/fvOptions
+pimpleFoam > log.m2 2>&1
+ACT=$(grep -ic ghost log.m2)
+grep -q "^End$" log.m2 && [ "$ACT" -gt 0 ] \
+  || fail "mode-2 (End=$(grep -c '^End$' log.m2), activation=$ACT; a run without activation proof is NOT a pass; see $W/m2/log.m2)"
+echo "      mode-2 PASS (activation lines: $ACT)"
+cd ..
+
+# ---- mode 3: rim mixed BCs on stock pimpleFoam ----
+echo "[3/4] mode-3 window (rim mixed BCs)..."
+cp -a store m3 && cd m3
+resimInit -sourceCase ../source -initialFields "(U p nut)" -overwrite \
+  > log.resimInit 2>&1 || fail "mode-3 resimInit (see $W/m3/log.resimInit)"
+T0=$(ls -d 0.0* 0.02* 2>/dev/null | head -1)
+python3 - "$T0" <<'PY' || exit 1
+import re,sys
+tdir=sys.argv[1]
+ub=b'''oldInternalFaces
+    {
+        type            resimValue;
+        dataDir         "constant/boundaryData";
+        fieldTableName  U;
+        fixesValue      true;
+        allowTimeInterpolation  true;
+        timeInterpolationScheme cubic;
+        useRefGrad      true;
+        refGradFieldName gradU;
+        lInf            0.04;
+        value           uniform (0 0 0);
+    }'''
+pb=b'''oldInternalFaces
+    {
+        type            resimPressure;
+        dataDir         "constant/boundaryData";
+        pressureField   p;
+        gradientField   gradp;
+        blendingMode    fluxMagnitude;
+        dirichletWeight 0.8;
+        neumannWeight   0.8;
+        transitionWidth 0.1;
+        allowTimeInterpolation  true;
+        timeInterpolationScheme cubic;
+        value           uniform 0;
+    }'''
+for f,blk in (("U",ub),("p",pb)):
+    p=f"{tdir}/{f}"
+    raw=open(p,'rb').read()               # binary-safe: IC fields may be binary
+    m=re.search(rb'oldInternalFaces\s*\{', raw)
+    assert m, p+": no oldInternalFaces entry"
+    i=m.end(); d=1
+    while d>0:
+        d += (raw[i:i+1]==b'{') - (raw[i:i+1]==b'}')
+        i += 1
+    open(p,'wb').write(raw[:m.start()]+blk+raw[i:])
+PY
+[ $? -eq 0 ] || fail "mode-3 BC patch"
+pimpleFoam > log.m3 2>&1
+grep -q "^End$" log.m3 || fail "mode-3 (see $W/m3/log.m3)"
+echo "      mode-3 PASS"
+cd ..
+
+echo "[4/4] summary"
+echo "ALLTEST PASS: extraction($NF frames) + resimInit + mode-2(active) + mode-3"
+echo "  work dir: tutorials/squareCylinderFace/$W (delete freely)"
+echo "  mode-1 strict-0: see resim/mode1-ghost/strict0-recipe.md (needs PETSc+MUMPS)"

@@ -5,6 +5,13 @@ resimFoam 4D window on the UFR2-02 square cylinder (LES, sigma model), cubic
 blockMesh); `windows/` holds the extraction configuration; `resim/` holds the
 per-mode re-simulation configurations.
 
+## One command
+
+`./Alltest` (in this directory, after `./Allwmake` at the repo root) runs the
+whole functional matrix from nothing — extraction, `resimInit`, mode-2 with an
+activation check, mode-3 — in ~10-20 serial minutes. The steps below are the
+same flow, by hand.
+
 ## 0. Build
 
 ```sh
