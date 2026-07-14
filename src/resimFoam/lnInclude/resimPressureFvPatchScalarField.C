@@ -1,1 +1,0 @@
-../fvPatchFields/resimPressure/resimPressureFvPatchScalarField.C
