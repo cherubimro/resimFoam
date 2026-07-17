@@ -4,3 +4,4 @@ Make/linux*
 doc/doxygen/*
 !doc/doxygen/.gitkeep
 tutorials/squareCylinderFace/Alltest-run/
+.claude/

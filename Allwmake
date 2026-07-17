@@ -3,12 +3,16 @@ cd "${0%/*}" || exit
 # resimFoam 4D window: library + init utility + (optional) strict-0 solver
 wmake libso src/resimFoam || exit 1
 wmake applications/resimInit/src || exit 1
+wmake applications/resimCompare/src || exit 1
+wmake applications/resimQuantize/src || exit 1
+wmake applications/resimStatic/src || exit 1
 
 # pimpleFoamPrecise (mode-1 strict-0 congruent solver) needs PETSc+MUMPS.
 # Modes 1-functional/2/3 need only the library + resimInit built above.
 if [ -n "$PETSC_DIR" ] && [ -d "$PETSC_DIR" ]
 then
     wmake applications/pimpleFoamPrecise || exit 1
+    wmake applications/resimPotential || exit 1
 else
     echo "resimFoam: PETSC_DIR not set/found -- skipping pimpleFoamPrecise"
     echo "           (only mode-1 strict-0 needs it; set PETSC_DIR/PETSC_ARCH and rerun)"

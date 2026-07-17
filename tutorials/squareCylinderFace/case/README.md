@@ -4,7 +4,7 @@ LES simulation of flow around a square cylinder at Re = 22,000.
 
 ## Acknowledgments
 
-The mesh generation script (`generateMeshDict.pl`) and case setup are based on the original work by **Niklas Nordin** for the ERCOFTAC Classic Collection Database.
+The mesh generation script (`system/blockMeshDict (#eval parametrized)`) and case setup are based on the original work by **Niklas Nordin** for the ERCOFTAC Classic Collection Database.
 
 ## Test Case Description
 
@@ -37,7 +37,7 @@ cd examples/ufr2-02
 The mesh is generated using a Perl script that creates a blockMeshDict:
 
 ```bash
-./generateMeshDict.pl 0.04 0.392 0.4 1.36 0.56 0.001 > constant/polyMesh/blockMeshDict
+./system/blockMeshDict (#eval parametrized) 0.04 0.392 0.4 1.36 0.56 0.001 > constant/polyMesh/blockMeshDict
 ```
 
 Parameters:

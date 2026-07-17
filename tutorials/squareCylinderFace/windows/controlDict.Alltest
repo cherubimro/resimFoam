@@ -1,0 +1,80 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2512                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      controlDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+application     pimpleFoam;
+
+startFrom       startTime;
+
+startTime       0;
+
+stopAt          endTime;
+
+endTime         0.03;
+
+deltaT          1e-04;
+
+writeControl    timeStep;
+
+writeInterval   100;
+
+purgeWrite      0;
+
+writeFormat     binary;
+
+writePrecision  6;
+
+writeCompression off;
+
+timeFormat      general;
+
+timePrecision   6;
+
+runTimeModifiable yes;
+
+adjustTimeStep  no;
+
+maxCo             0.5;
+
+maxDeltaT         2.0e-3;
+
+
+
+
+// ************************************************************************* //
+
+functions
+{
+    extract4DWindow
+    {
+        type            resimExtract;
+        libs            (resimFoam);
+        writeControl    timeStep;
+        writeInterval   1;
+        timeStart       0.02;
+        timeEnd         0.03;
+        box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));
+        outputDir       "../store";
+        fields          (U p nut);
+        initialFields   (U p nut);
+        extractGhostCells true;
+        nGhostLayers    3;
+        extractGradients        true;
+        gradientFields          (p);
+        extractVectorGradients  true;
+        vectorGradientFields    (U);
+    }
+}

@@ -45,7 +45,8 @@ resimInit -sourceCase ../case -ghostCells -nGhostLayers 3 -overwrite \
           -initialFields "(U p nut)"
 ```
 
-Useful variants: `-preciseBC` (HbyA velocity + resimPressure rim),
+Useful variants: `-mode3BC -lInf <~1 body diameter>` (writes the production
+mode-3 rim BCs directly — no hand editing), `-preciseBC` (HbyA velocity + resimPressure rim),
 `-inletOutletBC` (resimInletOutlet for U), `-refineLevel N` / `-coarsenLevel N`
 (multiresolution), `-outletDirection`/`-outletFraction`, `-correctMassFlux`.
 
@@ -66,9 +67,10 @@ Checks after resimInit (traps):
   stock `pimpleFoam` constrains U/k/omega; the p-band needs
   `pimpleFoamPrecise` (stock pEqn lacks `fvOptions.constrain(pEqn)` — see
   the snippet's solver caveat).
-* **mode-3** (mixed rim BCs, no band): rim boundaryField blocks from
-  `resim/mode3-face/boundaryField-snippets.txt` on the subset initial time
-  files — stock `pimpleFoam`. Needs gradU/gradp in the store.
+* **mode-3** (mixed rim BCs, no band): `resimInit -mode3BC -lInf <L>`
+  writes the production rim BCs directly (needs gradU/gradp in the store);
+  `resim/mode3-face/boundaryField-snippets.txt` stays as the hand-tuning
+  reference — stock `pimpleFoam`.
 
 ```sh
 cd ../sqc-subset && pimpleFoam   # (or pimpleFoamPrecise for strict-0)
