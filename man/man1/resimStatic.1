@@ -1,0 +1,110 @@
+.TH RESIMSTATIC 1 "July 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimStatic \- replace every frame of a resimFoam extraction-store
+table with the time-mean field, in place
+.SH SYNOPSIS
+.B resimStatic
+.B \-case
+.I dir
+.B \-field
+.I name
+.B \-ncomp
+.I n
+.RB [ \-patch
+.IR name ]
+.SH DESCRIPTION
+.B resimStatic
+replaces every stored time frame of a resimFoam extraction-store table,
+.IR boundaryData/<patch>/<time>/<field> ,
+with the element-wise TIME-MEAN field, in place.  It is the bit-exact
+C++ replacement for the retired Python reference tools
+.I tools/static_field.py
+and
+.I tools/static_gradU.py
+(the latter is exactly
+.B resimStatic \-field
+gradU
+.B \-ncomp
+3).
+.PP
+The mean is accumulated over the frames in time order and divided by
+the frame count; every frame's payload window is then overwritten with
+the identical mean field.  Before writing, the sampled fluctuation
+fraction sum((x\-mean)^2)/sum(x^2) over every 10th frame is reported,
+for judging how much signal energy the static replacement discards.
+.PP
+Static gradients are part of the solver-validated mode-3 winner
+6/3/static/static: static gradp and static gradU replace the whole
+per-step gradient series with single mean fields at no stacking
+penalty (see
+.IR tools/README.md ).
+.PP
+Frames are treated as byte streams: the payload is the run of
+.I count*ncomp*8
+bytes following the first
+.RI ' \en<count>\en( '
+list-count marker, reinterpreted as little-endian IEEE-754 doubles;
+every byte before and after the payload window is preserved verbatim.
+This is correct for binary-format stores \(em the validated
+configuration \(em and for raw headerless numeric bodies.  Ascii-format
+frames are transformed blindly the same way (the reference-tool
+behaviour, kept for parity); use binary stores.
+.SS Safety guards
+Before any file is modified it must
+.IP \(bu 3
+realpath-resolve inside the case directory,
+.IP \(bu 3
+not itself be a symbolic link, and
+.IP \(bu 3
+have a hard-link count of exactly 1.
+.PP
+Any failure aborts loudly before the write, so a shared store (for
+example a
+.I cp \-al
+copy) cannot be mutilated by accident.  Always run on an isolated copy
+of a store.  All frames are read (and the mean fully computed) before
+the first write.
+.SH OPTIONS
+.TP
+.BI \-case " dir"
+Store case directory, containing
+.IR constant/boundaryData .
+Defaults to the current directory.
+.TP
+.BI \-field " name"
+Table (field file) name to replace by its time mean: gradp, gradU, U,
+p, ...  Required.
+.TP
+.BI \-ncomp " n"
+Number of components per face value: 1 scalar, 3 vector, 9 tensor.
+Required.
+.TP
+.BI \-patch " name"
+Table directory below
+.I constant/boundaryData
+(default:
+.BR oldInternalFaces ).
+.TP
+.B \-help
+Print usage.
+.SH EXAMPLES
+Static gradients of the validated mode-3 6/3/static/static recipe:
+.PP
+.nf
+    resimStatic -case store -field gradp -ncomp 1
+    resimStatic -case store -field gradU -ncomp 3
+.fi
+.PP
+Static-velocity experiment (rim):
+.PP
+.nf
+    resimStatic -case store -field U -ncomp 3
+.fi
+.SH EXIT STATUS
+0 on success; non-zero after any guard failure, unparseable or
+inconsistent frame, or I/O error.
+.SH SEE ALSO
+.BR resimQuantize (1),
+.BR resimInit (1),
+.I tools/README.md
+(solver-validated recipes).

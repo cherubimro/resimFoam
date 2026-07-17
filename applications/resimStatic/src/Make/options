@@ -1,0 +1,4 @@
+EXE_INC = \
+    -I../../resimQuantize/src
+
+EXE_LIBS =

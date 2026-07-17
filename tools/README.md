@@ -1,16 +1,24 @@
 # Offline store quantization tools + solver-validated recipes
 
-These scripts compress an EXISTING extraction store in place (block-floating-point
+These utilities compress an EXISTING extraction store in place (block-floating-point
 over 64-value blocks, or time-mean "static" replacement). Always run them on an
 isolated copy of the case — each file is guarded (must live inside the case, no
 symlinks/hardlinks) precisely so a shared store cannot be mutilated by accident.
 
 | tool | operates on | what it does |
 |---|---|---|
-| `quantize_field.py CASE PATCH FIELD NCOMP MANT` | face tables (`boundaryData/<patch>`) | N-bit block-float per 64-value block; `MANT 1` = sign-only |
-| `quantize_ghost_field.py CASE ghostCells FIELD NCOMP MANT` | mode-2 band frames | same, band layout |
-| `static_field.py` | face tables | replace the series by its time mean |
-| `static_gradU.py` | gradU tables | static (time-mean) gradU |
+| `resimQuantize -case CASE -patch PATCH -field FIELD -ncomp N -mant M [-block 64]` | face tables (`-patch oldInternalFaces`) or mode-2 band frames (`-patch ghostCells`) | M-bit block-float per 64-value block; `-mant 1` = sign-only |
+| `resimStatic -case CASE -field FIELD -ncomp N [-patch oldInternalFaces]` | face tables (incl. gradp/gradU) | replace the series by its time mean |
+
+Both are OpenFOAM utilities (built by `./Allwmake`, sources in
+`applications/resimQuantize` and `applications/resimStatic`; man pages in
+`man/man1/`). They are bit-exact replacements for the retired Python scripts
+(`quantize_field.py`, `quantize_ghost_field.py`, `static_field.py`,
+`static_gradU.py`): identical block scheme, identical safety guards, identical
+round-half-to-even rounding, byte-identical output on binary stores. For band
+velocity prefer the divergence-safe vector-potential route (`tools/potential/`)
+— see the mode-2 recipe below. `static_gradU.py`'s job is
+`resimStatic -case CASE -field gradU -ncomp 3`.
 
 ## Solver-validated winner recipes (square cylinder, sigma LES)
 
@@ -24,6 +32,11 @@ inflow / 2-bit outflow); N=100 cadence doubles ratios at -8..-10% softening.
 The vector potential is a net PENALTY here (no divergence lock to protect,
 more DOF than face velocity) — quantize U directly.
 
+    resimQuantize -case CASE -patch oldInternalFaces -field U -ncomp 3 -mant 6
+    resimQuantize -case CASE -patch oldInternalFaces -field p -ncomp 1 -mant 3
+    resimStatic   -case CASE -field gradp -ncomp 1
+    resimStatic   -case CASE -field gradU -ncomp 3
+
 **mode 2 (ghost band): `A12 + p8` — 590 KB/frame = 24.2x interior at N=50.**
 The band velocity is stored as a discrete vector potential A (one circulation
 per edge, LSMR fit of curl A to the source band fluxes), quantized block-float
@@ -36,6 +49,8 @@ worsens at sparser cadence). Band p carries no divergence constraint and is
 quantized DIRECTLY block-float 8-bit (12-bit if conservative). Do NOT
 grid-quantize p: absolute grid steps kink the pressure BC and diverge at any
 step size; block-float's proportional per-block error is what stays stable.
+
+    resimQuantize -case CASE -patch ghostCells -field p -ncomp 1 -mant 8
 
 **Methodological trap (both modes): quantize what the solver actually reads.**
 The BCs resolve tables via `fieldTableName` (and `refGradFieldName`) — a case

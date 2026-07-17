@@ -1,0 +1,153 @@
+.TH RESIMQUANTIZE 1 "July 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimQuantize \- block-floating-point quantization of a resimFoam
+extraction-store table, in place
+.SH SYNOPSIS
+.B resimQuantize
+.B \-case
+.I dir
+.B \-patch
+.I name
+.B \-field
+.I name
+.B \-ncomp
+.I n
+.B \-mant
+.I bits
+.RB [ \-block
+.IR n ]
+.SH DESCRIPTION
+.B resimQuantize
+compresses one stored time-series table of a resimFoam extraction store,
+.IR boundaryData/<patch>/<time>/<field> ,
+by block-floating-point quantization, rewriting every time frame in
+place.  It is the bit-exact C++ replacement for the retired Python
+reference tools
+.I tools/quantize_field.py
+(rim face tables,
+.B \-patch
+oldInternalFaces) and
+.I tools/quantize_ghost_field.py
+(mode-2 ghost band,
+.B \-patch
+ghostCells).
+.PP
+The flat stream of stored doubles (vector components interleaved, not
+separated) is cut into blocks of
+.B \-block
+consecutive values (default 64).  Each block is scaled by its own
+maximum magnitude
+.I s
+= max|x| and rounded to a signed mantissa of
+.I mant\-1
+bits:
+.PP
+.nf
+    q    = round(x/s * (2^(mant\-1) \- 1))      (round-half-to-even)
+    xhat = q/(2^(mant\-1) \- 1) * s
+.fi
+.PP
+.B \-mant
+1 degenerates to sign-only coding: every value becomes sign(x) times
+the mean magnitude of its block.  A block whose maximum is zero is left
+at zero (scale 1 is substituted).
+.PP
+Frames are treated as byte streams: the payload is the run of
+.I count*ncomp*8
+bytes following the first
+.RI ' \en<count>\en( '
+list-count marker, reinterpreted as little-endian IEEE-754 doubles;
+every byte before and after the payload window (FoamFile header, list
+delimiters, trailing content) is preserved verbatim.  This is correct
+for binary-format stores \(em the validated configuration \(em and for
+raw headerless numeric bodies.  Ascii-format frames are transformed
+blindly the same way (the reference-tool behaviour, kept for parity);
+quantize binary stores.
+.PP
+Rounding parity: rounding uses round-half-to-even (C
+.BR rint (3)
+under the default FE_TONEAREST mode), matching numpy.round; per-block
+mean magnitudes replicate numpy's pairwise summation bit for bit.
+.SS Safety guards
+Before any file is modified it must
+.IP \(bu 3
+realpath-resolve inside the case directory,
+.IP \(bu 3
+not itself be a symbolic link, and
+.IP \(bu 3
+have a hard-link count of exactly 1.
+.PP
+Any failure aborts loudly before the write, so a shared store (for
+example a
+.I cp \-al
+copy) cannot be mutilated by accident.  Always run on an isolated copy
+of a store.  Frames already processed before an abort remain modified.
+.SH OPTIONS
+.TP
+.BI \-case " dir"
+Store case directory, containing
+.IR constant/boundaryData .
+Defaults to the current directory.
+.TP
+.BI \-patch " name"
+Table directory below
+.IR constant/boundaryData :
+.B oldInternalFaces
+for the mode-3 rim face tables or
+.B ghostCells
+for the mode-2 ghost band.  Required.
+.TP
+.BI \-field " name"
+Table (field file) name to quantize: U, p, gradp, gradU, ...  Required.
+.TP
+.BI \-ncomp " n"
+Number of components per face value: 1 scalar, 3 vector, 9 tensor.
+Required.
+.TP
+.BI \-mant " bits"
+Mantissa bits; 1 selects sign-only coding with per-block mean
+magnitude.  Required.
+.TP
+.BI \-block " n"
+Block length in stored doubles (default: 64).
+.TP
+.B \-help
+Print usage.
+.SH EXAMPLES
+Validated mode-3 rim recipe 6/3/static/static (with
+.BR resimStatic (1)
+for both gradients):
+.PP
+.nf
+    resimQuantize -case store -patch oldInternalFaces \e
+        -field U -ncomp 3 -mant 6
+    resimQuantize -case store -patch oldInternalFaces \e
+        -field p -ncomp 1 -mant 3
+    resimStatic -case store -field gradp -ncomp 1
+    resimStatic -case store -field gradU -ncomp 3
+.fi
+.PP
+Validated mode-2 band pressure (A12 + p8; the band velocity is carried
+by the quantized vector potential, never by direct U rounding):
+.PP
+.nf
+    resimQuantize -case store -patch ghostCells \e
+        -field p -ncomp 1 -mant 8
+.fi
+.PP
+Sign-only pressure experiment:
+.PP
+.nf
+    resimQuantize -case store -patch oldInternalFaces \e
+        -field p -ncomp 1 -mant 1
+.fi
+.SH EXIT STATUS
+0 on success; non-zero after any guard failure, unparseable frame, or
+I/O error (processing stops at the offending file).
+.SH SEE ALSO
+.BR resimStatic (1),
+.BR resimInit (1),
+.I tools/README.md
+(solver-validated recipes),
+.I tools/potential/
+(divergence-safe band-velocity route).
