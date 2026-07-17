@@ -1,0 +1,258 @@
+.TH RESIMPOTENTIAL 1 "resimFoam" "resimFoam utilities" "resimFoam"
+.SH NAME
+resimPotential \- discrete vector-potential codec for the mode-2 ghost-band
+velocity of a resimFoam extraction store
+.SH SYNOPSIS
+.B resimPotential
+.RB [ \-case
+.IR dir ]
+.RB ( \-encode
+|
+.B \-reconstruct
+|
+.B \-roundtrip
+|
+.BR \-report )
+.RB [ \-mant
+.IR bits[,bits...] ]
+.RB [ \-frames
+.IR n | all ]
+.RB [ \-stride
+.IR n ]
+.RB [ \-store
+.IR dir ]
+.RB [ \-zone
+.IR name ]
+.RB [ \-lsqrTol
+.IR tol ]
+.RB [ \-lsqrMaxIter
+.IR n ]
+.RB [ \-writePhi
+.IR dir ]
+.RB [ \-diag
+.IR dir ]
+.SH DESCRIPTION
+.B resimPotential
+compresses the band velocity of a mode-2 (ghost-band) resimFoam store in a
+conservation-safe way: instead of rounding the stored cell velocity
+.B U
+\(em which breaks discrete incompressibility and crashes the
+divergence-locked band replay \(em it stores a discrete
+.B vector potential A
+(one circulation per mesh edge of the band) and reconstructs
+.B U
+= curl
+.B A
+locally.
+.PP
+The band cellZone (default
+.BR ghostCells ,
+written into the window case by
+.BR resimInit\ \-ghostCells )
+defines a chain complex
+.PP
+.RS
+edges \-\-d1\-\-> faces \-\-d2\-\-> cells,  with  d2\ d1\ =\ 0  (exactly)
+.RE
+.PP
+where d1 is the signed edge\(->face incidence (discrete curl; each edge is
+counted with the sign of its traversal around the face loop) and d2 the
+signed face\(->cell incidence (discrete divergence; +1 owner, \-1
+neighbour).  d2\ d1\ =\ 0 holds algebraically because every edge of a cell
+is shared by exactly two of its faces with opposite orientation.  The tool
+verifies this identity exactly at startup.
+.PP
+Per stored frame:
+.IP 1. 3
+target interface fluxes phi* are computed from the stored band velocity
+(face value = mean of the adjacent band-cell values, dotted with the face
+area vector Sf);
+.IP 2. 3
+.B A
+= argmin ||d1\ A \- phi*||_2 is fitted by LSQR (PETSc KSPLSQR, PCNONE).
+Starting from x0 = 0 the iterates stay in range(d1^T), so the converged
+solution is the minimum-norm one \(em a well-defined gauge.  The
+least-squares residual is the non-divergence-free part of the interpolated
+flux, correctly discarded;
+.IP 3. 3
+.B A
+is quantized block-floating-point: blocks of 64 values share a scale
+s_b = max|A_b|; each value becomes an m-bit signed mantissa
+q = round(A/s_b\ *\ L), L = 2^(m\-1)\-1, rounded half-to-even;
+.IP 4. 3
+the band velocity is reconstructed from the quantized curl phi = d1\ Aq by
+Green-Gauss,  U_c = M_c^{\-1} sum_f Sf phi_f  with  M_c = sum_f Sf Sf^T,
+and written back into the store frames (the surrounding file bytes are
+preserved verbatim).
+.SS Why quantizing A is divergence-safe
+The discrete divergence of the reconstructed flux is
+d2\ phi = (d2\ d1)\ Aq = 0 up to floating-point roundoff of an
+algebraically-zero sum: ~1e\-15 relative, for
+.B any
+mantissa depth m.  Quantization error moves
+.B A
+to a different but still exactly-curl-consistent flux; only the velocity
+.B value
+error grows as m shrinks.  Rounding phi or U directly re-breaks the
+telescoping cancellation: float32-rounded fluxes carry a divergence of
+~5e\-7 \(em exactly the level at which direct-rounded band replays crash.
+Stability is thereby decoupled from accuracy.
+.SH MODES
+.TP
+.B \-encode
+Fit + quantize per frame; write the sidecar file
+.B A
+into each frame directory of the store.  Frame U files are not modified.
+.TP
+.B \-reconstruct
+Read the
+.B A
+sidecar of each frame, reconstruct the band velocity from the quantized
+curl and overwrite the band U in the frame file.  Needs no LSQR (PETSc is
+not exercised).
+.TP
+.B \-roundtrip
+encode + reconstruct in one pass \(em the production path.  Equivalent to
+\-encode followed by \-reconstruct (bit-identical: the sidecar stores the
+integer mantissas and float64 scales exactly).
+.TP
+.B \-report
+Read-only diagnostics: per-frame LSQR residual ||d1\ A \- phi*||/||phi*||,
+interface pinned-vs-raw flux change, and a table over precision arms
+(A-f64, A-f32, one A-block-m per requested m, and the phi-f32 contrast
+row) of divergence in two normalizations \(em max|d2\ phi|/median|phi*|
+(the retired pipeline's metric, grading-sensitive) and
+max|d2\ phi|/max|phi*| (the uniform-band figure the ~1e\-15 claim refers
+to) \(em plus relative velocity reconstruction error and sidecar sizes.
+.SH OPTIONS
+.TP
+.BI \-case\ dir
+Window (subset) case holding the band polyMesh, as built by
+.BR resimInit\ \-ghostCells .
+Default: the current directory.
+.TP
+.BI \-mant\ bits[,bits...]
+Mantissa depth m.  0 = lossless float64 sidecar; otherwise 2..16.
+Default 12 \(em the solver-validated A12 recipe.  A comma-separated list
+is accepted by \-report only (one A-block-m arm per entry).
+.TP
+.BI \-frames\ n | all
+Process only the first n frames (ascending time).  Default: all.
+.TP
+.BI \-stride\ n
+Take every n-th frame.  Default 1.
+.TP
+.BI \-store\ dir
+Store directory holding the <time>/U frames.  Default:
+<case>/constant/boundaryData/ghostCells.  A relative path is resolved
+against the case.
+.TP
+.BI \-zone\ name
+Band cellZone name.  Default: ghostCells.
+.TP
+.BI \-lsqrTol\ tol
+LSQR relative tolerance.  Convergence is declared on the normal-equations
+criterion ||d1^T\ r|| < tol ||d1|| ||r|| (PETSc KSPLSQRConvergedDefault),
+the same family as scipy lsmr's atol test.  Default 1e\-13: because the
+criterion is evaluated with iteratively-estimated norms, PETSc stops
+slightly earlier than scipy lsmr at equal nominal tolerance; 1e\-13
+reproduces the retired pipeline's achieved convergence level (atol 1e\-12)
+at ~10% extra iterations.
+.TP
+.BI \-lsqrMaxIter\ n
+LSQR iteration cap.  Default 4000.
+.TP
+.BI \-writePhi\ dir
+Additionally export the interface fluxes of the (quantized) curl \(em the
+divergence-free fluxes a pinning solver would impose on the
+band\(<->interior interface faces: ghostInteriorFaceIDs.txt (OpenFOAM
+internal-face ids, one per line), frames.txt, and one phi_<time>.bin
+(raw little-endian float64, interface order = ascending face id) per
+frame.  Requires the fit (not available with \-reconstruct).
+.TP
+.BI \-diag\ dir
+Dump per-frame phiTarget_<time>.bin and Afit_<time>.f64.bin (raw
+little-endian float64) for verification.
+.SH FILES
+.TP
+.B <store>/<time>/A
+Sidecar, little-endian binary: 64-byte header (magic "RSPOTA1\\n", mant,
+blockSize=64, nEdges, nBlocks, nBandFaces, nBandCells, payload bytes),
+then the per-block float64 scales, then the mantissas as MSB-first m-bit
+codes of (q + 2^(m\-1)), zero-padded to a whole byte.  mant=0 stores the
+raw float64 A instead.  Deterministic \(em no timestamps.
+.TP
+.B <store>/<time>/U
+Binary store frame (extraction writeFormat binary, the default).  Only the
+payload doubles are replaced on reconstruction; header and trailing bytes
+are preserved byte-for-byte.
+.SH NOTES
+Pressure is deliberately
+.B not
+handled here: band p carries no divergence constraint and is quantized
+.B directly
+(block-float) by
+.BR resimQuantize ;
+using a potential for p would only add cost.  The validated mode-2
+production recipe is
+.B A12 + p8
+(A at \-mant 12 via this tool, band p at 8 bits via resimQuantize):
+590 KB/frame = 24.2x interior compression at the N=50 cadence on the
+square-cylinder reference case.
+.PP
+PETSc is required to build and link the tool; at run time only the fit
+(\-encode, \-roundtrip, \-report) calls into it \(em \-reconstruct
+decodes sidecars without touching PETSc.  Runs are deterministic: two
+invocations on identical inputs produce byte-identical sidecars, frames
+and exports (sequential PETSc objects, no KSPSetFromOptions, no
+timestamps in any output).
+.PP
+The geometry/flux/quantization/reconstruction kernels reproduce the
+retired numpy reference pipeline bit-for-bit (Newell-fan face areas from
+the plain point-average centre; einsum-order dot products; round-half-even
+block quantization).  The fitted A itself is solver-dependent at the
+stopping-tolerance level (PETSc LSQR vs scipy LSMR); after quantization
+the mantissas snap to identical integers, leaving only the per-block
+scale tails.
+.SH EXAMPLES
+The validated A12 + p8 mode-2 workflow, starting from an extracted band
+store and its resimInit window case:
+.PP
+.RS
+.nf
+# 1) A: fit + quantize + reconstruct in place (production path)
+resimPotential -case window -roundtrip -mant 12
+
+# 2) p: direct block-float 8-bit, in place (companion tool)
+resimQuantize -case window -field p -mant 8
+
+# 3) replay the window: stock pimpleFoam + the mode-2 band fvOptions
+pimpleFoam -case window
+.fi
+.RE
+.PP
+Encode-only (producing the A sidecars a client would download), then
+decode on the client:
+.PP
+.RS
+.nf
+resimPotential -case window -encode -mant 12
+resimPotential -case window -reconstruct
+.fi
+.RE
+.PP
+Divergence/error/size report at several depths, with the interface-flux
+export of the quantized curl:
+.PP
+.RS
+.nf
+resimPotential -case window -report -mant 12,6,2
+resimPotential -case window -encode -mant 12 -writePhi pinframes
+.fi
+.RE
+.SH SEE ALSO
+.BR resimInit (1),
+resimQuantize, resimExtract (functionObject), and the mode-2 report
+distributed with resimFoam (doc/).
+.SH AUTHOR
+resimFoam authors.  License: GNU GPL v3.

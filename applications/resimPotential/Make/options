@@ -1,0 +1,19 @@
+PETSC_DIR ?= /run/media/bu/16f51655-c32f-4840-aca9-e0e94b5bf6de/petsc-3.24.3
+PETSC_ARCH ?= arch-linux-c-opt-sysopenblas
+
+PETSC_MPI_INC ?= $(MPI_ARCH_PATH)/include
+
+/* -ffp-contract=off: the encoder's geometry/flux/quantization kernels are
+   numpy-parity-critical (see the Parity section of resimPotential.C); fused
+   multiply-adds would change the last bits on FMA-enabled -march builds. */
+EXE_INC = \
+    -ffp-contract=off \
+    -Wno-old-style-cast \
+    -I$(PETSC_MPI_INC) \
+    -I$(PETSC_DIR)/include \
+    -I$(PETSC_DIR)/$(PETSC_ARCH)/include
+
+EXE_LIBS = \
+    -L$(PETSC_DIR)/$(PETSC_ARCH)/lib \
+    -lpetsc \
+    -Wl,-rpath,$(PETSC_DIR)/$(PETSC_ARCH)/lib
