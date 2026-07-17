@@ -1,0 +1,168 @@
+.\" Man page for pimpleFoamPrecise (resimFoam 4D window toolkit)
+.\" Render locally:  man -l man/man1/pimpleFoamPrecise.1
+.TH PIMPLEFOAMPRECISE 1 "July 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+pimpleFoamPrecise \- pimpleFoam variant for strict\-0 (bit\-exact) window
+re\-simulation
+.SH SYNOPSIS
+.B pimpleFoamPrecise
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+Transient solver for incompressible, turbulent flow of Newtonian fluids,
+modified from pimpleFoam for the resimFoam mode\-1 strict\-0 pipeline:
+.IP \(bu 3
+registers the intermediate velocity HbyA (u*) in the objectRegistry so
+function objects can extract the pre\-pressure\-correction velocity
+(Wu, Zaki, Meneveau, Phys. Rev. Fluids 5, 064607, 2020);
+.IP \(bu 3
+optionally replaces the iterative pressure/momentum solves with exact
+PETSc/MUMPS direct solves
+.RB ( directSolver ),
+including reduced subset\-size systems whose factorization trees match
+the subset run bitwise;
+.IP \(bu 3
+implements the G3 ghost\-band dump/replay machinery that makes a window
+re\-simulation reproduce the source trajectory to max |diff| = 0.0 in
+double precision.
+.PP
+Building requires PETSc with MUMPS (set PETSC_DIR/PETSC_ARCH; see
+applications/pimpleFoamPrecise/Make/options for the defaults). The
+top\-level ./Allwmake skips this solver when PETSC_DIR is not set.
+Modes 2 and 3 do not need it.
+.SH OPTIONS
+.TP
+.BI \-case " dir"
+Case directory (instead of the current directory).
+.TP
+.B \-parallel
+Run in parallel (note: strict\-0 dump/replay is single\-rank by
+construction; see THREADING below).
+.TP
+.BI \-decomposeParDict " file"
+Alternative decomposePar dictionary file.
+.TP
+.B \-dry\-run, \-dry\-run\-write
+Check case set\-up using a single time step (optionally with write).
+.TP
+.B \-postProcess
+Execute functionObjects only.
+.TP
+.B \-help
+Display short help and exit;
+.B \-help\-full
+for the full list.
+.SH PIMPLE DICTIONARY FLAGS
+The strict\-0 machinery is controlled from the PIMPLE subdictionary of
+.BR system/fvSolution .
+All flags default to false / empty unless stated.
+.TP
+.BI ghostPerIterationDir " path"
+Source side: path to the subset store's ghostCells directory
+(e.g. "../<subset>/constant/boundaryData/ghostCells"). Enables
+ghost\-band dump writing; the solver reads sourceGhostCells from that
+directory or computes the band from the controlDict extraction
+function object (box + nGhostLayers).
+.TP
+.B g3OnlyDump
+Dump ONLY the converged end\-of\-step ghost state, at the top\-level
+<time>/ directory (no pimple_<N> subdirectories). Both the pinned
+source re\-run and the subset then read the same G3 state at every
+outer iteration \(em fixed\-point identity instead of trajectory
+identity. Requires
+.BR ghostPerIterationDir .
+.TP
+.B directSolver
+Use PETSc/MUMPS exact direct solves instead of the iterative solvers.
+MUMPS solves exactly in one pass \(em keep nOuterCorrectors as in the
+recipe and expect a warning if extra outer iterations are redundant.
+resimInit auto\-sets the matching subset flags when the source used
+directSolver.
+.TP
+.B sourceGhostDirichlet
+Source re\-run only (requires
+.B directSolver
+and no ghost zone of its own): pin the sourceGhostCells as Dirichlet
+rows in the direct solver, reading ghost data from the store. The
+interior then reproduces the subset's direct solve exactly.
+.TP
+.B restoreNonSubset
+Restore non\-subset (exterior) cells to their pre\-solve values after
+the MUMPS overwrite, freezing the exterior so the reduced solve is
+post\-processing with no feedback into the time marching (re\-run
+convention). When false, the MUMPS correction propagates outward
+through the old\-time fields.
+.TP
+.B g3FluxReset
+Variant\-C closure convention: reset band\-internal face fluxes from
+the pinned band velocities before every momentum assembly, so source
+and subset see identical band\-internal phi without storing
+HbyA/rAU/nut. Together with 3 pinned layers this gives the minimal
+bit\-exact store {U, p, nut} for algebraic LES.
+.TP
+.B g3Congruent
+Source re\-run: keep branch\-1 (subset\-identical assembly, ghost
+handling, write\-backs) but swap the solves to the reduced
+subset\-size systems so the MUMPS factorization trees match bitwise.
+The exterior is advanced iteratively after each swap and the ROI is
+re\-imposed.
+.TP
+.B perIterationGhost
+Subset side (ghost mode): read ghost data from pimple_<N>/
+subdirectories, one per PIMPLE outer iteration, instead of the
+end\-of\-step state.
+.RB ( perIterationGhostInterval
+selects every N\-th iteration; default 1.)
+.PP
+Related tuning flags accepted in the same dictionary:
+krylovGhostExtract, krylovGhostInject, krylovDIC, krylovDILU,
+krylovGAMG, canonicalAssembly, g3SourceReduced, g3ProbeCell,
+g3ProbeGhost, bitExactGhostOverwrite (default true). The shipped
+strict\-0 recipe sets the krylov*/canonicalAssembly flags to false.
+.SH THREADING (SAME\-WIDTH LAW)
+Strict\-0 parallelism comes from OpenMP threads only, via the threaded
+OpenBLAS inside MUMPS and bit\-safe per\-element loops:
+.IP \(bu 3
+the dump run executes on a single rank, at any
+.BR OMP_NUM_THREADS ;
+.IP \(bu 3
+the replay pair must run as single processes at the SAME
+.B OMP_NUM_THREADS
+with the same OpenMP/OpenBLAS library (openblas\-pthreads reads
+OMP_NUM_THREADS at process start);
+.IP \(bu 3
+the solver prints an "OpenMP width" banner at startup \(em check it
+matches across the pair; MUMPS ICNTL(13)=1 is set for operation\-order
+stability.
+.PP
+Verified: replay pair bit\-exact 0.0 at widths 2 and 4; dump
+byte\-deterministic at fixed width. Always export OMP_NUM_THREADS
+explicitly \(em OpenBLAS grabs every core otherwise. Multi\-rank
+sources are incompatible with strict\-0 by construction.
+.SH STRICT\-0 RECIPE (SUMMARY)
+1. Dump run (source case, iterative solvers): PIMPLE flags
+g3OnlyDump true; ghostPerIterationDir "../<subset>/constant/boundaryData/ghostCells";
+with the resimExtract function object storing extractGhostCells true;
+nGhostLayers 3.
+.PP
+2. Subset build:
+.B "resimInit \-sourceCase ../<source> \-ghostCells \-nGhostLayers 3 \-overwrite"
+(keep timeFormat general; startTime = one deltaT before the first
+ghost frame).
+.PP
+3. Congruent pair, both serial with pimpleFoamPrecise: the subset runs
+directSolver true; sourceGhostDirichlet true; g3FluxReset true;
+restoreNonSubset true; the source re\-run additionally
+g3Congruent true; perIterationGhost false; and the same
+ghostPerIterationDir.
+.PP
+4. Verdict: compare subset fields against source fields restricted
+through the store's sourceCellMap at the final time; expect
+max |diff| = 0.0.
+.PP
+The full recipe with the pRefPoint/pRefValue and startTime traps is
+tutorials/squareCylinderFace/resim/mode1\-ghost/strict0\-recipe.md.
+.SH SEE ALSO
+.BR resimInit (1),
+tutorials/squareCylinderFace/Alltest, the repository README.md.
+.SH NOTES
+Built against OpenFOAM v2512; the binary lands in $FOAM_USER_APPBIN.

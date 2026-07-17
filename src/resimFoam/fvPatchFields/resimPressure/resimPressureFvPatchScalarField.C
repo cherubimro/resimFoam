@@ -391,6 +391,17 @@ void Foam::resimPressureFvPatchScalarField::initSpatialInterpolation() const
             if (t.isWord() && t.wordToken() == "FoamFile")
             {
                 dictionary headerDict(is);
+
+                // Honour the header's format: binary stores write binary points
+                if (headerDict.found("format"))
+                {
+                    is.format
+                    (
+                        headerDict.get<word>("format") == "binary"
+                      ? IOstreamOption::BINARY
+                      : IOstreamOption::ASCII
+                    );
+                }
             }
             else
             {

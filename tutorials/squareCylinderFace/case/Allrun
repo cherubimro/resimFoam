@@ -22,11 +22,7 @@ cd "${0%/*}" || exit                                # Run from this directory
 # Copy initial conditions
 restore0Dir
 
-# Generate blockMeshDict
-echo "Generating blockMeshDict..."
-./generateMeshDict.pl 0.04 0.392 0.4 1.36 0.56 0.001 > constant/polyMesh/blockMeshDict
-
-# Create the mesh
+# Create the mesh (parametrized dict checked in at system/blockMeshDict)
 runApplication blockMesh
 
 # Run the solver

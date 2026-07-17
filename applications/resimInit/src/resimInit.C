@@ -38,6 +38,21 @@ Usage
         -preciseBC          Use HbyA-based velocity BC and coupledPressure for p.
                             Requires pimpleFoamPrecise extraction with fields (HbyA p)
                             and extractGradients enabled.
+        -mode3BC            Write the production mode-3 rim BCs directly on
+                            oldInternalFaces: U gets resimValue (advective,
+                            non-reflecting, gradU reference gradient), p gets
+                            resimPressure (Robin, fluxMagnitude blending with
+                            gradp). All other fields keep default behaviour.
+                            Requires -lInf; the store must contain gradU and
+                            gradp tables (extractVectorGradients (U) and
+                            extractGradients (p) at extraction time).
+        -lInf <scalar>      Relaxation length scale for the mode-3 resimValue
+                            U BC. REQUIRED with -mode3BC, no default (the BC
+                            class refuses to construct without it). Physics:
+                            ~1 body diameter for bluff-body wakes; use a large
+                            value (>= 10, effectively pure Sommerfeld) for
+                            swirling flows, where a small lInf drains angular
+                            momentum.
 
     The outlet patch provides a pressure relief for incompressible solvers.
     Without an outlet, the all-Dirichlet velocity BC can cause pressure buildup.
@@ -597,9 +612,17 @@ void correctMassFluxInBoundaryData
             continue;
         }
 
-        // Parse the velocity field
+        // Parse the velocity field (honour the header's format:
+        // binary stores write binary tables)
+        const bool isBinary =
+            content.substr(0, headerEnd).find("binary") != std::string::npos;
+
         std::string dataSection = content.substr(headerEnd + 1);
         IStringStream fieldIs(dataSection);
+        if (isBinary)
+        {
+            fieldIs.format(IOstreamOption::BINARY);
+        }
         vectorField U(fieldIs);
 
         if (U.size() != faceSf.size())
@@ -649,12 +672,20 @@ void correctMassFluxInBoundaryData
         }
         maxImbalanceAfter = max(maxImbalanceAfter, mag(imbalanceAfter));
 
-        // Write corrected velocity field
-        OFstream os(velocityPath);
+        // Write corrected velocity field (same format as read)
+        OFstream os
+        (
+            velocityPath,
+            IOstreamOption
+            (
+                isBinary ? IOstreamOption::BINARY : IOstreamOption::ASCII
+            )
+        );
         os  << "FoamFile" << nl
             << "{" << nl
             << "    version     2.0;" << nl
-            << "    format      ascii;" << nl
+            << "    format      "
+            << (isBinary ? "binary" : "ascii") << ";" << nl
             << "    class       vectorField;" << nl
             << "    object      U;" << nl
             << "}" << nl << nl;
@@ -739,6 +770,25 @@ int main(int argc, char *argv[])
         "Requires pimpleFoamPrecise extraction with fields (HbyA p) and extractGradients."
     );
 
+    argList::addBoolOption
+    (
+        "mode3BC",
+        "Write the production mode-3 rim BCs directly on oldInternalFaces: "
+        "U -> resimValue (advective non-reflecting, gradU reference gradient), "
+        "p -> resimPressure (Robin, fluxMagnitude blending with gradp). "
+        "Requires -lInf. The store must contain gradU and gradp tables."
+    );
+
+    argList::addOption
+    (
+        "lInf",
+        "scalar",
+        "Relaxation length scale for the mode-3 resimValue U BC "
+        "(REQUIRED with -mode3BC, no default). "
+        "~1 body diameter for bluff-body wakes; "
+        "large (>= 10) for swirling flows."
+    );
+
     argList::addOption
     (
         "initialFields",
@@ -817,6 +867,88 @@ int main(int argc, char *argv[])
 
     // Precise BC option: U reads HbyA data, p uses coupledPressure with gradp
     bool usePreciseBC = args.found("preciseBC");
+
+    // Mode-3 BC option: U uses resimValue (gradU-referenced, advective),
+    // p uses resimPressure (Robin, fluxMagnitude blending with gradp)
+    bool useMode3BC = args.found("mode3BC");
+
+    // lInf is emitted verbatim (the string as typed on the command line) so
+    // the written BC entry is byte-exact; validated as a scalar below.
+    std::string mode3LInfStr;
+
+    if (useMode3BC)
+    {
+        if (!args.found("lInf"))
+        {
+            FatalErrorInFunction
+                << "-mode3BC requires -lInf <scalar> (no default: the"
+                << " resimValue BC class refuses to construct without it)." << nl
+                << nl
+                << "Physics guidance for lInf (advective relaxation length):" << nl
+                << "  - bluff-body wakes: ~1 body diameter" << nl
+                << "  - swirling flows: use a LARGE value (>= 10, effectively" << nl
+                << "    pure Sommerfeld) — a small lInf drains angular momentum." << nl
+                << exit(FatalError);
+        }
+
+        const scalar lInfValue = args.get<scalar>("lInf");
+        if (lInfValue <= 0)
+        {
+            FatalErrorInFunction
+                << "-lInf must be > 0, got " << lInfValue << nl
+                << exit(FatalError);
+        }
+
+        mode3LInfStr = args["lInf"];
+    }
+    else if (args.found("lInf"))
+    {
+        FatalErrorInFunction
+            << "-lInf is only meaningful together with -mode3BC." << nl
+            << exit(FatalError);
+    }
+
+    // Validate incompatible options: -mode3BC is incompatible with -ghostCells
+    // (mode 3 drives the window through rim boundary conditions; ghost mode
+    // makes the rim BC irrelevant by overwriting a cell band instead)
+    if (useMode3BC && args.found("ghostCells"))
+    {
+        FatalErrorInFunction
+            << "Options -mode3BC and -ghostCells are contradictory." << nl
+            << nl
+            << "  -mode3BC:    drives the window through rim boundary conditions" << nl
+            << "               on oldInternalFaces (resimValue for U," << nl
+            << "               resimPressure for p)." << nl
+            << nl
+            << "  -ghostCells: overwrites a ghost cell band from stored data each" << nl
+            << "               timestep; the outer rim BC is intentionally" << nl
+            << "               zeroGradient and never active." << nl
+            << nl
+            << "Choose one replay mode." << nl
+            << exit(FatalError);
+    }
+
+    // Validate incompatible options: -mode3BC conflicts with -preciseBC and
+    // -inletOutletBC (all three rewrite the U rim BC on oldInternalFaces)
+    if (useMode3BC && usePreciseBC)
+    {
+        FatalErrorInFunction
+            << "Options -mode3BC and -preciseBC are incompatible:" << nl
+            << "both rewrite the U and p BCs on oldInternalFaces." << nl
+            << "  -mode3BC:   U -> resimValue (U tables + gradU), p -> resimPressure" << nl
+            << "  -preciseBC: U -> resim (HbyA tables), p -> resimPressure" << nl
+            << "Choose one approach." << nl
+            << exit(FatalError);
+    }
+
+    if (useMode3BC && useInletOutletBC)
+    {
+        FatalErrorInFunction
+            << "Options -mode3BC and -inletOutletBC are incompatible:" << nl
+            << "both rewrite the U rim BC on oldInternalFaces." << nl
+            << "Choose one approach." << nl
+            << exit(FatalError);
+    }
 
     // Validate incompatible options: -preciseBC is incompatible with -inletOutletBC
     if (usePreciseBC && useInletOutletBC)
@@ -918,6 +1050,15 @@ int main(int argc, char *argv[])
         Info<< "    Inlet-outlet BC mode: enabled" << nl
             << "        U: resimInletOutlet (flux-based Dirichlet/zeroGradient)" << nl
             << "        All scalar fields (p, nut, k, epsilon, omega, etc.): zeroGradient" << nl;
+    }
+    if (useMode3BC)
+    {
+        Info<< "    Mode-3 BC mode: enabled" << nl
+            << "        U: resimValue (fieldTableName U, useRefGrad gradU, lInf "
+            << mode3LInfStr.c_str() << ")" << nl
+            << "        p: resimPressure (pressureField p, gradientField gradp,"
+            << " fluxMagnitude blending)" << nl
+            << "        All other fields: default behaviour" << nl;
     }
     if (useGhostCells)
     {
@@ -2171,39 +2312,169 @@ int main(int argc, char *argv[])
                             continue;
                         }
 
-                        // Check if it's a vector field by looking at data format
-                        // Vectors have ((x y z) format after the size
-                        // Or look for "vectorField" class
-                        bool isVector = (content.find("vectorField") != std::string::npos
-                                      || content.find("Field<vector>") != std::string::npos);
+                        // Honour the header's format: binary stores write
+                        // binary tables (headers themselves are always ASCII)
+                        const bool isBinary =
+                            content.substr(0, headerEnd).find("binary")
+                         != std::string::npos;
 
-                        // If class is just "Field", check the data pattern
-                        if (!isVector && content.find("class       Field;") != std::string::npos)
+                        // Element kind: 0=scalar, 1=vector, 2=tensor
+                        // (gradU tables are tensors; gradp tables are vectors)
+                        int elemKind = -1;
+                        if (content.find("tensorField") != std::string::npos
+                         || content.find("Field<tensor>") != std::string::npos)
                         {
-                            // Look for "((" pattern which indicates vector data
+                            elemKind = 2;
+                        }
+                        else if (content.find("vectorField") != std::string::npos
+                              || content.find("Field<vector>") != std::string::npos)
+                        {
+                            elemKind = 1;
+                        }
+                        else if (content.find("scalarField") != std::string::npos
+                              || content.find("Field<scalar>") != std::string::npos)
+                        {
+                            elemKind = 0;
+                        }
+
+                        // Create a string stream from the data portion
+                        std::string dataSection = content.substr(headerEnd + 1);
+
+                        if (isBinary && elemKind < 0)
+                        {
+                            // Generic 'class Field;' binary table: the element
+                            // type follows from payloadBytes / count
+                            std::size_t p0 =
+                                dataSection.find_first_of("0123456789");
+                            std::size_t p1 =
+                                (p0 == std::string::npos)
+                              ? std::string::npos
+                              : dataSection.find_first_not_of("0123456789", p0);
+                            std::size_t op =
+                                (p1 == std::string::npos)
+                              ? std::string::npos
+                              : dataSection.find('(', p1);
+                            std::size_t cp = dataSection.rfind(')');
+
+                            if
+                            (
+                                p0 != std::string::npos
+                             && op != std::string::npos
+                             && cp != std::string::npos
+                             && cp > op
+                            )
+                            {
+                                long long n = 0;
+                                try
+                                {
+                                    n = std::stoll(
+                                        dataSection.substr(p0, p1 - p0)
+                                    );
+                                }
+                                catch (...) { n = 0; }
+
+                                if (n > 0)
+                                {
+                                    const long long payload =
+                                        (long long)(cp - op) - 1;
+                                    const long long bpe = payload / n;
+                                    elemKind =
+                                        (bpe >= 72 ? 2 : (bpe >= 24 ? 1 : 0));
+                                }
+                            }
+                        }
+                        else if (!isBinary && elemKind < 0)
+                        {
+                            // ASCII 'class Field;': "((" after the size
+                            // indicates vector (or tensor) data
+                            elemKind = 0;
                             std::size_t dataStart = content.find('(', headerEnd);
                             if (dataStart != std::string::npos)
                             {
-                                // Skip whitespace after first '('
                                 std::size_t pos = dataStart + 1;
                                 while (pos < content.size() && std::isspace(content[pos]))
                                 {
                                     ++pos;
                                 }
-                                // If next char is '(' then it's a vector
                                 if (pos < content.size() && content[pos] == '(')
                                 {
-                                    isVector = true;
+                                    elemKind = 1;
                                 }
                             }
                         }
 
-                        // Create a string stream from the data portion
-                        std::string dataSection = content.substr(headerEnd + 1);
                         IStringStream fieldIs(dataSection);
+                        if (isBinary)
+                        {
+                            fieldIs.format(IOstreamOption::BINARY);
+                        }
 
-                        // Read the field data
-                        if (isVector)
+                        // Preserve the original class token on write-back
+                        word classToken("Field");
+                        {
+                            const std::string hdr = content.substr(0, headerEnd);
+                            std::size_t cpos = hdr.find("class");
+                            if (cpos != std::string::npos)
+                            {
+                                std::size_t vs = hdr.find_first_not_of(
+                                    " \t", cpos + 5
+                                );
+                                std::size_t ve = hdr.find_first_of(
+                                    "; \t\n", vs
+                                );
+                                if (vs != std::string::npos && ve > vs)
+                                {
+                                    classToken = word(
+                                        hdr.substr(vs, ve - vs), false
+                                    );
+                                }
+                            }
+                        }
+
+                        auto writeReducedHeader = [&](Ostream& os)
+                        {
+                            os  << "FoamFile" << nl
+                                << "{" << nl
+                                << "    version     2.0;" << nl
+                                << "    format      "
+                                << (isBinary ? "binary" : "ascii") << ";" << nl
+                                << "    class       " << classToken << ";" << nl
+                                << "    object      " << fieldFile << ";" << nl
+                                << "}" << nl << nl;
+                        };
+
+                        const IOstreamOption redOpt
+                        (
+                            isBinary
+                          ? IOstreamOption::BINARY
+                          : IOstreamOption::ASCII
+                        );
+
+                        // Read, reduce and rewrite the field data
+                        if (elemKind == 2)
+                        {
+                            tensorField fullField(fieldIs);
+
+                            if (fullField.size() != nTotalBndFaces)
+                            {
+                                WarningInFunction
+                                    << "Field " << fieldFile << " has " << fullField.size()
+                                    << " values but expected " << nTotalBndFaces << nl
+                                    << "    Skipping..." << endl;
+                                continue;
+                            }
+
+                            tensorField reducedField(inletFaceIndices.size());
+                            forAll(inletFaceIndices, i)
+                            {
+                                reducedField[i] = fullField[inletFaceIndices[i]];
+                            }
+
+                            OFstream os(fieldPath, redOpt);
+                            writeReducedHeader(os);
+                            os << reducedField;
+                        }
+                        else if (elemKind == 1)
                         {
                             vectorField fullField(fieldIs);
 
@@ -2224,15 +2495,8 @@ int main(int argc, char *argv[])
                                 reducedField[i] = fullField[inletFaceIndices[i]];
                             }
 
-                            // Write the reduced field
-                            OFstream os(fieldPath);
-                            os  << "FoamFile" << nl
-                                << "{" << nl
-                                << "    version     2.0;" << nl
-                                << "    format      ascii;" << nl
-                                << "    class       vectorField;" << nl
-                                << "    object      " << fieldFile << ";" << nl
-                                << "}" << nl << nl;
+                            OFstream os(fieldPath, redOpt);
+                            writeReducedHeader(os);
                             os << reducedField;
                         }
                         else
@@ -2256,15 +2520,8 @@ int main(int argc, char *argv[])
                                 reducedField[i] = fullField[inletFaceIndices[i]];
                             }
 
-                            // Write the reduced field
-                            OFstream os(fieldPath);
-                            os  << "FoamFile" << nl
-                                << "{" << nl
-                                << "    version     2.0;" << nl
-                                << "    format      ascii;" << nl
-                                << "    class       scalarField;" << nl
-                                << "    object      " << fieldFile << ";" << nl
-                                << "}" << nl << nl;
+                            OFstream os(fieldPath, redOpt);
+                            writeReducedHeader(os);
                             os << reducedField;
                         }
                     }
@@ -2879,7 +3136,21 @@ int main(int argc, char *argv[])
                     os << "    oldInternalFaces" << nl
                        << "    {" << nl;
 
-                    if (usePreciseBC && fieldName == "U")
+                    if (useMode3BC && fieldName == "U")
+                    {
+                        // With -mode3BC: U uses resimValue with gradU reference gradient
+                        os << "        type            resimValue;" << nl
+                           << "        dataDir         \"constant/boundaryData\";" << nl
+                           << "        fieldTableName  U;" << nl
+                           << "        fixesValue      true;" << nl
+                           << "        allowTimeInterpolation  true;" << nl
+                           << "        timeInterpolationScheme cubic;" << nl
+                           << "        useRefGrad      true;" << nl
+                           << "        refGradFieldName gradU;" << nl
+                           << "        lInf            " << mode3LInfStr.c_str() << ";" << nl
+                           << "        value           uniform (0 0 0);" << nl;
+                    }
+                    else if (usePreciseBC && fieldName == "U")
                     {
                         // With -preciseBC: U reads HbyA data via fieldTableName
                         os << "        type            resim;" << nl
@@ -3003,7 +3274,22 @@ int main(int argc, char *argv[])
                     os << "    oldInternalFaces" << nl
                        << "    {" << nl;
 
-                    if (usePreciseBC && fieldName == "p")
+                    if (useMode3BC && fieldName == "p")
+                    {
+                        // With -mode3BC: p uses resimPressure (Robin) with gradp
+                        os << "        type            resimPressure;" << nl
+                           << "        dataDir         \"constant/boundaryData\";" << nl
+                           << "        pressureField   p;" << nl
+                           << "        gradientField   gradp;" << nl
+                           << "        blendingMode    fluxMagnitude;" << nl
+                           << "        dirichletWeight 0.8;" << nl
+                           << "        neumannWeight   0.8;" << nl
+                           << "        transitionWidth 0.1;" << nl
+                           << "        allowTimeInterpolation  true;" << nl
+                           << "        timeInterpolationScheme cubic;" << nl
+                           << "        value           uniform 0;" << nl;
+                    }
+                    else if (usePreciseBC && fieldName == "p")
                     {
                         // With -preciseBC: p uses coupledPressure with gradp
                         os << "        type            resimPressure;" << nl
@@ -3142,6 +3428,21 @@ int main(int argc, char *argv[])
                         // Ghost cells are overwritten, so outer BC doesn't matter
                         os << "        type            zeroGradient;" << nl;
                     }
+                    else if (useMode3BC && fieldName == "p")
+                    {
+                        // With -mode3BC: p uses resimPressure (Robin) with gradp
+                        os << "        type            resimPressure;" << nl
+                           << "        dataDir         \"constant/boundaryData\";" << nl
+                           << "        pressureField   p;" << nl
+                           << "        gradientField   gradp;" << nl
+                           << "        blendingMode    fluxMagnitude;" << nl
+                           << "        dirichletWeight 0.8;" << nl
+                           << "        neumannWeight   0.8;" << nl
+                           << "        transitionWidth 0.1;" << nl
+                           << "        allowTimeInterpolation  true;" << nl
+                           << "        timeInterpolationScheme cubic;" << nl
+                           << "        value           uniform 0;" << nl;
+                    }
                     else if (usePreciseBC && fieldName == "p")
                     {
                         // With -preciseBC: p uses coupledPressure with gradp
@@ -3272,6 +3573,20 @@ int main(int argc, char *argv[])
                     {
                         // Ghost mode: oldInternalFaces is at the outer ghost boundary
                         os << "        type            zeroGradient;" << nl;
+                    }
+                    else if (useMode3BC && fieldName == "U")
+                    {
+                        // With -mode3BC: U uses resimValue with gradU reference gradient
+                        os << "        type            resimValue;" << nl
+                           << "        dataDir         \"constant/boundaryData\";" << nl
+                           << "        fieldTableName  U;" << nl
+                           << "        fixesValue      true;" << nl
+                           << "        allowTimeInterpolation  true;" << nl
+                           << "        timeInterpolationScheme cubic;" << nl
+                           << "        useRefGrad      true;" << nl
+                           << "        refGradFieldName gradU;" << nl
+                           << "        lInf            " << mode3LInfStr.c_str() << ";" << nl
+                           << "        value           uniform (0 0 0);" << nl;
                     }
                     else if (usePreciseBC && fieldName == "U")
                     {
@@ -3415,6 +3730,36 @@ int main(int argc, char *argv[])
     }
 
     Info<< nl << "BoundaryData fields (for BC): " << boundaryDataFields << endl;
+
+    // Validate -mode3BC at write time: the store must contain gradU and gradp
+    // tables or the resimValue/resimPressure rim BCs will fail at runtime.
+    // Warn loudly (the case is still written, so the user can regenerate the
+    // store with gradients afterwards without re-running resimInit).
+    if (useMode3BC)
+    {
+        if (!boundaryDataFields.found("gradU"))
+        {
+            WarningInFunction
+                << nl
+                << "*** -mode3BC: 'gradU' table NOT FOUND in boundaryData ***" << nl
+                << "    Available boundaryData fields: " << boundaryDataFields << nl
+                << "    The resimValue U BC (useRefGrad, refGradFieldName gradU)" << nl
+                << "    WILL FAIL AT RUNTIME without it." << nl
+                << "    Re-extract with:  extractVectorGradients true;" << nl
+                << "                      vectorGradientFields   (U);" << nl << endl;
+        }
+        if (!boundaryDataFields.found("gradp"))
+        {
+            WarningInFunction
+                << nl
+                << "*** -mode3BC: 'gradp' table NOT FOUND in boundaryData ***" << nl
+                << "    Available boundaryData fields: " << boundaryDataFields << nl
+                << "    The resimPressure p BC (gradientField gradp)" << nl
+                << "    WILL FAIL AT RUNTIME without it." << nl
+                << "    Re-extract with:  extractGradients true;" << nl
+                << "                      gradientFields   (p);" << nl << endl;
+        }
+    }
 
     // Validate -preciseBC: boundaryData must contain HbyA and gradp
     if (usePreciseBC)
@@ -3767,6 +4112,37 @@ int main(int argc, char *argv[])
                     // Ghost cells are overwritten from data, so outer BC is irrelevant
                     newBoundaryField += "        type            zeroGradient;\n";
                     bcType = "zeroGradient (ghost outer boundary)";
+                }
+                else if (useMode3BC && fieldName == "U")
+                {
+                    // With -mode3BC: U uses resimValue with gradU reference gradient
+                    newBoundaryField += "        type            resimValue;\n";
+                    newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
+                    newBoundaryField += "        fieldTableName  U;\n";
+                    newBoundaryField += "        fixesValue      true;\n";
+                    newBoundaryField += "        allowTimeInterpolation  true;\n";
+                    newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                    newBoundaryField += "        useRefGrad      true;\n";
+                    newBoundaryField += "        refGradFieldName gradU;\n";
+                    newBoundaryField += "        lInf            " + mode3LInfStr + ";\n";
+                    newBoundaryField += "        value           uniform (0 0 0);\n";
+                    bcType = "resimValue (mode-3)";
+                }
+                else if (useMode3BC && fieldName == "p")
+                {
+                    // With -mode3BC: p uses resimPressure (Robin) with gradp
+                    newBoundaryField += "        type            resimPressure;\n";
+                    newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
+                    newBoundaryField += "        pressureField   p;\n";
+                    newBoundaryField += "        gradientField   gradp;\n";
+                    newBoundaryField += "        blendingMode    fluxMagnitude;\n";
+                    newBoundaryField += "        dirichletWeight 0.8;\n";
+                    newBoundaryField += "        neumannWeight   0.8;\n";
+                    newBoundaryField += "        transitionWidth 0.1;\n";
+                    newBoundaryField += "        allowTimeInterpolation  true;\n";
+                    newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                    newBoundaryField += "        value           uniform 0;\n";
+                    bcType = "resimPressure (mode-3)";
                 }
                 else if (usePreciseBC && fieldName == "U")
                 {
@@ -4342,7 +4718,38 @@ int main(int argc, char *argv[])
                     newBoundaryField += "    oldInternalFaces\n    {\n";
                     word bcType;
 
-                    if (usePreciseBC && fieldName == "U")
+                    if (useMode3BC && fieldName == "U")
+                    {
+                        // With -mode3BC: U uses resimValue with gradU reference gradient
+                        newBoundaryField += "        type            resimValue;\n";
+                        newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
+                        newBoundaryField += "        fieldTableName  U;\n";
+                        newBoundaryField += "        fixesValue      true;\n";
+                        newBoundaryField += "        allowTimeInterpolation  true;\n";
+                        newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                        newBoundaryField += "        useRefGrad      true;\n";
+                        newBoundaryField += "        refGradFieldName gradU;\n";
+                        newBoundaryField += "        lInf            " + mode3LInfStr + ";\n";
+                        newBoundaryField += "        value           uniform (0 0 0);\n";
+                        bcType = "resimValue (mode-3)";
+                    }
+                    else if (useMode3BC && fieldName == "p")
+                    {
+                        // With -mode3BC: p uses resimPressure (Robin) with gradp
+                        newBoundaryField += "        type            resimPressure;\n";
+                        newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
+                        newBoundaryField += "        pressureField   p;\n";
+                        newBoundaryField += "        gradientField   gradp;\n";
+                        newBoundaryField += "        blendingMode    fluxMagnitude;\n";
+                        newBoundaryField += "        dirichletWeight 0.8;\n";
+                        newBoundaryField += "        neumannWeight   0.8;\n";
+                        newBoundaryField += "        transitionWidth 0.1;\n";
+                        newBoundaryField += "        allowTimeInterpolation  true;\n";
+                        newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                        newBoundaryField += "        value           uniform 0;\n";
+                        bcType = "resimPressure (mode-3)";
+                    }
+                    else if (usePreciseBC && fieldName == "U")
                     {
                         newBoundaryField += "        type            resim;\n";
                         newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
