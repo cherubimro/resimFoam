@@ -19,6 +19,9 @@ cd "$CAMP"
 echo "=== campaign $NAME @ OMP_NUM_THREADS=$T start $(date) ==="
 T=$T bash ./Allrun-g3 > log.campaign 2>&1
 grep -E "VERDICT" log.campaign
-python3 "$HERE/chaincheck.py" > log.chaincheck 2>&1 || true
-grep -E "^\(i\) pair|^\(ii-|CHAINCHECK" log.chaincheck
+# chain acceptance: resimCompare(1) (C++ port of the retired chaincheck.py;
+# [pair] gated strict-0 + final-step bit check, [noise] vs dump informational)
+resimCompare -chain -source source -window subset -dump run1 \
+    -fields "(p U)" > log.chaincheck 2>&1 || true
+grep -E "strict-0|\[pair\]\[bit\]|\[noise\]|CHAIN VERDICT" log.chaincheck
 echo "=== campaign $NAME done $(date) ==="

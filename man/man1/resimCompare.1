@@ -1,0 +1,201 @@
+.TH RESIMCOMPARE 1 "July 2026" "resimFoam" "User Commands"
+.SH NAME
+resimCompare \- strict-0 verdict and statistics comparator for resimFoam G3
+chains
+.SH SYNOPSIS
+.B resimCompare
+.BI \-source " caseA"
+.BI \-window " caseB"
+.RB [ \-time
+.IR t | latestTime ]
+.RB [ \-fields
+.IR "\(dq(U p)\(dq" ]
+.RB [ \-zones ]
+.br
+.B resimCompare
+.B \-chain
+.BI \-source " caseA"
+.BI \-window " caseB"
+.BI \-dump " caseC"
+.RB [ \-fields
+.IR "\(dq(p U)\(dq" ]
+.RB [ \-zones ]
+.br
+.B resimCompare
+.BI \-window " caseB"
+.BI \-writeSourceZone " sourceCase"
+.SH DESCRIPTION
+.B resimCompare
+compares the internal fields of a full-domain
+.I source
+case against a
+.I window
+(subset/replay) case through the window store's cell map
+.IR constant/boundaryData/ghostCells/sourceCellMap :
+window cell
+.I i
+corresponds to source cell
+.IR sourceCellMap[i] .
+Fields and label lists are read directly from disk; ASCII or binary is
+auto-detected from each file's FoamFile header
+.RB ( "format ascii;" " / " "format binary;" ).
+Binary label lists are little-endian int32 unless the optional
+.B arch
+header entry declares
+.BR label=64 ;
+binary scalars must be 64-bit little-endian.
+Both volScalarField and volVectorField internal fields are handled,
+nonuniform and uniform.
+.PP
+In the default
+.B pair
+mode one time instant is compared and the STRICT-0 verdict is issued:
+PASS if and only if every compared value differs by literally 0.0
+(a vector field contributes three values per cell).
+Per-field max|diff| is printed in full precision (17 significant digits)
+together with the count of differing values.
+This is the bit-exactness claim for a congruent G3 pair
+(source re-run vs window replay).
+.PP
+In
+.B chain
+mode
+.RB ( \-chain ,
+requires
+.BR \-dump )
+the historical chaincheck acceptance sweep is reproduced, three clearly
+separated comparisons:
+.TP
+.B [pair]
+per written step, per-field max|diff| of source-vs-window through the map
+over all window cells \(em the gated strict-0 claim;
+.TP
+.B [pair][bit]
+at the final common step, the raw 64-bit words of the two sides are
+compared (stricter than |diff|: catches \-0.0/+0.0 and NaN-payload
+mismatches) \(em gated;
+.TP
+.B [noise]
+at the final common step, window vs the ORIGINAL dump run
+.RB ( \-dump )
+at the raw-word level: the solver-noise gap between the dump-writing flow
+(full-mesh iterative) and the congruent pair flow (reduced/direct).
+Reported only, never gated \(em it is not part of the pair verdict.
+.PP
+With
+.B \-zones
+the comparison is additionally split into band cells (window cells listed
+in
+.IR constant/boundaryData/ghostCells/ghostCellMap )
+and interior cells \(em the diagnostic that localizes asymmetries such as
+a phi-IC mismatch to the overwritten band or to the solved interior.
+.PP
+With
+.B \-writeSourceZone
+no comparison is run: the store's
+.I sourceGhostCells
+list (read from the
+.B \-window
+case) is written as
+.I constant/polyMesh/cellZones
+containing a single
+.B ghostCells
+cellZone into the given case, byte-identical to the zone file consumed by
+the G3 congruent source re-run.
+.SH OPTIONS
+.TP
+.BI \-source " dir"
+Full-domain source case (the congruent re-run in a G3 pair).
+.TP
+.BI \-window " dir"
+Window (subset/replay) case holding the
+.I constant/boundaryData/ghostCells
+store.
+.TP
+.BI \-dump " dir"
+Original dump run; chain-mode solver-noise reference.
+.TP
+.BI \-time " t\fR|\fPlatestTime"
+Time to compare in pair mode (default:
+.BR latestTime ).
+Accepts a time directory name or a numeric value; a numeric value is
+resolved against differently formatted directory names (e.g.
+.B 0.003
+matches
+.BR 0.003000 ,
+and
+.B 0
+matches
+.BR 0.000000 ).
+Chain mode always sweeps all written steps common to source and window.
+.TP
+.BI \-fields " list"
+Fields to compare, e.g.
+.BR "\(dq(U p nut)\(dq" .
+Default:
+.BR "\(dq(U p)\(dq" .
+.TP
+.B \-chain
+Chain mode (see above); requires
+.BR \-dump .
+.TP
+.B \-zones
+Report band (ghostCellMap) and interior cells separately.
+.TP
+.BI \-writeSourceZone " dir"
+Write
+.IB dir /constant/polyMesh/cellZones
+from the window store's
+.IR sourceGhostCells ;
+requires
+.BR \-window .
+.TP
+.B \-help
+Print the usage summary.
+.SH EXIT STATUS
+.TP
+.B 0
+STRICT-0 PASS (pair mode), chain verdict PASS (pair strict-0 at all steps
+and bit-identical final step), or zone file written.
+.TP
+.B 1
+Comparison ran; at least one compared value differs.
+The chain-mode [noise] comparison never influences the exit status.
+.TP
+.B 2
+Error: missing case, file, or option; malformed input; unsupported format.
+.SH EXAMPLES
+Strict-0 verdict of a campaign pair at the last written step:
+.PP
+.nf
+    resimCompare -source source -window subset \\
+        -time latestTime -fields "(U p)"
+.fi
+.PP
+Full chain acceptance (per-step pair sweep, final-step bit comparison,
+solver-noise level vs the dump run):
+.PP
+.nf
+    resimCompare -chain -source source -window subset \\
+        -dump run1 -fields "(p U)"
+.fi
+.PP
+Localize a discrepancy to the band or the interior:
+.PP
+.nf
+    resimCompare -source source -window subset \\
+        -time 0.002000 -fields "(U p nut)" -zones
+.fi
+.PP
+Wire a congruent source re-run (write the ghostCells cellZone):
+.PP
+.nf
+    resimCompare -window subset -writeSourceZone source
+.fi
+.SH SEE ALSO
+.BR resimInit (1),
+.B pimpleFoamPrecise
+\(em resimFoam G3 solver and case initializer.
+.PP
+Campaign driver scripts under
+.IR tools/g3-parallel/ .

@@ -1,0 +1,5 @@
+/* File-level comparator: needs only libOpenFOAM (argList, OSspecific) */
+
+EXE_INC =
+
+EXE_LIBS =
