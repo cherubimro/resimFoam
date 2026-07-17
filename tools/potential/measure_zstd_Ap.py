@@ -1,3 +1,10 @@
+"""Store-size measurement for the A+p band encodings (incl. zstd on top).
+
+Campaign instrument: edit the hardcoded paths at the top (M = source
+polyMesh, GH = full-precision band store) before use; requires scipy.
+Reports bytes/frame for the encoding variants of the A-potential pipeline
+(entropy coding on block-float buys ~2% — measured here).
+"""
 import numpy as np, re, subprocess, os, time
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr

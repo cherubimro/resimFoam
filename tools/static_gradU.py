@@ -1,3 +1,12 @@
+"""STATIC-gradU experiment: every gradU frame -> the time-mean gradU.
+
+Usage: python3 static_gradU.py CASE
+
+All other fields untouched, full precision. Tests whether the temporal
+evolution of the diffusive-flux correction matters or only its mean budget
+— the campaign surprise: a single mean field (1.1% of the signal energy)
+validates, superseding even 1-bit-per-frame gradU.
+"""
 import os, re, sys, numpy as np
 # STATIC-gradU experiment: replace every frame's gradU with the TIME-MEAN gradU
 # (all other fields untouched, full precision). Tests whether the temporal

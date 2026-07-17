@@ -1,3 +1,12 @@
+"""Stage 1 of the A pipeline: target face fluxes phi* per stored frame.
+
+Computes the band interface fluxes from the full-precision stored band
+velocity at the N=50 cadence and writes them per frame into OUT
+(pinframes/). Campaign instrument: paths M/GH/OUT and N hardcoded at the
+top; optional argv[1] = max frames. Requires scipy. Order of the pipeline:
+phigen -> encode (LSMR fit + quantize A) -> recon_U_batch (write band U
+back). See tools/potential/README.md.
+"""
 import numpy as np, re, time, sys, os
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr

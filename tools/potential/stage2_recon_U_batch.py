@@ -1,3 +1,12 @@
+"""Batch curl-reconstruction: band U = Green-Gauss(curl A) per frame.
+
+Usage: python3 stage2_recon_U_batch.py [QBITS] [MAXF]
+
+Reconstructs the band cell velocity from the (quantized) potential for
+every frame at the N=50 cadence and writes the reconstructed band U into
+OUT (reconU/), from where it replaces the store's U for the replay.
+Campaign instrument: paths hardcoded at top; requires scipy.
+"""
 import numpy as np, re, time, sys, os
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr

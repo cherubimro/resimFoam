@@ -1,3 +1,13 @@
+"""Composed-sweep driver: full A+p arm over the store at a chosen depth.
+
+Usage: python3 stage2_combined_batch.py [QBITS] [MAXF]
+  QBITS  f64 / f32 / block12 / ... (encoding arm)
+  MAXF   optional frame cap
+
+Campaign instrument (paths hardcoded at top; scipy). Runs the whole
+fit-quantize-reconstruct chain per frame for the composed configurations
+of the mode-2 quantization campaign.
+"""
 import numpy as np, re, time, sys, os
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr

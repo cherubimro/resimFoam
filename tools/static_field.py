@@ -1,3 +1,11 @@
+"""Replace every stored frame of a rim table with its TIME-MEAN field.
+
+Usage: python3 static_field.py CASE FIELD NCOMP
+
+Used for the static-gradient arms of the mode-3 campaign (static gradp is
+part of the 6/3/static/static winner: the penalty does not stack in
+composition). Same in-place operation and safety guards as the quantizers.
+"""
 import os, re, sys, numpy as np
 # Replace every frame of FIELD with its time-mean. args: CASE FIELD NCOMP
 CASE=os.path.realpath(sys.argv[1]); FLD=sys.argv[2]; NC=int(sys.argv[3])

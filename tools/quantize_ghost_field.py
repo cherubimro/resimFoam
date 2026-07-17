@@ -1,3 +1,14 @@
+"""Ghost-band quantizer (mode-2 stores): block-floating-point, B=64.
+
+Usage: python3 quantize_ghost_field.py CASE PATCHDIR FIELD NCOMP MANT
+  e.g.  quantize_ghost_field.py /path/case ghostCells p 1 8
+
+Same block-float scheme and safety guards as quantize_field.py, on the
+band layout boundaryData/PATCHDIR/<time>/FIELD. For band velocity prefer
+the divergence-safe vector-potential route (tools/potential/) — direct U
+rounding re-injects the mass source that crashes deep-quantized runs;
+band p is quantized directly (A12+p8 is the validated winner).
+"""
 import os, re, sys, numpy as np
 # Quantize ONE ghost-band boundaryData field (mode-2 layout) to N-bit block-float,
 # in a VERIFIED-ISOLATED case. args: CASE PATCHDIR FIELD NCOMP MANT

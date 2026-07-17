@@ -1,3 +1,16 @@
+"""Rim face-table quantizer (mode-3 stores): block-floating-point, B=64.
+
+Usage: python3 quantize_field.py CASE FIELD NCOMP MANT
+  CASE   case dir (boundaryData/oldInternalFaces inside it)
+  FIELD  table name (U, p, gradp, gradU)
+  NCOMP  components (1 scalar, 3 vector, ...)
+  MANT   mantissa bits; MANT=1 = sign-only + per-block mean magnitude
+
+Every frame of the table is quantized IN PLACE with per-64-value-block
+max-abs scaling (the validated mode-3 winner is 6/3/static/static — see
+tools/README.md). Safety guards on every file: realpath inside CASE, not a
+symlink, st_nlink==1 — a shared store cannot be mutilated by accident.
+"""
 import os, re, sys, numpy as np
 # Quantize ONE boundaryData field to N-bit block-float, in a VERIFIED-ISOLATED case.
 # args: CASE FIELD NCOMP MANT   e.g.  /path/case U 3 4

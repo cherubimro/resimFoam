@@ -1,3 +1,9 @@
+"""Exports the pinned-frame data (phi*, A fit) for one frame to OUT.
+
+Campaign instrument used by the composed sweeps to hand the per-frame
+pinned quantities to the replay side. Paths and FRAME hardcoded at the
+top; requires scipy.
+"""
 import numpy as np, re, time
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr

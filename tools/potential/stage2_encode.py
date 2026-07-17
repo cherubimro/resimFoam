@@ -1,3 +1,11 @@
+"""Core A encoder for ONE frame: chain complex + LSMR fit + quantize.
+
+Builds the edge->face->cell incidence (d2.d1 = 0 exactly) from the source
+polyMesh, fits curl A = phi* by LSMR (minimum-norm gauge), quantizes A
+block-float. Divergence of the reconstruction stays at machine zero for
+ANY bit depth — the load-bearing property of mode-2 compression (A12).
+Campaign instrument: M/GH/FRAME hardcoded at top; requires scipy.
+"""
 import numpy as np, re, time
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr
