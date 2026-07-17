@@ -690,6 +690,17 @@ void Foam::resimInletOutletFvPatchField<Type>::initSpatialCoarseningMap() const
     {
         dictionary headerDict;
         headerDict.read(pointsIs, false);
+
+        // Honour the header's format: binary stores write binary points
+        if (headerDict.found("format"))
+        {
+            pointsIs.format
+            (
+                headerDict.get<word>("format") == "binary"
+              ? IOstreamOption::BINARY
+              : IOstreamOption::ASCII
+            );
+        }
     }
     else
     {

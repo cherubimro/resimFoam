@@ -1,0 +1,244 @@
+.\" Man page for resimInit (resimFoam 4D window toolkit)
+.\" Render locally:  man -l man/man1/resimInit.1
+.TH RESIMINIT 1 "July 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimInit \- initialize a window re\-simulation case from resimExtract output
+.SH SYNOPSIS
+.B resimInit
+.B \-sourceCase
+.I dir
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B resimInit
+turns the output of the
+.B resimExtract
+function object (a binary 4D window store) into a fully configured
+reconstruction case that can be run directly with the solver.
+It reads the extraction metadata and the source case configuration and
+creates:
+.IP \(bu 3
+.B system/controlDict
+with matching time settings, solver name and store\-derived
+startTime/endTime;
+.IP \(bu 3
+.B system/fvSchemes
+and
+.B system/fvSolution
+copied from the source (fvSolution gains a pRefPoint at the window
+centre; rim boundary conditions do not fix a pressure level);
+.IP \(bu 3
+.B constant/
+physical property files copied from the source
+(turbulenceProperties, transportProperties, ...);
+.IP \(bu 3
+the subset mesh (recreated from the source mesh for parallel extraction
+or ghost mode; reused as written for serial extraction), with the window
+rim collected in the
+.B oldInternalFaces
+patch;
+.IP \(bu 3
+initial fields with a resim* boundary condition on
+.B oldInternalFaces
+(exact type depends on the selected BC mode, see below).
+.PP
+Boundary conditions on
+.B oldInternalFaces
+are assigned consistently at every code path that writes fields:
+with\-outlet and no\-outlet field extraction (vector and scalar),
+the initial\-field update step, and the post\-refinement re\-application.
+.SH OPTIONS
+.TP
+.BI \-sourceCase " dir"
+Source case directory (where the extraction ran). Required.
+.TP
+.BI \-extractDir " dir"
+Directory containing the extracted data (default: current directory).
+.TP
+.B \-overwrite
+Overwrite existing files.
+.TP
+.BI \-initialFields " wordList"
+Fields to extract for initial conditions, e.g.
+.BR """(U p nut)""" .
+Default: same as the fields present in boundaryData.
+.TP
+.BI \-outletDirection " vector"
+Normal direction for an outlet patch, e.g.
+.B """(1 0 0)"""
+for +x. Splits the rim into oldInternalFaces + outlet and gives the
+incompressible solver a pressure relief.
+.TP
+.BI \-outletFraction " scalar"
+Fraction of the box extent used as outlet region (default: 0.1).
+.TP
+.B \-correctMassFlux
+Apply a least\-squares mass flux correction to the boundaryData velocity
+tables (distributes the per\-frame imbalance over the rim by face area).
+.TP
+.B \-inletOutletBC
+Use the
+.B resimInletOutlet
+BC for U (flux\-based Dirichlet/zeroGradient switching) and zeroGradient
+for all scalar fields. Recommended for vortex shedding flows when no
+gradient tables are stored. Incompatible with
+.BR \-preciseBC ,
+.B \-mode3BC
+and
+.BR \-outletDirection .
+.TP
+.B \-preciseBC
+Use the HbyA\-based velocity BC (type
+.BR resim ,
+fieldTableName HbyA) and
+.B resimPressure
+for p. Requires a
+.BR pimpleFoamPrecise (1)
+extraction with fields (HbyA p) and extractGradients enabled.
+Incompatible with
+.B \-inletOutletBC
+and
+.BR \-mode3BC .
+.TP
+.B \-mode3BC
+Write the production mode\-3 rim boundary conditions directly, so no
+post\-init patching of the 0.*/U and 0.*/p files is needed. On patch
+.BR oldInternalFaces :
+.RS
+.PP
+U gets type
+.B resimValue
+(advective, non\-reflecting value table) with:
+.PP
+.nf
+    dataDir         "constant/boundaryData";
+    fieldTableName  U;
+    fixesValue      true;
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+    useRefGrad      true;
+    refGradFieldName gradU;
+    lInf            <value of \-lInf>;
+    value           uniform (0 0 0);
+.fi
+.PP
+p gets type
+.B resimPressure
+(Robin, per\-face Dirichlet/Neumann blending) with:
+.PP
+.nf
+    dataDir         "constant/boundaryData";
+    pressureField   p;
+    gradientField   gradp;
+    blendingMode    fluxMagnitude;
+    dirichletWeight 0.8;
+    neumannWeight   0.8;
+    transitionWidth 0.1;
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+    value           uniform 0;
+.fi
+.PP
+All other fields keep the default behaviour (plain
+.B resim
+value tables when present in boundaryData, zeroGradient otherwise).
+Requires
+.BR \-lInf .
+The store must contain
+.B gradU
+and
+.B gradp
+tables (extract with extractVectorGradients (U) and
+extractGradients (p)); resimInit warns loudly at write time if they are
+absent. Incompatible with
+.BR \-ghostCells ,
+.B \-preciseBC
+and
+.BR \-inletOutletBC .
+.RE
+.TP
+.BI \-lInf " scalar"
+Relaxation length scale for the mode\-3
+.B resimValue
+U boundary condition. REQUIRED with
+.B \-mode3BC
+and has no default (the BC class refuses to construct without it).
+Physics: about one body diameter for bluff\-body wakes (0.04 for the
+shipped square\-cylinder tutorial); use a LARGE value (>= 10,
+effectively pure Sommerfeld) for strongly swirling flows, where a small
+lInf drains angular momentum.
+.TP
+.B \-ghostCells
+Include ghost cells outside the extraction boundary (mode 1 / mode 2).
+Ghost cells are overwritten from extracted data each timestep,
+preserving the internal FVM stencil at the original boundary; the outer
+rim BC is zeroGradient and never active. Incompatible with
+.BR \-mode3BC .
+.TP
+.BI \-nGhostLayers " N"
+Number of ghost cell layers (default: from the extraction metadata,
+else 1). Use 2 for correct turbulence stress gradients at ghost cells;
+3 is the measured minimum for bit\-exact algebraic\-LES replay.
+.TP
+.BI \-refineLevel " N"
+Refine the subset mesh N times after creation. The resim BCs
+interpolate the boundaryData spatially at runtime (barycentric).
+.TP
+.BI \-coarsenLevel " N"
+Coarsen the subset mesh N times (structured hexahedral meshes only).
+The resim BCs interpolate area\-weighted at runtime.
+.TP
+.BI \-case " dir"
+Case directory (instead of the current directory).
+.TP
+.B \-help
+Display short help and exit;
+.B \-help\-full
+for the full list.
+.SH REPLAY MODES
+.TP
+.B mode 1 (strict\-0)
+Ghost band replay with the
+.BR pimpleFoamPrecise (1)
+direct solver; bit\-exact against the source. Initialize with
+.BR "\-ghostCells \-nGhostLayers 3" .
+See tutorials/squareCylinderFace/resim/mode1\-ghost/strict0\-recipe.md.
+.TP
+.B mode 2 (band + sponge)
+Ghost band on stock pimpleFoam driven by the resimBandConstraint
+fvOptions. Initialize with
+.BR \-ghostCells ;
+add the shipped fvOptions snippet.
+.TP
+.B mode 3 (rim BCs)
+Mixed rim boundary conditions, no ghost band. Initialize with
+.BR "\-mode3BC \-lInf <L>" .
+.SH EXAMPLES
+Mode\-3 window from a serial extraction store, square\-cylinder tutorial:
+.PP
+.nf
+    cd store
+    resimInit \-sourceCase ../source \-initialFields "(U p nut)" \e
+              \-overwrite \-mode3BC \-lInf 0.04
+    pimpleFoam
+.fi
+.PP
+Mode\-2 ghost band window:
+.PP
+.nf
+    resimInit \-sourceCase ../source \-ghostCells \-nGhostLayers 3 \e
+              \-initialFields "(U p nut)" \-overwrite
+.fi
+.SH EXIT STATUS
+Returns 0 on success, non\-zero on a FOAM FATAL ERROR (missing store,
+missing \-lInf with \-mode3BC, contradictory option combinations, ...).
+.SH SEE ALSO
+.BR pimpleFoamPrecise (1),
+the repository README.md, tutorials/squareCylinderFace/Alltest,
+tutorials/squareCylinderFace/resim/mode3\-face/boundaryField\-snippets.txt.
+.SH NOTES
+Built against OpenFOAM v2512. Sourcing the OpenFOAM environment and
+building with ./Allwmake places
+.B resimInit
+in $FOAM_USER_APPBIN and
+.B libresimFoam.so
+in $FOAM_USER_LIBBIN.
