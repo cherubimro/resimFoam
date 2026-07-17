@@ -91,3 +91,26 @@ GNU GPL v3 — see `COPYING`.
 `doc/doxygen/html/index.html` (class pages with inheritance graphs, source
 browser; the OpenFOAM-style Description/Usage header blocks appear on each
 class page). Requires doxygen + graphviz.
+
+## Quick start on a fresh machine
+
+```sh
+# 1) OpenFOAM v2512 (openfoam.com line), Ubuntu/Debian:
+curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
+sudo apt install openfoam2512-dev            # -dev = wmake toolchain included
+source /usr/lib/openfoam/openfoam2512/etc/bashrc
+
+# 2) clone + build (no PETSc needed unless you want mode-1 strict-0)
+git clone --branch main https://dev.cs.upt.ro/alin.anton/resimFoam.git
+cd resimFoam && ./Allwmake
+
+# 3) run the one-command functional test (~10-20 min, serial)
+cd tutorials/squareCylinderFace && ./Alltest
+```
+
+RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
+dl.openfoam.com. macOS / Windows: use the official Docker images
+(`docker run -it opencfd/openfoam-dev:2512`) or WSL2 + the Ubuntu steps.
+Mode-1 strict-0 additionally needs PETSc built with MUMPS
+(`--download-mumps --download-scalapack`), then rerun ./Allwmake with
+PETSC_DIR/PETSC_ARCH set.
