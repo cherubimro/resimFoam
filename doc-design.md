@@ -43,7 +43,7 @@ resimFoam/
 │   ├── resimInit/                     subset-case builder (from stwInitCase)
 │   └── resimCheck/                    store linter (NEW, small)
 ├── tools/                             python, no solver deps
-│   ├── quantize_field.py  static_field.py  subsample_store.py
+│   ├── resimQuantize  resimStatic  subsample_store.py
 │   ├── validate_probes.py (FFT)  validate_profiles.py (overlay)
 │   └── presets: face 6/3/1/static ("6/3/0/0"), band A12+p8
 ├── tutorials/
