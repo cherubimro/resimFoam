@@ -1,0 +1,26 @@
+# resimFoam 4D window — API reference. Build: doxygen  -> doc/doxygen/html/index.html
+PROJECT_NAME           = "resimFoam 4D window"
+PROJECT_BRIEF          = "Space-time window extraction and re-simulation for OpenFOAM v2512"
+OUTPUT_DIRECTORY       = doc/doxygen
+INPUT                  = README.md src applications tools/README.md
+FILE_PATTERNS          = *.H *.C *.md
+RECURSIVE              = YES
+EXCLUDE_PATTERNS       = */lnInclude/* */Make/* */Alltest-run/*
+USE_MDFILE_AS_MAINPAGE = README.md
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_STATIC         = YES
+SOURCE_BROWSER         = YES
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+HAVE_DOT               = YES
+CALL_GRAPH             = NO
+CLASS_GRAPH            = YES
+COLLABORATION_GRAPH    = NO
+DOT_IMAGE_FORMAT       = svg
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+BUILTIN_STL_SUPPORT    = YES
+JAVADOC_AUTOBRIEF      = YES
+QT_AUTOBRIEF           = YES

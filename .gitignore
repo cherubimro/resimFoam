@@ -1,3 +1,6 @@
 lnInclude/
 Make/linux*
 *.dep
+doc/doxygen/*
+!doc/doxygen/.gitkeep
+tutorials/squareCylinderFace/Alltest-run/

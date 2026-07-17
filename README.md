@@ -84,3 +84,10 @@ excluded from window exchanges; CI must smoke at production-like rank counts.
 ## License
 
 GNU GPL v3 — see `COPYING`.
+
+## API reference (Doxygen)
+
+`doxygen` at the repo root builds the API reference into
+`doc/doxygen/html/index.html` (class pages with inheritance graphs, source
+browser; the OpenFOAM-style Description/Usage header blocks appear on each
+class page). Requires doxygen + graphviz.
