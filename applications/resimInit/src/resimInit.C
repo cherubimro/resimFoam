@@ -3815,6 +3815,71 @@ int main(int argc, char *argv[])
 
     Info<< "    Using initial time: " << initialTimeDir << endl;
 
+    // 6a. Mirror the source's restart time state (uniform/time) into the
+    // window's start-time directory.
+    //
+    // OpenFOAM's backward ddt scheme selects its first-step behaviour on
+    // the ABSOLUTE time index (backwardDdtScheme::deltaT0_():
+    // "timeIndex() < 2 -> GREAT", i.e. an Euler-degenerate first step).
+    // Time::setTime() reads ONLY deltaT, deltaT0 and index from
+    // <start>/uniform/time.  A window case written without uniform/time
+    // begins at timeIndex 0 and takes the Euler-degenerate first step,
+    // while a congruent source re-run restarted from the source's own
+    // written state inherits the source's timeIndex (>= 2) and takes a
+    // full backward first step: the pair integrates DIFFERENT step-1
+    // systems and strict-0 fails with a macroscopic decaying pressure
+    // impulse (measured on the squareCylinderFace tutorial pair:
+    // max|dp| = 8.1e-3 at step 1, interior-only).
+    //
+    // Fix: copy the source's uniform/time verbatim so the window replay
+    // is a restart twin of the source (index/deltaT/deltaT0 continuity).
+    // No-op when the source has no uniform/time at the window start
+    // (cold-start pair: both members then begin at timeIndex 0 and stay
+    // symmetric).  Euler-scheme chains are unaffected (Euler consults
+    // neither deltaT0 nor the time index), so e.g. the EVRIKA G3 chain
+    // is bit-identical with or without this mirror.
+    {
+        scalar initialT = 0;
+        readScalar(initialTimeDir, initialT);
+
+        fileName srcTimeState;
+        fileNameList srcDirs = readDir(sourceCase, fileName::DIRECTORY);
+        for (const fileName& dir : srcDirs)
+        {
+            scalar t;
+            if
+            (
+                readScalar(dir, t)
+             && mag(t - initialT) < SMALL
+             && isFile(sourceCase / dir / "uniform" / "time")
+            )
+            {
+                srcTimeState = sourceCase / dir / "uniform" / "time";
+                break;
+            }
+        }
+
+        if (srcTimeState.size())
+        {
+            const fileName destUniform =
+                extractDir / initialTimeDir / "uniform";
+            mkDir(destUniform);
+            Foam::cp(srcTimeState, destUniform / "time");
+            Info<< "    Mirrored source restart time state (uniform/time):"
+                << nl
+                << "        " << srcTimeState << nl
+                << "        -> " << destUniform / "time" << nl
+                << "        (timeIndex/deltaT0 continuity for backward ddt)"
+                << endl;
+        }
+        else
+        {
+            Info<< "    No source uniform/time at t=" << initialTimeDir
+                << " - window starts with a fresh time index"
+                << " (cold-start pair)" << endl;
+        }
+    }
+
     // Discover initial fields from the time directory
     // (these may differ from boundaryDataFields if initialFields was configured separately)
     wordList initialFields;

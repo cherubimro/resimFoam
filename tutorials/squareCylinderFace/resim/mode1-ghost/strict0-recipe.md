@@ -58,6 +58,21 @@ with strict-0 by construction.
 
 3. **Congruent pair** — run both serially with `pimpleFoamPrecise`:
 
+   *Pair state law (first-step ddt symmetry).* With a `backward` ddt scheme
+   OpenFOAM selects the first-step operator from the ABSOLUTE time index
+   (`backwardDdtScheme::deltaT0_()`: `timeIndex() < 2` → Euler-degenerate
+   step; `Time::setTime()` reads `index`/`deltaT`/`deltaT0` from
+   `<t0>/uniform/time`). `resimInit` mirrors the source's
+   `<t0>/uniform/time` into the window so the subset restarts at the
+   source's time index. Prepare the source re-run member as a natural
+   restart of the source at the window start and make its field history
+   congruent with the subset's: keep `<t0>/uniform/`, delete `<t0>/*_0`
+   and `<t0>/phi` (both members then reconstruct `phi` from `U` and start
+   with old-time == current). An index-asymmetric pair (subset without
+   `uniform/time` vs a restart carrying it) integrates DIFFERENT step-1
+   systems and fails strict-0 with a macroscopic decaying pressure
+   impulse (measured: max |dp| = 8.1e-3 at step 1 on this tutorial).
+
    *Subset* PIMPLE (add `pRefPoint`/`pRefValue` — rim BCs do not fix a level):
    ```
    nCorrectors 2;  nOuterCorrectors 3;
