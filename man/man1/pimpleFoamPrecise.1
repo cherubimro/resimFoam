@@ -138,6 +138,29 @@ Verified: replay pair bit\-exact 0.0 at widths 2 and 4; dump
 byte\-deterministic at fixed width. Always export OMP_NUM_THREADS
 explicitly \(em OpenBLAS grabs every core otherwise. Multi\-rank
 sources are incompatible with strict\-0 by construction.
+.SH PAIR STATE LAW (STEP\-1 DDT SYMMETRY)
+With the
+.B backward
+ddt scheme, the step\-1 operator is selected from the ABSOLUTE
+.I timeIndex
+read from
+.IR <t0>/uniform/time :
+index < 2 degenerates to Euler; a restarted case (index carried from the
+source) takes the full backward step. Both pair members MUST therefore
+start from the same time state:
+.B resimInit
+mirrors the source's
+.I uniform/time
+into the window start directory automatically; on the congruent re\-run
+member keep
+.IR uniform/ ,
+and delete the old\-time fields
+.RI ( *_0 )
+and
+.I phi
+on BOTH members (or on neither). An asymmetric step\-1 state injects a
+decaying pressure impulse (measured: 8.1e\-3 at step 1, 1e\-5 plateau)
+while the pinned band stays exactly zero. Euler\-ddt cases are immune.
 .SH STRICT\-0 RECIPE (SUMMARY)
 1. Dump run (source case, iterative solvers): PIMPLE flags
 g3OnlyDump true; ghostPerIterationDir "../<subset>/constant/boundaryData/ghostCells";

@@ -46,6 +46,15 @@ Boundary conditions on
 are assigned consistently at every code path that writes fields:
 with\-outlet and no\-outlet field extraction (vector and scalar),
 the initial\-field update step, and the post\-refinement re\-application.
+.SS Time\-state mirroring
+The source's
+.I <t0>/uniform/time
+(timeIndex, deltaT) is mirrored verbatim into the window start directory,
+so a window replay takes the same first
+.B backward
+ddt step as a source restart would (see pimpleFoamPrecise(1), PAIR STATE
+LAW). No\-op when the source has no
+.IR uniform/time .
 .SH OPTIONS
 .TP
 .BI \-sourceCase " dir"
