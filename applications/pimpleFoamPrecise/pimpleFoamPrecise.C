@@ -1914,6 +1914,28 @@ int main(int argc, char *argv[])
     directPReduced.setTag("Pred");
     directUReduced.setTag("Ured");
 
+    // Exactness-safe MUMPS factor reuse (perf-mumps-reuse): a solve() whose
+    // matrix is BIT-IDENTICAL to the currently factored one skips the
+    // numeric refactorization and performs the back/forward substitution
+    // only.  Reuse requires exact bitwise equality of every coefficient
+    // (no tolerance), so results are unchanged by construction; both
+    // members of a congruent pair make identical reuse decisions because
+    // they present identical matrix streams.  Opt-out:
+    //   PIMPLE { directFactorReuse false; }
+    {
+        const bool directFactorReuse =
+            pimple.dict().getOrDefault<bool>("directFactorReuse", true);
+        directP.setFactorReuse(directFactorReuse);
+        directU.setFactorReuse(directFactorReuse);
+        directPReduced.setFactorReuse(directFactorReuse);
+        directUReduced.setFactorReuse(directFactorReuse);
+        if (useDirectSolver)
+        {
+            Info<< "Direct solver factor reuse (bit-identical matrix): "
+                << (directFactorReuse ? "on" : "off") << endl;
+        }
+    }
+
     // Reduced MUMPS setup requires sourceCellMap (written by
     // spaceTimeWindowInitCase). On single-pass source runs, sourceCellMap
     // does not exist yet — skip reduced MUMPS (only needed for re-run).

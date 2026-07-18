@@ -30,6 +30,18 @@ Description
 namespace Foam
 {
 
+// Bitwise equality of two doubles (memcmp semantics).
+// Used by the factor-reuse gate: numeric factor reuse is valid ONLY when
+// the matrix is bit-identical to the factored one.  +0.0 vs -0.0 and
+// differing NaN payloads compare UNEQUAL (conservative: forces refactor).
+inline bool mumpsBitEq(const double a, const double b)
+{
+    unsigned long long ua, ub;
+    __builtin_memcpy(&ua, &a, sizeof(double));
+    __builtin_memcpy(&ub, &b, sizeof(double));
+    return ua == ub;
+}
+
 // Concrete lduAddressing with stored owner/neighbour lists.
 // Used to create a reduced-size addressing from source mesh faces
 // that connect cells within the sourceCellMap subset.
@@ -109,6 +121,21 @@ class DirectSolver
     label nSolveOnly_ = 0;
     bool firstFactorReported_ = false;
 
+    // Exactness-safe factor reuse (perf-mumps-reuse): when the candidate
+    // matrix passed to solve() is BIT-IDENTICAL (memcmp semantics on every
+    // pattern slot, ghost masking included) to the matrix currently loaded
+    // and factored, skip the value refill / assembly / KSPSetOperators so
+    // PETSc keeps the existing MUMPS factors and KSPSolve performs the
+    // back/forward substitution only (JOB=3).  Reuse is gated on exact
+    // bitwise equality — never on a tolerance — so the solve output is
+    // the one the factored matrix defines either way.  Both members of a
+    // congruent pair run this same code on bit-identical streams, hence
+    // make identical reuse decisions (pair-symmetric by construction).
+    bool reuseFactor_ = true;     // opt-out via setFactorReuse(false)
+    bool haveFactor_ = false;     // KSP holds factors of the live CSR values
+    double tReuse_ = 0.0;         // seconds, KSPSolve on reused factors
+    label nReuse_ = 0;            // solve() calls that reused the factors
+
 public:
 
     DirectSolver(bool symmetric, MPI_Comm comm = PETSC_COMM_SELF)
@@ -137,19 +164,25 @@ public:
 
     void setTag(const word& t) { tag_ = t; }
 
+    // Enable/disable the bit-identical-matrix factor reuse (default on).
+    void setFactorReuse(bool b) { reuseFactor_ = b; }
+
     // Explicit cleanup (call before PetscFinalize)
     void destroy()
     {
-        if (initialized_ && (nFactorSolve_ + nSolveOnly_) > 0)
+        if (initialized_ && (nFactorSolve_ + nSolveOnly_ + nReuse_) > 0)
         {
             // Threaded-MUMPS evidence (log-only)
             Info<< "MUMPS[" << tag_ << "] timing summary: "
                 << nFactorSolve_ << " factor+solve calls ("
                 << tFactorSolve_ << " s), "
                 << nSolveOnly_ << " solve-only calls ("
-                << tSolveOnly_ << " s)" << endl;
+                << tSolveOnly_ << " s), "
+                << nReuse_ << " reused-factor calls ("
+                << tReuse_ << " s)" << endl;
             nFactorSolve_ = 0;
             nSolveOnly_ = 0;
+            nReuse_ = 0;
         }
         if (ksp_) { KSPDestroy(&ksp_); ksp_ = nullptr; }
         if (A_) { MatDestroy(&A_); A_ = nullptr; }
@@ -304,6 +337,7 @@ public:
             MatRestoreRowIJ(A_, 0, PETSC_FALSE, PETSC_FALSE, nullptr, &ia, &ja, &done);
 
             initialized_ = true;
+            haveFactor_ = false;
 
             Info<< "DirectSolver::initPattern: " << nRows_ << " rows, "
                 << nFaces << " internal faces, "
@@ -472,6 +506,7 @@ public:
             }
 
             initialized_ = true;
+            haveFactor_ = false;
 
             if (commRank_ == 0)
             {
@@ -513,9 +548,54 @@ public:
         if (commSize_ == 1)
         {
             // ============================================================
-            // Serial path (unchanged)
+            // Serial path
             // ============================================================
 
+            // --- Factor-reuse gate: is the candidate matrix bit-identical
+            // to the one currently loaded (and factored)?  Every slot of
+            // the sparsity pattern is exactly one of {diag, faceUpper,
+            // faceLower}, so comparing those three families (with the same
+            // ghost masking the fill would apply) covers the whole matrix.
+            // Read-only access: must NOT bump the Mat state counter.
+            bool sameMatrix = false;
+            if (reuseFactor_ && haveFactor_)
+            {
+                const PetscScalar* aRead;
+                MatSeqAIJGetArrayRead(A_, &aRead);
+                sameMatrix = true;
+                for (label row = 0; row < nCells; row++)
+                {
+                    const double cand = isGhost[row] ? 1.0 : diag[row];
+                    if (!mumpsBitEq(aRead[diagIdx_[row]], cand))
+                    {
+                        sameMatrix = false;
+                        break;
+                    }
+                }
+                if (sameMatrix)
+                {
+                    for (label f = 0; f < nFaces; f++)
+                    {
+                        const bool interior =
+                            !isGhost[owner[f]] && !isGhost[neighbour[f]];
+                        const double candU = interior ? upper[f] : 0.0;
+                        const double candL = interior ? lower[f] : 0.0;
+                        if
+                        (
+                            !mumpsBitEq(aRead[faceUpperIdx_[f]], candU)
+                         || !mumpsBitEq(aRead[faceLowerIdx_[f]], candL)
+                        )
+                        {
+                            sameMatrix = false;
+                            break;
+                        }
+                    }
+                }
+                MatSeqAIJRestoreArrayRead(A_, &aRead);
+            }
+
+            if (!sameMatrix)
+            {
             // --- Direct CSR array access (avoid MatSetValues overhead) ---
             PetscScalar* aArray;
             MatSeqAIJGetArray(A_, &aArray);
@@ -554,6 +634,7 @@ public:
             MatAssemblyBegin(A_, MAT_FINAL_ASSEMBLY);
             MatAssemblyEnd(A_, MAT_FINAL_ASSEMBLY);
             matrixDirty_ = true;
+            }
 
             // --- Set RHS ---
             PetscScalar* bArray;
@@ -620,15 +701,47 @@ public:
                 feclearexcept(FE_ALL_EXCEPT);
                 if (savedFPE >= 0) feenableexcept(savedFPE);
                 PetscTime(&t1);
-                tFactorSolve_ += (t1 - t0);
-                nFactorSolve_++;
-                if (!firstFactorReported_)
+                if (sameMatrix)
                 {
-                    Info<< "MUMPS[" << tag_ << "] first factor+solve: "
-                        << (t1 - t0) << " s (" << nRows_ << " rows)"
-                        << endl;
-                    firstFactorReported_ = true;
+                    tReuse_ += (t1 - t0);
+                    nReuse_++;
+                    Info<< "MUMPS[" << tag_ << "] reused factor #"
+                        << nReuse_ << ": " << (t1 - t0)
+                        << " s (matrix bit-identical)" << endl;
                 }
+                else
+                {
+                    tFactorSolve_ += (t1 - t0);
+                    nFactorSolve_++;
+                    // Per-call factor timing (log-only census evidence)
+                    Info<< "MUMPS[" << tag_ << "] factor+solve #"
+                        << nFactorSolve_ << ": " << (t1 - t0)
+                        << " s" << endl;
+                    if (!firstFactorReported_)
+                    {
+                        Info<< "MUMPS[" << tag_ << "] first factor+solve: "
+                            << (t1 - t0) << " s (" << nRows_ << " rows)"
+                            << endl;
+                        // MUMPS cost model evidence (log-only): flops and
+                        // factor sizes from the analysis/factorization.
+                        PC pcStats;
+                        KSPGetPC(ksp_, &pcStats);
+                        Mat Fstats;
+                        PCFactorGetMatrix(pcStats, &Fstats);
+                        PetscReal rg1 = 0, rg3 = 0;
+                        PetscInt ig20 = 0, ig29 = 0;
+                        MatMumpsGetRinfog(Fstats, 1, &rg1);
+                        MatMumpsGetRinfog(Fstats, 3, &rg3);
+                        MatMumpsGetInfog(Fstats, 20, &ig20);
+                        MatMumpsGetInfog(Fstats, 29, &ig29);
+                        Info<< "MUMPS[" << tag_ << "] stats: RINFOG(1)="
+                            << rg1 << " RINFOG(3)=" << rg3
+                            << " INFOG(20)=" << ig20
+                            << " INFOG(29)=" << ig29 << endl;
+                        firstFactorReported_ = true;
+                    }
+                }
+                haveFactor_ = true;
             }
 
             // Check convergence
@@ -653,6 +766,58 @@ public:
             // ============================================================
             // Parallel MUMPS path
             // ============================================================
+
+            // --- Factor-reuse gate (collective): rank 0 owns all rows, so
+            // it alone compares the candidate values (ghost masking
+            // included) bitwise against the live diagonal block; the
+            // decision is broadcast so every rank takes the same branch.
+            int sameMatrixInt = 0;
+            if (reuseFactor_ && haveFactor_)
+            {
+                if (commRank_ == 0)
+                {
+                    Mat Ad;
+                    MatMPIAIJGetSeqAIJ(A_, &Ad, NULL, NULL);
+
+                    const PetscScalar* aRead;
+                    MatSeqAIJGetArrayRead(Ad, &aRead);
+                    sameMatrixInt = 1;
+                    for (label row = 0; row < nCells; row++)
+                    {
+                        const double cand = isGhost[row] ? 1.0 : diag[row];
+                        if (!mumpsBitEq(aRead[diagIdx_[row]], cand))
+                        {
+                            sameMatrixInt = 0;
+                            break;
+                        }
+                    }
+                    if (sameMatrixInt)
+                    {
+                        for (label f = 0; f < nFaces; f++)
+                        {
+                            const bool interior =
+                                !isGhost[owner[f]] && !isGhost[neighbour[f]];
+                            const double candU = interior ? upper[f] : 0.0;
+                            const double candL = interior ? lower[f] : 0.0;
+                            if
+                            (
+                                !mumpsBitEq(aRead[faceUpperIdx_[f]], candU)
+                             || !mumpsBitEq(aRead[faceLowerIdx_[f]], candL)
+                            )
+                            {
+                                sameMatrixInt = 0;
+                                break;
+                            }
+                        }
+                    }
+                    MatSeqAIJRestoreArrayRead(Ad, &aRead);
+                }
+                MPI_Bcast(&sameMatrixInt, 1, MPI_INT, 0, comm_);
+            }
+            const bool sameMatrix = (sameMatrixInt == 1);
+
+            if (!sameMatrix)
+            {
             // Rank 0: fill matrix via CSR on diagonal block
             if (commRank_ == 0)
             {
@@ -697,6 +862,7 @@ public:
             MatAssemblyBegin(A_, MAT_FINAL_ASSEMBLY);
             MatAssemblyEnd(A_, MAT_FINAL_ASSEMBLY);
             matrixDirty_ = true;
+            }
 
             // Rank 0: set RHS
             if (commRank_ == 0)
@@ -756,10 +922,36 @@ public:
 
             // All ranks: solve
             {
+                PetscLogDouble t0, t1;
+                PetscTime(&t0);
                 int savedFPE = fedisableexcept(FE_ALL_EXCEPT);
                 KSPSolve(ksp_, b_, x_);
                 feclearexcept(FE_ALL_EXCEPT);
                 if (savedFPE >= 0) feenableexcept(savedFPE);
+                PetscTime(&t1);
+                if (sameMatrix)
+                {
+                    tReuse_ += (t1 - t0);
+                    nReuse_++;
+                    if (commRank_ == 0)
+                    {
+                        Info<< "MUMPS[" << tag_ << "] reused factor #"
+                            << nReuse_ << ": " << (t1 - t0)
+                            << " s (matrix bit-identical)" << endl;
+                    }
+                }
+                else
+                {
+                    tFactorSolve_ += (t1 - t0);
+                    nFactorSolve_++;
+                    if (commRank_ == 0)
+                    {
+                        Info<< "MUMPS[" << tag_ << "] factor+solve #"
+                            << nFactorSolve_ << ": " << (t1 - t0)
+                            << " s" << endl;
+                    }
+                }
+                haveFactor_ = true;
             }
 
             // Check convergence
