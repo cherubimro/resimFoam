@@ -367,6 +367,17 @@ void Foam::functionObjects::resimExtract::initializeSubset()
                 // sortedOrder: allOrigIndices[perm[i]] is i-th smallest
                 ghostSortPermutation_ = sortedOrder(allOrigIndices);
 
+                // Source-mesh ghost cell indices in canonical (frame) order:
+                // the SAME gathered index list and the SAME permutation that
+                // order every gathered ghost frame, so the sourceGhostCells
+                // file order equals the frame order by construction.
+                sortedSourceGhostCells_.setSize(totalSize);
+                forAll(ghostSortPermutation_, i)
+                {
+                    sortedSourceGhostCells_[i] =
+                        allOrigIndices[ghostSortPermutation_[i]];
+                }
+
                 Info<< "    Ghost sort permutation computed ("
                     << ghostSortPermutation_.size() << " entries)" << endl;
             }
@@ -2095,6 +2106,19 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
                     sorted[i] = tgathered()[ghostSortPermutation_[i]];
                 }
                 writeField(ghostDir, "cellCentres", sorted);
+
+                // Write source mesh ghost cell indices for per-iteration
+                // extraction by the solver.  sortedSourceGhostCells_ holds
+                // the gathered source-mesh indices in the same canonical
+                // order as the gathered frames, so this file is identical
+                // to the one a serial extraction writes.
+                {
+                    OFstream os(ghostDir / "sourceGhostCells");
+                    writeFoamFileHeader(os, "labelList", "sourceGhostCells");
+                    os  << "// Source mesh cell indices in ghost data order"
+                        << nl;
+                    os  << sortedSourceGhostCells_;
+                }
             }
         }
         else
@@ -2117,9 +2141,15 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
 
         ghostCellsWritten_ = true;
 
+        // Report the true global band size: uniqueGhostCells_ is the local
+        // count only (on the master it can even be 0 in parallel).  All
+        // ranks execute this block, so the reduction is collective-safe.
+        label nGhostGlobal = uniqueGhostCells_.size();
+        reduce(nGhostGlobal, sumOp<label>());
+
         Info<< type() << " " << name()
             << ": Written ghost cell centres ("
-            << uniqueGhostCells_.size() << " cells)" << endl;
+            << nGhostGlobal << " cells)" << endl;
     }
 
     // Write cell-center values for each field at ghost cells.

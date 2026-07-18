@@ -239,6 +239,14 @@ protected:
         //  concatenation order to globally-sorted cell index order (parallel)
         labelList ghostSortPermutation_;
 
+        //- Source-mesh (undecomposed) cell indices of the ghost cells in
+        //  canonical ghost data order (parallel, master only): the gathered
+        //  per-processor cellProcAddressing translations reordered by
+        //  ghostSortPermutation_.  Entry i is the source cell whose values
+        //  land at position i of every gathered ghost frame, so writing
+        //  this list as sourceGhostCells matches the frames by construction
+        labelList sortedSourceGhostCells_;
+
 
     // Protected Member Functions
 
