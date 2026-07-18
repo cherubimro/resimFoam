@@ -247,6 +247,15 @@ protected:
         //  this list as sourceGhostCells matches the frames by construction
         labelList sortedSourceGhostCells_;
 
+        //- Sort permutation for gathered ghost-interior FACE data: reorders
+        //  the per-processor concatenation order to globally-sorted
+        //  source-mesh (undecomposed) face index order (parallel, master
+        //  only).  The SAME permutation is applied to the once-only
+        //  ghostInteriorFaceCentres/ghostInteriorFaceSf writes and to every
+        //  per-frame phi write, so their mutual pairing is preserved by
+        //  construction and the file order is decomposition-invariant
+        labelList ghostFaceSortPermutation_;
+
 
     // Protected Member Functions
 

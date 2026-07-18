@@ -412,6 +412,185 @@ void Foam::functionObjects::resimExtract::initializeSubset()
             Info<< "    Ghost-interior faces: " << localGIFaces
                 << " local, " << totalGIFaces << " total" << endl;
         }
+
+        // Canonical (decomposition-invariant) ghost-interior face data.
+        // Two defects of the plain parallel gather are repaired here:
+        //
+        // 1. CONTENT: an interface face that lies exactly on a processor
+        //    boundary (ghost cell on one rank, interior cell on the other)
+        //    is a processorPolyPatch face on both ranks, so the
+        //    internal-face scan above misses it on BOTH — while a serial
+        //    extraction writes it.  Recover such faces by exchanging the
+        //    ghost/interior status of the local faceCells across each
+        //    processor patch; exactly ONE side contributes the face — the
+        //    side whose faceProcAddressing entry is positive, i.e. where
+        //    the face kept its source orientation, so faceCentres, Sf and
+        //    phi are written with the serial values and signs.
+        //
+        // 2. ORDER: gatherFieldToMaster() concatenates per-processor data
+        //    in rank order, which depends on the decomposition (a 2-rank
+        //    and a 3-rank extraction would write the same faces in
+        //    different file order).  Mirror the ghost-cell fix above:
+        //    translate local face indices to ORIGINAL (serial) mesh face
+        //    indices via faceProcAddressing and store the master-side sort
+        //    permutation.  The sort key is the integer source face index —
+        //    globally unique (each source face is contributed by exactly
+        //    one rank) and free of floating-point comparisons.  Sorting by
+        //    it reproduces the serial extraction order, which enumerates
+        //    faces ascending.
+        if (Pstream::parRun())
+        {
+            // Read faceProcAddressing: local face -> original serial face.
+            // Entries encode the original face as +/-(orig + 1); the
+            // magnitude identifies the face, the sign its orientation.
+            // Faces internal to a processor mesh keep the source
+            // orientation; flips occur only on processor patches, where
+            // the sign is positive on exactly one of the two sides.
+            labelIOList faceProcAddr
+            (
+                IOobject
+                (
+                    "faceProcAddressing",
+                    mesh_.facesInstance(),
+                    polyMesh::meshSubDir,
+                    mesh_,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE
+                )
+            );
+
+            // --- 1. recover interface faces split by the decomposition ---
+            {
+                PstreamBuffers pBufs(Pstream::commsTypes::nonBlocking);
+                const polyBoundaryMesh& bm = mesh_.boundaryMesh();
+
+                // Send ghost/interior status of local boundary cells:
+                // 1 = ghost, 2 = interior (in box, not ghost), 0 = neither
+                forAll(bm, patchi)
+                {
+                    const polyPatch& pp = bm[patchi];
+                    if (isA_procNonCyclic(pp))
+                    {
+                        const processorPolyPatch& procPatch =
+                            refCast<const processorPolyPatch>(pp);
+                        UOPstream toNbr(procPatch.neighbProcNo(), pBufs);
+                        labelList status(pp.size());
+                        forAll(pp, i)
+                        {
+                            const label ci = pp.faceCells()[i];
+                            status[i] =
+                                ghostSet.found(ci) ? 1
+                              : cellsInBoxSet.found(ci) ? 2
+                              : 0;
+                        }
+                        toNbr << status;
+                    }
+                }
+
+                pBufs.finishedSends();
+
+                DynamicList<label> procGIFaces;
+                forAll(bm, patchi)
+                {
+                    const polyPatch& pp = bm[patchi];
+                    if (isA_procNonCyclic(pp))
+                    {
+                        const processorPolyPatch& procPatch =
+                            refCast<const processorPolyPatch>(pp);
+                        UIPstream fromNbr(procPatch.neighbProcNo(), pBufs);
+                        labelList nbrStatus;
+                        fromNbr >> nbrStatus;
+
+                        forAll(pp, i)
+                        {
+                            const label ci = pp.faceCells()[i];
+                            const label myStatus =
+                                ghostSet.found(ci) ? 1
+                              : cellsInBoxSet.found(ci) ? 2
+                              : 0;
+                            const label facei = pp.start() + i;
+
+                            if
+                            (
+                                (
+                                    (myStatus == 1 && nbrStatus[i] == 2)
+                                 || (myStatus == 2 && nbrStatus[i] == 1)
+                                )
+                             && faceProcAddr[facei] > 0
+                            )
+                            {
+                                procGIFaces.append(facei);
+                            }
+                        }
+                    }
+                }
+
+                label nRecovered = procGIFaces.size();
+                reduce(nRecovered, sumOp<label>());
+
+                if (nRecovered > 0)
+                {
+                    labelList merged
+                    (
+                        ghostInteriorFaceIndices_.size() + procGIFaces.size()
+                    );
+                    label mi = 0;
+                    forAll(ghostInteriorFaceIndices_, i)
+                    {
+                        merged[mi++] = ghostInteriorFaceIndices_[i];
+                    }
+                    forAll(procGIFaces, i)
+                    {
+                        merged[mi++] = procGIFaces[i];
+                    }
+                    ghostInteriorFaceIndices_.transfer(merged);
+
+                    Info<< "    Ghost-interior faces on processor"
+                        << " boundaries recovered: " << nRecovered
+                        << " total" << endl;
+                }
+            }
+
+            // --- 2. canonical sort permutation for the gathered data ---
+            labelList localOrigFaces(ghostInteriorFaceIndices_.size());
+            forAll(ghostInteriorFaceIndices_, i)
+            {
+                localOrigFaces[i] =
+                    mag(faceProcAddr[ghostInteriorFaceIndices_[i]]) - 1;
+            }
+
+            // Gather original face indices to master
+            List<labelList> gatheredFaces(Pstream::nProcs());
+            gatheredFaces[Pstream::myProcNo()] = localOrigFaces;
+            Pstream::gatherList(gatheredFaces);
+
+            if (Pstream::master())
+            {
+                // Flatten in the same rank order gatherFieldToMaster() uses
+                label totalSize = 0;
+                forAll(gatheredFaces, proci)
+                {
+                    totalSize += gatheredFaces[proci].size();
+                }
+
+                labelList allOrigFaces(totalSize);
+                label off = 0;
+                forAll(gatheredFaces, proci)
+                {
+                    forAll(gatheredFaces[proci], i)
+                    {
+                        allOrigFaces[off++] = gatheredFaces[proci][i];
+                    }
+                }
+
+                // sortedOrder: allOrigFaces[perm[i]] is i-th smallest
+                ghostFaceSortPermutation_ = sortedOrder(allOrigFaces);
+
+                Info<< "    Ghost-interior face sort permutation computed ("
+                    << ghostFaceSortPermutation_.size() << " entries)"
+                    << endl;
+            }
+        }
     }
 
     // Check if extraction region touches wall patches (informational).
@@ -2226,10 +2405,24 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
     // Write phi at ghost-interior faces
     if (ghostInteriorFaceIndices_.size() > 0 || Pstream::parRun())
     {
-        // Write ghost-interior face centres once (first time this code runs)
         fileName ghostDir =
             outputDir_ / "constant" / "boundaryData" / "ghostCells";
-        if (!isFile(ghostDir / "ghostInteriorFaceCentres"))
+
+        // Write ghost-interior face centres once (first time this code
+        // runs).  The once-only decision must be COLLECTIVE: only the
+        // master consults the filesystem and the verdict is broadcast, so
+        // every rank takes the same branch.  A per-rank isFile() here can
+        // diverge under NFS attribute caching and split the ranks around
+        // the collective gathers below — a latent deadlock.
+        bool writeFaceGeometry = false;
+        if (Pstream::master())
+        {
+            writeFaceGeometry =
+                !isFile(ghostDir / "ghostInteriorFaceCentres");
+        }
+        Pstream::broadcast(writeFaceGeometry);
+
+        if (writeFaceGeometry)
         {
             vectorField faceCentres(ghostInteriorFaceIndices_.size());
             vectorField faceSf(ghostInteriorFaceIndices_.size());
@@ -2249,13 +2442,27 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
                     gatherFieldToMaster(faceSf);
                 if (Pstream::master())
                 {
+                    // Reorder from rank-concatenation order to canonical
+                    // source-face order (decomposition-invariant, equal to
+                    // the serial write order).  The SAME permutation orders
+                    // every phi frame below, so centres/Sf/phi pairing is
+                    // preserved by construction.
+                    vectorField sortedCentres(tgatheredCentres().size());
+                    vectorField sortedSf(tgatheredSf().size());
+                    forAll(ghostFaceSortPermutation_, i)
+                    {
+                        sortedCentres[i] =
+                            tgatheredCentres()[ghostFaceSortPermutation_[i]];
+                        sortedSf[i] =
+                            tgatheredSf()[ghostFaceSortPermutation_[i]];
+                    }
                     writeField(
                         ghostDir, "ghostInteriorFaceCentres",
-                        tgatheredCentres()
+                        sortedCentres
                     );
                     writeField(
                         ghostDir, "ghostInteriorFaceSf",
-                        tgatheredSf()
+                        sortedSf
                     );
                 }
             }
@@ -2265,9 +2472,16 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
                 writeField(ghostDir, "ghostInteriorFaceSf", faceSf);
             }
 
+            // Report the true global face count: the local size is
+            // meaningless on the master in parallel (it can even be 0).
+            // Every rank reaches this point (collective decision above),
+            // so the reduction is collective-safe.
+            label nGIFacesGlobal = ghostInteriorFaceIndices_.size();
+            reduce(nGIFacesGlobal, sumOp<label>());
+
             Info<< type() << " " << name()
                 << ": Written ghost-interior face centres and Sf ("
-                << ghostInteriorFaceIndices_.size() << " faces)" << endl;
+                << nGIFacesGlobal << " faces)" << endl;
         }
 
         // Extract phi at ghost-interior faces
@@ -2275,9 +2489,26 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
         if (phiPtr)
         {
             scalarField phiValues(ghostInteriorFaceIndices_.size());
+            const label nIntFaces = mesh_.nInternalFaces();
             forAll(ghostInteriorFaceIndices_, i)
             {
-                phiValues[i] = (*phiPtr)[ghostInteriorFaceIndices_[i]];
+                const label facei = ghostInteriorFaceIndices_[i];
+                if (facei < nIntFaces)
+                {
+                    phiValues[i] = (*phiPtr)[facei];
+                }
+                else
+                {
+                    // Recovered processor-boundary interface face
+                    // (parallel only; contributed by the
+                    // orientation-preserving side, so the flux sign
+                    // matches the serial value)
+                    const label patchi =
+                        mesh_.boundaryMesh().whichPatch(facei);
+                    const label pfi =
+                        facei - mesh_.boundaryMesh()[patchi].start();
+                    phiValues[i] = phiPtr->boundaryField()[patchi][pfi];
+                }
             }
 
             if (Pstream::parRun())
@@ -2286,7 +2517,13 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
                     gatherFieldToMaster(phiValues);
                 if (Pstream::master())
                 {
-                    writeField(ghostTimeDir, "phi", tgathered());
+                    // Same canonical reordering as the face geometry above
+                    scalarField sorted(tgathered().size());
+                    forAll(ghostFaceSortPermutation_, i)
+                    {
+                        sorted[i] = tgathered()[ghostFaceSortPermutation_[i]];
+                    }
+                    writeField(ghostTimeDir, "phi", sorted);
                 }
             }
             else
