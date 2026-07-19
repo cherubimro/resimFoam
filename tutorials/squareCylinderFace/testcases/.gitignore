@@ -1,0 +1,10 @@
+# Allrun-generated content (see each mode's Allclean)
+*/extraction/source/
+*/extraction/store/
+*/extraction/dump/
+*/resimulation/subset/
+*/validation/rerun/
+*/validation/report.*
+*/validation/log.*
+log.*
+Allrun.log

@@ -1,0 +1,8 @@
+#!/bin/bash
+# Remove everything Allrun generates; keep the committed configuration files.
+cd "${0%/*}" || exit 1
+rm -rf extraction/source extraction/store
+rm -rf resimulation/subset
+rm -f  validation/report.probes.txt
+rm -f  log.* Allrun.log
+echo "sqc-mode3-shell: clean"

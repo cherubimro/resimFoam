@@ -1,0 +1,109 @@
+#!/bin/bash
+#------------------------------------------------------------------------------
+# TESTCASE sqc-mode3-shell — mixed rim boundary conditions (no ghost band).
+#
+#   extraction   : source run 0 -> 0.03 s, resimExtract box window 0.02 -> 0.03
+#                  (face tables U p nut + gradU/gradp gradient tables)
+#   resimulation : resimInit -mode3BC -lInf 0.04 writes the production rim BCs
+#                  (U: resimValue advective; p: resimPressure Robin);
+#                  replayed with stock pimpleFoam over the cubic-safe window
+#                  resimInit derives (0.0202 -> 0.0298: two steps trimmed on
+#                  each side for Catmull-Rom lookback/lookahead)
+#   validation   : BC activation-evidence greps + probe-RMS report vs source
+#
+# Sizes: default VERBATIM dx=0.001 (3.3M cells, hours);  COARSE=1 ./Allrun
+# selects dx=0.003 (~115k cells, minutes).  Identical dicts except dx.
+#------------------------------------------------------------------------------
+cd "${0%/*}" || exit 1
+set -euo pipefail
+MODE=sqc-mode3-shell
+TUT=$(cd ../.. && pwd)
+source ../common/testcase-functions.sh
+
+echo "[0/5] environment"
+require_tools blockMesh pimpleFoam resimInit
+select_size "~11 h source + ~1-2 h replay + init  =>  ~13-15 h" \
+            "~30-60 GB under this directory"
+
+echo "[1/5] extraction: source run + resimExtract (window 0.02 -> 0.03)"
+make_source_case extraction/source
+rm -rf extraction/store
+cp "$TUT/windows/controlDict.Alltest" extraction/source/system/controlDict
+add_probes_functions extraction/source/system/controlDict extraction/probes.dict
+(
+    cd extraction/source
+    cp -r 0.orig 0
+    run_logged log.blockMesh blockMesh
+    run_logged log.source pimpleFoam
+)
+assert_grep extraction/source/log.source '^End$' "source run reached End"
+[ -d extraction/source/0.03 ] || fail "source endpoint dir 0.03 missing"
+NF=$(count_or_zero '^0' <(ls extraction/store/constant/boundaryData/oldInternalFaces/ 2>/dev/null))
+[ "$NF" -gt 90 ] || fail "extraction wrote only $NF rim-face frames (expected ~101)"
+FRAME=$(ls -d extraction/store/constant/boundaryData/oldInternalFaces/0.0*/ 2>/dev/null | head -1)
+[ -n "$FRAME" ] && [ -e "$FRAME/gradU" ] && [ -e "$FRAME/gradp" ] \
+    || fail "gradU/gradp tables missing in the store ($FRAME) - mode-3 needs extractGradients + extractVectorGradients"
+note "extraction: $NF rim-face frames (U p nut gradU gradp)"
+
+echo "[2/5] resimulation: subset build (resimInit -mode3BC -lInf 0.04)"
+rm -rf resimulation/subset
+mkdir -p resimulation validation
+cp -a extraction/store resimulation/subset
+alias_source_times extraction/source 0.02
+(
+    cd resimulation/subset
+    run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
+        -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04
+)
+fix_subset_start_face resimulation/subset extraction/source
+# configuration evidence: the production rim BCs actually landed in the ICs
+grep -aq 'resimValue'    resimulation/subset/$T0/U || fail "$T0/U lacks the resimValue rim BC"
+grep -aq 'resimPressure' resimulation/subset/$T0/p || fail "$T0/p lacks the resimPressure rim BC"
+grep -aq 'lInf' resimulation/subset/$T0/U || fail "$T0/U lacks lInf (resimValue refuses to construct without it)"
+note "rim BCs written: U=resimValue (lInf 0.04, gradU refGrad), p=resimPressure (gradp Robin)"
+# TRAP (measured on this smoke): resimInit seeds the U rim with
+# `value uniform (0 0 0);`.  resimValue's advective outflow arm relaxes FROM
+# THE CURRENT PATCH VALUE on the lInf/U time constant (~0.08 s here), so a
+# zero seed walls off the outflow rim for the whole short window: step-1
+# pressure impulse ~1.7e2 and |U| collapse 0.53 -> 0.21 while the run still
+# prints End.  Dropping the entry makes the BC initialize from
+# patchInternalField (the interior wake state).  Same trap class as the
+# documented k/omega `value uniform 0;` note in mode3-face snippets.
+sed -i '/^    oldInternalFaces$/,/^    }$/{/^        value           uniform (0 0 0);$/d}' \
+    "resimulation/subset/$T0/U"
+if sed -n '/^    oldInternalFaces$/,/^    }$/p' "resimulation/subset/$T0/U" | grep -q 'value           uniform (0 0 0);'
+then
+    fail "zero value seed still present on the U rim patch"
+fi
+note "U rim value seed dropped (BC initializes from patchInternalField)"
+add_probes_functions resimulation/subset/system/controlDict extraction/probes.dict
+
+echo "[3/5] replay $T0 -> $ET (stock pimpleFoam - mode 3 needs no special solver)"
+(
+    cd resimulation/subset
+    run_logged log.replay pimpleFoam
+)
+LOG=resimulation/subset/log.replay
+assert_grep "$LOG" '^End$' "replay reached End"
+[ -d "resimulation/subset/$ET" ] || fail "replay endpoint dir $ET missing"
+
+echo "[4/5] validation: BC activation evidence + probe RMS"
+AMETA=$(count_or_zero 'resim BC on patch oldInternalFaces: validated extraction metadata' "$LOG")
+APRES=$(count_or_zero 'resimPressure: Found .* time directories' "$LOG")
+[ "$AMETA" -gt 0 ] || fail "no 'resim BC ... validated extraction metadata' line in replay log (rim value BC never constructed: vacuous run)"
+[ "$APRES" -gt 0 ] || fail "no 'resimPressure: Found N time directories' line in replay log (Robin p BC never constructed)"
+note "activation: metadata-validated BCs=$AMETA resimPressure-table=$APRES"
+
+SRCP=$(ls extraction/source/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
+WINP=$(ls resimulation/subset/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
+SRCU=$(ls extraction/source/postProcessing/windowProbes/*/U 2>/dev/null | head -1 || true)
+WINU=$(ls resimulation/subset/postProcessing/windowProbes/*/U 2>/dev/null | head -1 || true)
+TMIN=$(awk -v a="$T0" -v d="$DT" 'BEGIN{printf "%.6g", a+d}')
+probe_report "$SRCP" "$WINP" 1 "$TMIN" "p"    100
+probe_report "$SRCU" "$WINU" 3 "$TMIN" "Umag" 5.4
+# quantitative gates (fail on the walled-rim / dead-window signature):
+probe_gate_meanrel "$SRCU" "$WINU" 3 "$TMIN" "Umag mean-tracking" 0.25
+probe_gate_rmscap  "$WINP" 1 "$TMIN" "p fluctuation" 0.05
+
+echo "[5/5] verdict"
+pass "rim BCs active (resimValue+resimPressure), replay complete, probes track the source"

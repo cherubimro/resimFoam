@@ -1,0 +1,108 @@
+#!/bin/bash
+#------------------------------------------------------------------------------
+# TESTCASE sqc-mode2-band — ghost-cell band + sponge blending (fvOptions).
+#
+#   extraction   : source run 0 -> 0.03 s, resimExtract box window 0.02 -> 0.03
+#   resimulation : resimInit ghost subset (3 layers) + band-constraint fvOptions
+#                  replayed 0.02 -> 0.03 with pimpleFoamPrecise (the p-band
+#                  constraint needs its pEqn; stock pimpleFoam lacks
+#                  fvOptions.constrain(pEqn) — see README.md)
+#   validation   : activation-evidence greps + resimCompare -zones
+#                  (band vs interior) + probe-RMS report vs the source run
+#
+# Sizes: default VERBATIM dx=0.001 (3.3M cells, hours);  COARSE=1 ./Allrun
+# selects dx=0.003 (~115k cells, minutes).  Identical dicts except dx.
+#------------------------------------------------------------------------------
+cd "${0%/*}" || exit 1
+set -euo pipefail
+MODE=sqc-mode2-band
+TUT=$(cd ../.. && pwd)
+source ../common/testcase-functions.sh
+
+echo "[0/5] environment"
+require_tools blockMesh pimpleFoam pimpleFoamPrecise resimInit resimCompare
+select_size "~11 h source + ~2-4 h replay + init/compare  =>  ~14-17 h" \
+            "~30-60 GB under this directory"
+
+echo "[1/5] extraction: source run + resimExtract (window 0.02 -> 0.03)"
+make_source_case extraction/source
+rm -rf extraction/store
+cp "$TUT/windows/controlDict.Alltest" extraction/source/system/controlDict
+add_probes_functions extraction/source/system/controlDict extraction/probes.dict
+(
+    cd extraction/source
+    cp -r 0.orig 0
+    run_logged log.blockMesh blockMesh
+    run_logged log.source pimpleFoam
+)
+assert_grep extraction/source/log.source '^End$' "source run reached End"
+[ -d extraction/source/0.03 ] || fail "source endpoint dir 0.03 missing"
+NF=$(count_or_zero '^0' <(ls extraction/store/constant/boundaryData/ghostCells/ 2>/dev/null))
+[ "$NF" -gt 90 ] || fail "extraction wrote only $NF ghost frames (expected ~101)"
+note "extraction: $NF ghost band frames in the store"
+
+echo "[2/5] resimulation: subset build (resimInit -ghostCells -nGhostLayers 3)"
+rm -rf resimulation/subset
+mkdir -p resimulation validation
+cp -a extraction/store resimulation/subset
+alias_source_times extraction/source 0.02
+(
+    cd resimulation/subset
+    run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
+        -ghostCells -nGhostLayers 3 -initialFields "(U p nut)" -overwrite
+)
+fix_subset_start resimulation/subset extraction/source 0.02
+cp "$TUT/resim/mode2-band/fvOptions-snippet.txt" resimulation/subset/system/fvOptions
+assert_grep resimulation/subset/system/fvOptions '^FoamFile' \
+    "fvOptions FoamFile header (a headerless fvOptions is silently ignored: vacuous run)"
+add_probes_functions resimulation/subset/system/controlDict extraction/probes.dict
+
+echo "[3/5] replay 0.02 -> 0.03 (pimpleFoamPrecise: active U-band AND p-band)"
+(
+    cd resimulation/subset
+    run_logged log.replay pimpleFoamPrecise
+)
+LOG=resimulation/subset/log.replay
+assert_grep "$LOG" '^End$' "replay reached End"
+[ -d resimulation/subset/0.03 ] || fail "replay endpoint dir 0.03 missing"
+
+echo "[4/5] validation: activation evidence + zones compare + probe RMS"
+AU=$(count_or_zero 'Selecting finite volume options type vectorResimBandConstraint' "$LOG")
+AP=$(count_or_zero 'Selecting finite volume options type scalarResimBandConstraint' "$LOG")
+AGU=$(count_or_zero 'Source: ghostU' "$LOG")
+AGP=$(count_or_zero 'Source: ghostP' "$LOG")
+AMAP=$(count_or_zero 'ResimBandConstraint: read .* ghost cell mappings' "$LOG")
+ASP=$(count_or_zero 'ResimBandConstraint: sponge ENABLED' "$LOG")
+[ "$AU" -gt 0 ] && [ "$AGU" -gt 0 ] || fail "no vectorResimBandConstraint/ghostU activation in replay log (vacuous run)"
+[ "$AP" -gt 0 ] && [ "$AGP" -gt 0 ] || fail "no scalarResimBandConstraint/ghostP activation in replay log (p-band inert)"
+[ "$AMAP" -gt 0 ] || fail "no ghostCellMap read reported by ResimBandConstraint"
+[ "$ASP" -gt 0 ] || fail "sponge not enabled (fvOptions not the shipped snippet?)"
+note "activation: vectorBand=$AU scalarBand=$AP ghostU=$AGU ghostP=$AGP map=$AMAP sponge=$ASP"
+
+set +e
+resimCompare -source extraction/source -window resimulation/subset \
+    -time latestTime -fields "(U p nut)" -zones > validation/report.zones.txt 2>&1
+RC=$?
+set -e
+[ "$RC" -le 1 ] || fail "resimCompare errored (exit $RC; see validation/report.zones.txt)"
+echo "      resimCompare -zones vs the source trajectory at the endpoint:"
+grep -E 'max\|diff\||band|interior|VERDICT' validation/report.zones.txt | sed 's/^/      /'
+BANDU=$(grep -A2 '^  U:' validation/report.zones.txt | grep 'band' | head -1 | sed 's/^ *//')
+INTU=$(grep -A2 '^  U:' validation/report.zones.txt | grep 'interior' | head -1 | sed 's/^ *//')
+note "U  $BANDU"
+note "U  $INTU"
+note "p  $(grep -A2 '^  p:' validation/report.zones.txt | grep 'band' | head -1 | sed 's/^ *//')"
+note "p  $(grep -A2 '^  p:' validation/report.zones.txt | grep 'interior' | head -1 | sed 's/^ *//')"
+
+SRCP=$(ls extraction/source/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
+WINP=$(ls resimulation/subset/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
+SRCU=$(ls extraction/source/postProcessing/windowProbes/*/U 2>/dev/null | head -1 || true)
+WINU=$(ls resimulation/subset/postProcessing/windowProbes/*/U 2>/dev/null | head -1 || true)
+probe_report "$SRCP" "$WINP" 1 0.0201 "p"    100
+probe_report "$SRCU" "$WINU" 3 0.0201 "Umag" 5.4
+# quantitative gates (fail on a dead/runaway window even when End is printed):
+probe_gate_meanrel "$SRCU" "$WINU" 3 0.0201 "Umag mean-tracking" 0.25
+probe_gate_rmscap  "$WINP" 1 0.0201 "p fluctuation" 0.05
+
+echo "[5/5] verdict"
+pass "band active (U+p), sponge on, replay complete, probes track the source"

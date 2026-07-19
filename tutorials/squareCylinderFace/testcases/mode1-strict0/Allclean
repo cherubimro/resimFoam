@@ -1,0 +1,10 @@
+#!/bin/bash
+# Remove everything Allrun generates; keep the committed configuration files
+# (extraction/pimple.dump, resimulation/pimple.subset, validation/pimple.rerun).
+cd "${0%/*}" || exit 1
+rm -rf extraction/dump
+rm -rf resimulation/subset
+rm -rf validation/rerun
+rm -f  validation/report.pair.txt validation/report.chain.txt validation/log.writeSourceZone
+rm -f  log.* Allrun.log
+echo "sqc-mode1-strict0: clean"

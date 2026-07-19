@@ -1,0 +1,191 @@
+#!/bin/bash
+#------------------------------------------------------------------------------
+# TESTCASE sqc-mode1-strict0 — bit-exact (strict-0) window replay.
+#
+# Congruent-pair pipeline (see resim/mode1-ghost/strict0-recipe.md and
+# man pimpleFoamPrecise):
+#
+#   extraction   : DUMP member — iterative flow of record 0 -> 0.01 s with the
+#                  resimExtract FO (3 ghost layers) + g3OnlyDump per-step
+#                  converged band frames into the subset store.  The window is
+#                  the whole run, so both pair members start from the same
+#                  fresh t=0 state (pair state law trivially symmetric).
+#   resimulation : SUBSET member — resimInit ghost subset; exact MUMPS direct
+#                  solves, band pinned Dirichlet, g3FluxReset closure.
+#   validation   : congruent SOURCE RE-RUN member (g3Congruent reduced solves)
+#                  + resimCompare pair/chain verdict.  HARD GATE: exact 0.0.
+#
+# Window box (0.15 -0.075 0.12)-(0.30 0.075 0.27): smaller than the mode-2/3
+# window so the MUMPS factorizations stay laptop-sized; strict-0 is
+# window-size-independent (scale the box for production).
+#
+# Sizes: default VERBATIM dx=0.001 (3.3M cells);  COARSE=1 ./Allrun selects
+# dx=0.003 (~115k cells, minutes).  Identical dicts except dx.
+#------------------------------------------------------------------------------
+cd "${0%/*}" || exit 1
+set -euo pipefail
+MODE=sqc-mode1-strict0
+TUT=$(cd ../.. && pwd)
+source ../common/testcase-functions.sh
+
+echo "[0/7] environment"
+require_tools blockMesh pimpleFoamPrecise resimInit resimCompare
+select_size "~4 h dump + direct-solve pair (MUMPS on a ~100-200k-cell window: hours, tens of GB RAM; one member per node if RAM-bound)  =>  ~8-24 h" \
+            "~10-30 GB under this directory"
+
+echo "[1/7] assemble the DUMP member (source case + FO + dump PIMPLE flags)"
+make_source_case extraction/dump
+rm -rf resimulation/subset validation/rerun
+mkdir -p resimulation validation
+cp "$TUT/windows/controlDict.Alltest" extraction/dump/system/controlDict
+sed -i \
+    -e 's/^application     pimpleFoam;/application     pimpleFoamPrecise;/' \
+    -e 's/^endTime         0.03;/endTime         0.01;/' \
+    -e 's/^writeInterval   100;/writeInterval   10;/' \
+    -e 's/timeStart       0.02;/timeStart       0;/' \
+    -e 's/timeEnd         0.03;/timeEnd         0.01;/' \
+    -e 's|box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));|box             ((0.15 -0.075 0.12) (0.30 0.075 0.27));|' \
+    -e 's|outputDir       "../store";|outputDir       "../../resimulation/subset";|' \
+    extraction/dump/system/controlDict
+assert_grep extraction/dump/system/controlDict '^endTime         0.01;' "endTime sed"
+assert_grep extraction/dump/system/controlDict '(0.15 -0.075 0.12) (0.30 0.075 0.27)' "window box sed"
+assert_grep extraction/dump/system/controlDict 'resimulation/subset' "outputDir sed"
+assert_grep extraction/dump/system/controlDict '^timeFormat *general;' "timeFormat general"
+replace_pimple extraction/dump/system/fvSolution extraction/pimple.dump
+(
+    cd extraction/dump
+    cp -r 0.orig 0
+    run_logged log.blockMesh blockMesh
+)
+
+echo "[2/7] seed the store geometry (FO -postProcess pass at t=0)"
+# The solver reads <store>/sourceGhostCells ONCE at startup; on a fresh store
+# the FO has not run yet, so seed geometry first, then purge the seeded
+# time-frames/metadata so the real dump regenerates them from step 1.
+(
+    cd extraction/dump
+    run_logged log.seed pimpleFoamPrecise -postProcess -time 0
+)
+SGC=resimulation/subset/constant/boundaryData/ghostCells/sourceGhostCells
+[ -e "$SGC" ] || fail "seeding did not write $SGC"
+rm -rf resimulation/subset/0*
+rm -rf resimulation/subset/constant/boundaryData/ghostCells/0*
+rm -rf resimulation/subset/constant/boundaryData/oldInternalFaces/0*
+rm -f  resimulation/subset/constant/boundaryData/oldInternalFaces/extractionMetadata
+note "store seeded: $(basename "$SGC") + band geometry present before the dump"
+
+echo "[3/7] DUMP member run 0 -> 0.01 (iterative + per-step G3 band dump)"
+(
+    cd extraction/dump
+    run_logged log.dump pimpleFoamPrecise
+)
+DLOG=extraction/dump/log.dump
+assert_grep "$DLOG" '^End$' "dump reached End"
+assert_grep "$DLOG" 'Read sourceGhostCells' "dump wired to the store (sourceGhostCells read at startup)"
+assert_grep "$DLOG" 'G3-only ghost dump' "g3OnlyDump active"
+NF=$(count_or_zero '^0' <(ls resimulation/subset/constant/boundaryData/ghostCells/ 2>/dev/null))
+[ "$NF" -ge 99 ] || fail "dump wrote only $NF band frames (expected 100)"
+W_DUMP=$(grep -m1 'OpenMP width' "$DLOG" || true)
+note "dump: $NF band frames; $W_DUMP"
+
+echo "[4/7] SUBSET member build (resimInit) + strict-0 dictionary re-assert"
+(
+    cd resimulation/subset
+    run_logged log.resimInit resimInit -sourceCase ../../extraction/dump \
+        -ghostCells -nGhostLayers 3 -initialFields "(U p nut)" -overwrite
+)
+# normalize the derived t=0 start directory name
+if [ -d resimulation/subset/0.000000 ] && [ ! -d resimulation/subset/0 ]
+then
+    mv resimulation/subset/0.000000 resimulation/subset/0
+fi
+[ -d resimulation/subset/0 ] || fail "subset start dir 0 missing after resimInit (have: $(ls -d resimulation/subset/0* 2>/dev/null | tr '\n' ' '))"
+sed -i -e 's/^startTime.*/startTime       0;/' \
+       -e 's/^timeFormat.*/timeFormat      general;/' resimulation/subset/system/controlDict
+assert_grep resimulation/subset/system/controlDict '^timeFormat *general;' "timeFormat general in subset"
+replace_pimple resimulation/subset/system/fvSolution resimulation/pimple.subset
+# PAIR STATE LAW: both members start fresh at t=0 with index 0 —
+# uniform/time, *_0 and phi must be present on BOTH members or NEITHER.
+rm -f resimulation/subset/0/*_0 resimulation/subset/0/phi
+rm -rf resimulation/subset/0/uniform
+if [ -d extraction/dump/0/uniform ]
+then
+    fail "dump 0/ carries uniform/time (not a fresh start?) - pair state law violated"
+fi
+note "pair state law: fresh t=0 on both members (no uniform/time, no *_0, no phi)"
+
+echo "[5/7] congruent SOURCE RE-RUN member (reduced direct solves, zone + store)"
+mkdir -p validation/rerun
+cp -a extraction/dump/system   validation/rerun/system
+cp -a extraction/dump/constant validation/rerun/constant
+cp -a extraction/dump/0.orig   validation/rerun/0.orig
+# the re-run is a pinned replay, not an extraction: drop the FO block
+sed -i '/^functions$/,$d' validation/rerun/system/controlDict
+if grep -q resimExtract validation/rerun/system/controlDict
+then
+    fail "extraction FO still present in the re-run controlDict"
+fi
+replace_pimple validation/rerun/system/fvSolution validation/pimple.rerun
+# ghostCells cellZone (labels = the store's sourceGhostCells), byte-identical
+# to the list the G3 machinery consumes:
+run_logged validation/log.writeSourceZone resimCompare \
+    -window resimulation/subset -writeSourceZone validation/rerun
+[ -e validation/rerun/constant/polyMesh/cellZones ] || fail "cellZones not written to the re-run mesh"
+# case-local store for the branch-1 (subset-identical) code path:
+rm -rf validation/rerun/constant/boundaryData
+cp -a resimulation/subset/constant/boundaryData validation/rerun/constant/boundaryData
+(
+    cd validation/rerun
+    cp -r 0.orig 0
+    rm -f 0/*_0 0/phi
+    run_logged log.rerun pimpleFoamPrecise
+)
+RLOG=validation/rerun/log.rerun
+assert_grep "$RLOG" '^End$' "re-run reached End"
+ACG=$(count_or_zero 'g3-congruent momentum' "$RLOG")
+ACP=$(count_or_zero 'MUMPS LU, g3-congruent) pressure' "$RLOG")
+[ "$ACG" -gt 0 ] || fail "no g3-congruent momentum lines in the re-run log (congruent path inactive)"
+[ "$ACP" -gt 0 ] || fail "no g3-congruent pressure lines in the re-run log"
+W_RERUN=$(grep -m1 'OpenMP width' "$RLOG" || true)
+note "re-run: g3-congruent momentum lines=$ACG pressure lines=$ACP; $W_RERUN"
+
+echo "[6/7] SUBSET member replay 0 -> 0.01 (exact MUMPS direct solves)"
+(
+    cd resimulation/subset
+    run_logged log.subset pimpleFoamPrecise
+)
+SLOG=resimulation/subset/log.subset
+assert_grep "$SLOG" '^End$' "subset reached End"
+assert_grep "$SLOG" 'Direct solver mode: PETSc MUMPS' "subset direct-solver mode active"
+ADS=$(count_or_zero 'Direct solver (MUMPS LU) pressure' "$SLOG")
+[ "$ADS" -gt 0 ] || fail "no MUMPS pressure solves in the subset log"
+W_SUB=$(grep -m1 'OpenMP width' "$SLOG" || true)
+note "subset: MUMPS pressure solves=$ADS; $W_SUB"
+# THREADING SAME-WIDTH LAW: the pair must run at one OpenMP width
+[ -n "$W_RERUN" ] && [ "$W_RERUN" = "$W_SUB" ] \
+    || fail "OpenMP width differs across the pair ('$W_RERUN' vs '$W_SUB')"
+
+echo "[7/7] verdict: strict-0 comparison through sourceCellMap"
+[ -d validation/rerun/0.01 ] || fail "re-run endpoint dir 0.01 missing"
+[ -d resimulation/subset/0.01 ] || fail "subset endpoint dir 0.01 missing"
+set +e
+resimCompare -source validation/rerun -window resimulation/subset \
+    -time latestTime -fields "(U p nut)" -zones > validation/report.pair.txt 2>&1
+RCP=$?
+resimCompare -chain -source validation/rerun -window resimulation/subset \
+    -dump extraction/dump -fields "(U p nut)" > validation/report.chain.txt 2>&1
+RCC=$?
+set -e
+echo "      pair verdict (endpoint, band/interior split):"
+grep -E 'max\|diff\||band|interior|STRICT-0' validation/report.pair.txt | sed 's/^/      /'
+echo "      chain verdict (per-step sweep + final-step bit compare + solver-noise ref):"
+grep -E 'VERDICT|\[pair\]\[bit\]|\[noise\]' validation/report.chain.txt | tail -6 | sed 's/^/      /'
+note "pair:  $(grep 'STRICT-0:' validation/report.pair.txt | head -1 | sed 's/^ *//')"
+note "U   $(grep '^  U:' validation/report.pair.txt | head -1 | sed 's/^ *//')"
+note "p   $(grep '^  p:' validation/report.pair.txt | head -1 | sed 's/^ *//')"
+note "nut $(grep '^  nut:' validation/report.pair.txt | head -1 | sed 's/^ *//')"
+note "chain: $(grep 'CHAIN VERDICT' validation/report.chain.txt | head -1 | sed 's/^ *//')"
+[ "$RCP" -eq 0 ] || fail "pair comparison is not strict-0 (resimCompare exit $RCP; see validation/report.pair.txt; growing impulse => phi-IC law, decaying ~8e-3 p impulse at step 1 => step-1 ddt law - see strict0-recipe.md)"
+[ "$RCC" -eq 0 ] || fail "chain verdict failed (resimCompare exit $RCC; see validation/report.chain.txt)"
+
+pass "STRICT-0: exact 0.0 on U/p/nut through sourceCellMap (pair + chain gates)"
