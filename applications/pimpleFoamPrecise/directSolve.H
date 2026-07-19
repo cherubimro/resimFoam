@@ -136,6 +136,14 @@ class DirectSolver
     double tReuse_ = 0.0;         // seconds, KSPSolve on reused factors
     label nReuse_ = 0;            // solve() calls that reused the factors
 
+    // Per-call census printing (perf-census-gate): the per-call
+    // "factor+solve #N" / "reused factor #N" / first-factor stats lines
+    // are opt-in (PIMPLE { directSolverCensus true; }) — on a production
+    // window they amount to ~10 log lines per time step.  The counters
+    // and timers above stay live regardless; the end-of-run timing
+    // summary in destroy() is always printed.
+    bool census_ = false;         // opt-in via setCensus(true)
+
 public:
 
     DirectSolver(bool symmetric, MPI_Comm comm = PETSC_COMM_SELF)
@@ -166,6 +174,9 @@ public:
 
     // Enable/disable the bit-identical-matrix factor reuse (default on).
     void setFactorReuse(bool b) { reuseFactor_ = b; }
+
+    // Enable/disable per-call census log lines (default off).
+    void setCensus(bool b) { census_ = b; }
 
     // A failed direct solve must abort the run: continuing fills the
     // field with invalid values (NaN) that a bit-exactness workflow
@@ -741,19 +752,26 @@ public:
                 {
                     tReuse_ += (t1 - t0);
                     nReuse_++;
-                    Info<< "MUMPS[" << tag_ << "] reused factor #"
-                        << nReuse_ << ": " << (t1 - t0)
-                        << " s (matrix bit-identical)" << endl;
+                    if (census_)
+                    {
+                        Info<< "MUMPS[" << tag_ << "] reused factor #"
+                            << nReuse_ << ": " << (t1 - t0)
+                            << " s (matrix bit-identical)" << endl;
+                    }
                 }
                 else
                 {
                     tFactorSolve_ += (t1 - t0);
                     nFactorSolve_++;
-                    // Per-call factor timing (log-only census evidence)
-                    Info<< "MUMPS[" << tag_ << "] factor+solve #"
-                        << nFactorSolve_ << ": " << (t1 - t0)
-                        << " s" << endl;
-                    if (!firstFactorReported_)
+                    // Per-call factor timing (log-only census evidence;
+                    // opt-in: PIMPLE { directSolverCensus true; })
+                    if (census_)
+                    {
+                        Info<< "MUMPS[" << tag_ << "] factor+solve #"
+                            << nFactorSolve_ << ": " << (t1 - t0)
+                            << " s" << endl;
+                    }
+                    if (census_ && !firstFactorReported_)
                     {
                         Info<< "MUMPS[" << tag_ << "] first factor+solve: "
                             << (t1 - t0) << " s (" << nRows_ << " rows)"
@@ -964,7 +982,7 @@ public:
                 {
                     tReuse_ += (t1 - t0);
                     nReuse_++;
-                    if (commRank_ == 0)
+                    if (census_ && commRank_ == 0)
                     {
                         Info<< "MUMPS[" << tag_ << "] reused factor #"
                             << nReuse_ << ": " << (t1 - t0)
@@ -975,7 +993,7 @@ public:
                 {
                     tFactorSolve_ += (t1 - t0);
                     nFactorSolve_++;
-                    if (commRank_ == 0)
+                    if (census_ && commRank_ == 0)
                     {
                         Info<< "MUMPS[" << tag_ << "] factor+solve #"
                             << nFactorSolve_ << ": " << (t1 - t0)

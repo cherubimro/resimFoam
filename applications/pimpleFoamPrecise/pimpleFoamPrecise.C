@@ -1929,10 +1929,25 @@ int main(int argc, char *argv[])
         directU.setFactorReuse(directFactorReuse);
         directPReduced.setFactorReuse(directFactorReuse);
         directUReduced.setFactorReuse(directFactorReuse);
+
+        // Per-call census log lines (perf-census-gate): opt-in — a
+        // production window emits ~10 of them per time step, ~1M lines
+        // over a 100k-step run.  The end-of-run timing summary is
+        // always printed regardless (counters stay live).
+        //   PIMPLE { directSolverCensus true; }
+        const bool directSolverCensus =
+            pimple.dict().getOrDefault<bool>("directSolverCensus", false);
+        directP.setCensus(directSolverCensus);
+        directU.setCensus(directSolverCensus);
+        directPReduced.setCensus(directSolverCensus);
+        directUReduced.setCensus(directSolverCensus);
+
         if (useDirectSolver)
         {
             Info<< "Direct solver factor reuse (bit-identical matrix): "
-                << (directFactorReuse ? "on" : "off") << endl;
+                << (directFactorReuse ? "on" : "off")
+                << "; per-call census lines: "
+                << (directSolverCensus ? "on" : "off") << endl;
         }
     }
 

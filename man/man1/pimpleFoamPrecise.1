@@ -129,9 +129,14 @@ The gate has no tolerance, so the solve output is unchanged by
 construction and both members of a congruent pair take the same
 decision. Disable with
 .B directFactorReuse false;
-in the PIMPLE dictionary (default true). Per\-solve census lines
-(factor+solve / reused factor) and an end\-of\-run timing summary are
-printed per MUMPS instance.
+in the PIMPLE dictionary (default true). Per\-call census lines
+(factor+solve #N / reused factor #N and the first\-factor
+RINFOG/INFOG stats) are printed only with
+.B directSolverCensus true;
+in the PIMPLE dictionary (default false \(em they amount to roughly
+ten lines per time step). The end\-of\-run timing summary per MUMPS
+instance is always printed; its counters run regardless of the
+switch.
 .PP
 A failed direct solve (KSP diverged; typically MUMPS out of
 workspace/memory, INFOG(1) = \-9 or \-19) is FATAL: the run aborts
