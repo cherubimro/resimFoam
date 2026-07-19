@@ -256,6 +256,15 @@ protected:
         //  construction and the file order is decomposition-invariant
         labelList ghostFaceSortPermutation_;
 
+        //- Sort permutation for gathered oldInternalFaces data: reorders
+        //  the per-processor concatenation order to globally-sorted
+        //  source-mesh face index order (parallel, master only).  The SAME
+        //  permutation is applied to the points file and to every
+        //  per-frame field write (U/p/nut/grad*/fullGrad*), so the
+        //  points<->values pairing the resim BCs rely on is preserved by
+        //  construction and the store is decomposition-invariant
+        labelList oldFaceSortPermutation_;
+
 
     // Protected Member Functions
 
