@@ -53,6 +53,26 @@ static bool isA_procNonCyclic(const Foam::polyPatch& pp)
      && !Foam::isA<Foam::processorCyclicPolyPatch>(pp);
 }
 
+// Reorder a master-side gathered field from rank-concatenation order into
+// canonical store order (entry i of the result is gathered[perm[i]]).
+// perm is a sort permutation over source-mesh indices, so the result is
+// decomposition-invariant and equals the serial write order.
+template<class Type>
+static Foam::tmp<Foam::Field<Type>> reorderByPermutation
+(
+    const Foam::Field<Type>& gathered,
+    const Foam::labelList& perm
+)
+{
+    auto tsorted = Foam::tmp<Foam::Field<Type>>::New(gathered.size());
+    Foam::Field<Type>& sorted = tsorted.ref();
+    forAll(perm, i)
+    {
+        sorted[i] = gathered[perm[i]];
+    }
+    return tsorted;
+}
+
 namespace Foam
 {
 namespace functionObjects
@@ -991,6 +1011,72 @@ void Foam::functionObjects::resimExtract::initializeSubset()
         nGlobalFaces_ = globalFaceIndexPtr_->totalSize();
     }
 
+    // Canonical ordering for the gathered oldInternalFaces data (points
+    // file and every per-frame field).  gatherFieldToMaster() and
+    // gatherFaceDataToMaster() concatenate per-processor data in rank
+    // order, which depends on the decomposition.  Mirror the
+    // ghost-interior face fix: translate the (final, filtered) local face
+    // indices to ORIGINAL (serial) mesh face indices via
+    // faceProcAddressing and store the master-side sort permutation.  The
+    // sort key is the integer source face index — globally unique (each
+    // surface face is contributed by exactly one rank: internal faces by
+    // their owner rank, processor-straddling faces only by the rank whose
+    // cell is inside the box, see the filter above) and free of
+    // floating-point comparisons.  Sorting by it reproduces the serial
+    // extraction order, which enumerates internal faces ascending.
+    if (Pstream::parRun())
+    {
+        labelIOList faceProcAddr
+        (
+            IOobject
+            (
+                "faceProcAddressing",
+                mesh_.facesInstance(),
+                polyMesh::meshSubDir,
+                mesh_,
+                IOobject::MUST_READ,
+                IOobject::NO_WRITE
+            )
+        );
+
+        labelList localOrigFaces(oldInternalFaceIndices_.size());
+        forAll(oldInternalFaceIndices_, i)
+        {
+            localOrigFaces[i] =
+                mag(faceProcAddr[oldInternalFaceIndices_[i]]) - 1;
+        }
+
+        List<labelList> gatheredFaces(Pstream::nProcs());
+        gatheredFaces[Pstream::myProcNo()] = localOrigFaces;
+        Pstream::gatherList(gatheredFaces);
+
+        if (Pstream::master())
+        {
+            // Flatten in the same rank order the data gathers use
+            label totalSize = 0;
+            forAll(gatheredFaces, proci)
+            {
+                totalSize += gatheredFaces[proci].size();
+            }
+
+            labelList allOrigFaces(totalSize);
+            label off = 0;
+            forAll(gatheredFaces, proci)
+            {
+                forAll(gatheredFaces[proci], i)
+                {
+                    allOrigFaces[off++] = gatheredFaces[proci][i];
+                }
+            }
+
+            // sortedOrder: allOrigFaces[perm[i]] is i-th smallest
+            oldFaceSortPermutation_ = sortedOrder(allOrigFaces);
+
+            Info<< "    oldInternalFaces sort permutation computed ("
+                << oldFaceSortPermutation_.size() << " entries)" << endl;
+        }
+    }
+
     // Create mesh subset for initial field output (only needs local cells).
     // NOTE: setCellSubset is collective in parallel - all procs must call it.
     // resimFoam fix 2026-07-05: skip construction entirely when it has no
@@ -1528,7 +1614,20 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
         {
             OFstream os(boundaryDir / "points", IOstreamOption(writeFormat_));
             writeFoamFileHeader(os, "vectorField", "points", writeFormat_);
-            os << allFaceCentres;
+            if (Pstream::parRun())
+            {
+                // Canonical (serial) order.  The SAME permutation orders
+                // every per-frame field write below, preserving the
+                // points<->values pairing the resim BCs rely on.
+                os << reorderByPermutation
+                (
+                    allFaceCentres, oldFaceSortPermutation_
+                )();
+            }
+            else
+            {
+                os << allFaceCentres;
+            }
         }
 
         // Write extraction metadata for validation during reconstruction.
@@ -1536,6 +1635,9 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
         // read()) keep the original extractionStartTime, openfoamVersion, etc.
         // — the read()-time resume check has already gated us in, but we
         // must not overwrite the file the resume detection just keyed on.
+        // NOTE: this isFile() is divergence-safe as-is — it executes inside
+        // the enclosing if (Pstream::master()) block only (single filesystem
+        // observer) and no collectives occur before that block ends.
         if (!isFile(boundaryDir / "extractionMetadata"))
         {
             OFstream os(boundaryDir / "extractionMetadata");
@@ -1910,7 +2012,7 @@ Foam::functionObjects::resimExtract::computeNormalGradientVector
     // With the expanded-buffer manual decomposition (cellDecomposition file
     // includes a 15mm buffer outside the original extraction box), all of
     // the extraction-cut surface's oldInternalFaces become INTERNAL faces
-    // on the c1 ranks. No processor-patch faces, no MPI exchange needed.
+    // on the c1 ranks and the exchange below is a no-op.
     auto tnormalGrad = tmp<vectorField>::New(faceCellsInside_.size(), Zero);
     vectorField& normalGrad = tnormalGrad.ref();
 
@@ -1920,6 +2022,61 @@ Foam::functionObjects::resimExtract::computeNormalGradientVector
     const scalarField& deltaCoeffs =
         mesh_.deltaCoeffs().primitiveField();
     const label nInternalFaces = mesh_.nInternalFaces();
+
+    // Remote cell values for extraction faces lying ON a processor
+    // boundary (local owner inside the box, outside cell remote; the
+    // filter in initializeSubset keeps such faces on the inside rank
+    // only).  Without this the loop below silently wrote Zero at such
+    // faces — a real data hole whenever the decomposition cuts the
+    // extraction surface (measured 0.046 max on the 3-rank tutorial
+    // cut; arbitrary decompositions are not buffer-expanded).  Same
+    // exchange pattern as interpolateToFaces().
+    Map<vector> patchFaceToValue;
+    if (Pstream::parRun() && hasProcessorBoundaryFaces_)
+    {
+        const polyBoundaryMesh& pbm = mesh_.boundaryMesh();
+        PstreamBuffers pBufs(Pstream::commsTypes::nonBlocking);
+
+        forAll(pbm, patchi)
+        {
+            const polyPatch& pp = pbm[patchi];
+            if (isA_procNonCyclic(pp))
+            {
+                const processorPolyPatch& procPatch =
+                    refCast<const processorPolyPatch>(pp);
+                vectorField localValues(pp.size());
+                forAll(pp, i)
+                {
+                    localValues[i] = Uinternal[owner[pp.start() + i]];
+                }
+                UOPstream toNbr(procPatch.neighbProcNo(), pBufs);
+                toNbr << localValues;
+            }
+        }
+
+        pBufs.finishedSends();
+
+        forAll(pbm, patchi)
+        {
+            const polyPatch& pp = pbm[patchi];
+            if (isA_procNonCyclic(pp))
+            {
+                const processorPolyPatch& procPatch =
+                    refCast<const processorPolyPatch>(pp);
+                vectorField receivedValues(pp.size());
+                UIPstream fromNbr(procPatch.neighbProcNo(), pBufs);
+                fromNbr >> receivedValues;
+                forAll(receivedValues, i)
+                {
+                    patchFaceToValue.insert
+                    (
+                        pp.start() + i, receivedValues[i]
+                    );
+                }
+            }
+        }
+    }
+
     forAll(normalGrad, i)
     {
         label facei = oldInternalFaceIndices_[i];
@@ -1938,7 +2095,27 @@ Foam::functionObjects::resimExtract::computeNormalGradientVector
             normalGrad[i] =
                 sgn * (Uinternal[nei] - Uinternal[own]) * deltaCoeffs[facei];
         }
-        // Boundary-patch faces (should be 0 with expanded decomp): leave Zero
+        else
+        {
+            // Processor-boundary extraction face: 2-point FD across the
+            // processor patch.  The local owner is the inside cell, so
+            // remote - local is the inside->outside difference — already
+            // the subset OUTWARD direction of the baked sign convention
+            // (the serial value is (U_outside - U_inside)*deltaCoeffs in
+            // both face orientations).
+            auto iter = patchFaceToValue.find(facei);
+            if (iter.good())
+            {
+                const label patchi = mesh_.boundaryMesh().whichPatch(facei);
+                const label pfi =
+                    facei - mesh_.boundaryMesh()[patchi].start();
+                normalGrad[i] =
+                    (iter.val() - Uinternal[owner[facei]])
+                  * mesh_.deltaCoeffs().boundaryField()[patchi][pfi];
+            }
+            // else: not a processor face — cannot occur for extraction
+            // faces; leave Zero
+        }
     }
     return tnormalGrad;
 }
@@ -2005,13 +2182,20 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
         {
             tmp<scalarField> tfaceValues = interpolateToFaces(*sfPtr);
 
-            // Gather to master and write
+            // Gather to master and write (canonical store order)
             if (Pstream::parRun())
             {
                 tmp<scalarField> tgathered = gatherFieldToMaster(tfaceValues());
                 if (Pstream::master())
                 {
-                    writeField(boundaryTimeDir, fieldName, tgathered());
+                    writeField
+                    (
+                        boundaryTimeDir, fieldName,
+                        reorderByPermutation
+                        (
+                            tgathered(), oldFaceSortPermutation_
+                        )()
+                    );
                 }
             }
             else
@@ -2027,13 +2211,20 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
         {
             tmp<vectorField> tfaceValues = interpolateToFaces(*vfPtr);
 
-            // Gather to master and write
+            // Gather to master and write (canonical store order)
             if (Pstream::parRun())
             {
                 tmp<vectorField> tgathered = gatherFieldToMaster(tfaceValues());
                 if (Pstream::master())
                 {
-                    writeField(boundaryTimeDir, fieldName, tgathered());
+                    writeField
+                    (
+                        boundaryTimeDir, fieldName,
+                        reorderByPermutation
+                        (
+                            tgathered(), oldFaceSortPermutation_
+                        )()
+                    );
                 }
             }
             else
@@ -2057,13 +2248,20 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
                 // Write as "grad<fieldName>" (e.g., "gradp" for pressure)
                 word gradFieldName = "grad" + fieldName;
 
-                // Gather to master and write
+                // Gather to master and write (canonical store order)
                 if (Pstream::parRun())
                 {
                     tmp<scalarField> tgathered = gatherFieldToMaster(tnormalGrad());
                     if (Pstream::master())
                     {
-                        writeField(boundaryTimeDir, gradFieldName, tgathered());
+                        writeField
+                        (
+                            boundaryTimeDir, gradFieldName,
+                            reorderByPermutation
+                            (
+                                tgathered(), oldFaceSortPermutation_
+                            )()
+                        );
                     }
                 }
                 else
@@ -2128,7 +2326,14 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
                         {
                             gathered[i] = vector(gx[i], gy[i], gz[i]);
                         }
-                        writeField(boundaryTimeDir, gradFieldName, gathered);
+                        writeField
+                        (
+                            boundaryTimeDir, gradFieldName,
+                            reorderByPermutation
+                            (
+                                gathered, oldFaceSortPermutation_
+                            )()
+                        );
                     }
                 }
                 else
@@ -2208,7 +2413,14 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
                                 gathered[i].component(cmpt) = gComps[cmpt][i];
                             }
                         }
-                        writeField(boundaryTimeDir, gradFieldName, gathered);
+                        writeField
+                        (
+                            boundaryTimeDir, gradFieldName,
+                            reorderByPermutation
+                            (
+                                gathered, oldFaceSortPermutation_
+                            )()
+                        );
                     }
                 }
                 else
@@ -3066,7 +3278,20 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
     // is invoked again (e.g., via controlDict file-modification re-read).
     const fileName boundaryDir =
         outputDir_ / "constant" / "boundaryData" / "oldInternalFaces";
-    const bool resumeDetected = isFile(boundaryDir / "extractionMetadata");
+
+    // Collective resume decision: only the master consults the filesystem
+    // and the verdict is broadcast, so every rank takes the same branch.
+    // The branch below runs initializeSubset()/writeSubsetMesh()/
+    // writeBoundaryData(), all heavy with collectives — a per-rank
+    // isFile() here can diverge under NFS attribute caching and split the
+    // ranks around them (latent deadlock, same class as the ghost
+    // face-geometry gate fixed in writeGhostCellData()).
+    bool resumeDetected = false;
+    if (Pstream::master())
+    {
+        resumeDetected = isFile(boundaryDir / "extractionMetadata");
+    }
+    Pstream::broadcast(resumeDetected);
 
     if (resumeDetected && !meshWritten_)
     {
