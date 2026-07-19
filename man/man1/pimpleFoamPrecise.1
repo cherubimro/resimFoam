@@ -118,6 +118,28 @@ krylovGhostExtract, krylovGhostInject, krylovDIC, krylovDILU,
 krylovGAMG, canonicalAssembly, g3SourceReduced, g3ProbeCell,
 g3ProbeGhost, bitExactGhostOverwrite (default true). The shipped
 strict\-0 recipe sets the krylov*/canonicalAssembly flags to false.
+.SH FACTOR REUSE AND FAILURE HANDLING
+Within one PIMPLE outer iteration the second pressure corrector's
+matrix is bit\-identical to the first (rAU is untouched between the
+correctors); DirectSolver detects this with a bitwise (memcmp)
+comparison of the candidate matrix against the live factored values
+and reuses the existing MUMPS factors \(em back/forward substitution
+only \(em cutting numeric factorizations from 9 to 6 per step.
+The gate has no tolerance, so the solve output is unchanged by
+construction and both members of a congruent pair take the same
+decision. Disable with
+.B directFactorReuse false;
+in the PIMPLE dictionary (default true). Per\-solve census lines
+(factor+solve / reused factor) and an end\-of\-run timing summary are
+printed per MUMPS instance.
+.PP
+A failed direct solve (KSP diverged; typically MUMPS out of
+workspace/memory, INFOG(1) = \-9 or \-19) is FATAL: the run aborts
+with the MUMPS INFOG codes instead of continuing with invalid (NaN)
+fields. Provide memory headroom \(em factor storage grows
+superlinearly with window size; run one pair member per node at large
+windows. Under memory pressure PETSc's silent workspace retry can
+also perturb bit\-exactness.
 .SH THREADING (SAME\-WIDTH LAW)
 Strict\-0 parallelism comes from OpenMP threads only, via the threaded
 OpenBLAS inside MUMPS and bit\-safe per\-element loops:

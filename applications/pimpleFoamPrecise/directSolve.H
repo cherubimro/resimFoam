@@ -167,6 +167,42 @@ public:
     // Enable/disable the bit-identical-matrix factor reuse (default on).
     void setFactorReuse(bool b) { reuseFactor_ = b; }
 
+    // A failed direct solve must abort the run: continuing fills the
+    // field with invalid values (NaN) that a bit-exactness workflow
+    // would silently propagate.  Typical cause is MUMPS out of
+    // workspace/memory, INFOG(1) = -9 or -19.
+    void checkConverged(const char* phase)
+    {
+        KSPConvergedReason reason;
+        KSPGetConvergedReason(ksp_, &reason);
+        if (reason >= 0) return;
+
+        // Best-effort MUMPS diagnostics from the factored matrix
+        PetscInt ig1 = 0, ig2 = 0;
+        {
+            PC pc = nullptr;
+            Mat F = nullptr;
+            if (!KSPGetPC(ksp_, &pc) && pc && !PCFactorGetMatrix(pc, &F) && F)
+            {
+                MatMumpsGetInfog(F, 1, &ig1);
+                MatMumpsGetInfog(F, 2, &ig2);
+            }
+        }
+
+        FatalErrorInFunction
+            << "MUMPS[" << tag_ << "] direct solve FAILED (" << phase
+            << "): KSPConvergedReason = " << int(reason)
+            << ", MUMPS INFOG(1) = " << int(ig1)
+            << ", INFOG(2) = " << int(ig2) << nl
+            << "Negative INFOG(1) (-9/-19) means MUMPS ran out of"
+            << " workspace/memory." << nl
+            << "Remedies: more memory headroom (one pair member per"
+            << " node), fewer concurrent jobs, or a larger ICNTL(14)"
+            << " workspace margin." << nl
+            << "Aborting instead of continuing with invalid fields."
+            << exit(FatalError);
+    }
+
     // Explicit cleanup (call before PetscFinalize)
     void destroy()
     {
@@ -744,13 +780,8 @@ public:
                 haveFactor_ = true;
             }
 
-            // Check convergence
-            KSPConvergedReason reason;
-            KSPGetConvergedReason(ksp_, &reason);
-            if (reason < 0)
-            {
-                Info<< "  WARNING: KSP diverged, reason = " << reason << endl;
-            }
+            // A failed solve is fatal (NaN fields otherwise)
+            checkConverged("solve, serial");
 
             // --- Copy solution back ---
             const PetscScalar* xResult;
@@ -954,13 +985,9 @@ public:
                 haveFactor_ = true;
             }
 
-            // Check convergence
-            KSPConvergedReason reason;
-            KSPGetConvergedReason(ksp_, &reason);
-            if (reason < 0 && commRank_ == 0)
-            {
-                Info<< "  WARNING: KSP diverged, reason = " << reason << endl;
-            }
+            // A failed solve is fatal (NaN fields otherwise); the
+            // reason is collective, so every rank aborts together
+            checkConverged("solve, parallel");
 
             // Rank 0: copy solution back
             if (commRank_ == 0)
@@ -1027,13 +1054,8 @@ public:
             tSolveOnly_ += (t1 - t0);
             nSolveOnly_++;
 
-            KSPConvergedReason reason;
-            KSPGetConvergedReason(ksp_, &reason);
-            if (reason < 0)
-            {
-                Info<< "  WARNING: KSP diverged (RHS-only), reason = "
-                    << reason << endl;
-            }
+            // A failed solve is fatal (NaN fields otherwise)
+            checkConverged("solveRHSOnly, serial");
 
             // --- Copy solution back ---
             const PetscScalar* xResult;
@@ -1079,13 +1101,9 @@ public:
             feclearexcept(FE_ALL_EXCEPT);
             if (savedFPE >= 0) feenableexcept(savedFPE);
 
-            KSPConvergedReason reason;
-            KSPGetConvergedReason(ksp_, &reason);
-            if (reason < 0 && commRank_ == 0)
-            {
-                Info<< "  WARNING: KSP diverged (RHS-only), reason = "
-                    << reason << endl;
-            }
+            // A failed solve is fatal (NaN fields otherwise); the
+            // reason is collective, so every rank aborts together
+            checkConverged("solveRHSOnly, parallel");
 
             // Rank 0: copy solution back
             if (commRank_ == 0)
