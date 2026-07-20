@@ -1,0 +1,60 @@
+# Spack environment for resimFoam: OpenFOAM v2512 + PETSc (MUMPS, OpenMP
+# OpenBLAS), concretized as one unified stack.
+#
+#     spack env create resimfoam spack.yaml
+#     spack env activate resimfoam
+#     spack concretize -f          # READ THE OUTPUT -- see spack/README.md
+#     spack install
+#
+# Then build resimFoam against it (see spack/README.md for the exports).
+#
+# The point of doing this in one environment rather than three `spack install`
+# lines is `unify: true` below.  Both failures that cost real time on
+# 2026-07-20 were consistency failures, not missing packages: PETSc had built
+# its own MPICH while OpenFOAM used the system OpenMPI (two MPI
+# implementations linked into one binary, undefined in parallel, silent), and
+# separately the BLAS identity was neither pinned nor recorded.  A unified
+# concretization makes both structurally impossible rather than merely
+# checked-for.
+
+spack:
+  specs:
+    # ESI / openfoam.com line.  NOT `openfoam-org` (Foundation) and NOT
+    # foam-extend: resimFoam uses ESI-line APIs and carries no lineage guard,
+    # so the wrong one fails as ordinary compile errors naming nothing useful.
+    - openfoam@2512
+
+    # Pinned deliberately.  resimFoam has no PETSC_VERSION guards anywhere and
+    # is verified against 3.22; a newer minor release can move an API and
+    # surface as an undeclared symbol in directSolve.H.
+    #
+    #   +mumps   directSolve.H calls MatMumpsSetIcntl/GetInfog/GetRinfog,
+    #            which petscmat.h hides behind #ifdef PETSC_HAVE_MUMPS.
+    #            Pulls scalapack, which MUMPS requires at link time even
+    #            though the solver disables it at runtime (ICNTL(13)=1).
+    #   +openmp  makes OpenBLAS threading answer to OMP_NUM_THREADS, the same
+    #            variable the solver's own -fopenmp regions use.  One knob.
+    - petsc@3.22.4 +mumps +openmp ~debug
+
+  packages:
+    # One BLAS, threaded through OpenMP.  A pthreads OpenBLAS would obey
+    # OPENBLAS_NUM_THREADS instead, reintroducing a second independent knob --
+    # and then OMP_NUM_THREADS=1 would no longer mean a single-threaded run,
+    # which is what strict-0 comparisons assume.
+    openblas:
+      require:
+        - "threads=openmp"
+
+    # Name the MPI provider explicitly so OpenFOAM and PETSc cannot land on
+    # different ones.  Change to mpich (or a site external) to match the
+    # cluster fabric -- what matters is that it is ONE provider, not which.
+    all:
+      providers:
+        mpi: [openmpi]
+
+  concretizer:
+    # The load-bearing line.  Forces a single mpi and a single openblas across
+    # every spec in the environment.
+    unify: true
+
+  view: true
