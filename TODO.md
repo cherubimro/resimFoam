@@ -121,3 +121,64 @@ assumption is checked rather than implied.
 Record the environment in the store before automating it. Knowing which BLAS a
 dump was made with is what the law requires; Spack and Apptainer are ways to
 control that, but recording it is what makes a violation detectable at all.
+
+## Validation gap: the testcases prove mechanism, not statistics
+
+Date raised: 2026-07-20.
+
+All three sqc testcases pass at COARSE (dx=0.003, ~115k cells) on this machine:
+
+| testcase | window | elapsed | result |
+|---|---|---|---|
+| `mode1-strict0` | 0 -> 0.01 s, 100 steps | 292 s | exact 0.0; 0/24648 U words differing; bit-identical final step |
+| `mode2-band` | 0.02 -> 0.03 s | 401 s | band max\|diff\| = 0, interior free by design |
+| `mode3-shell` | 0.0202 -> 0.0298 s, 96 steps | 426 s | rim BCs active, probes track source |
+
+What that establishes is that the machinery works: strict-0 really is exact,
+the sponge really does pin the band while freeing the interior, the rim BCs
+really do activate and validate their tables. What it does not establish is
+anything about **converged turbulence statistics**, because the windows are
+0.01--0.03 s of simulated time. Full validation needs on the order of 12 s.
+
+That is a different class of run, not a longer smoke test. From today's
+measurements (~0.9 s/step at 115k cells), 12 s at `deltaT 1e-4` is 120,000
+steps: roughly 30 hours even at COARSE, and at the verbatim dx=0.001 mesh
+(3.3M cells, ~29x) plausibly weeks on a single machine. It belongs on HPC.
+Nothing of that length exists on the development box --- `$FOAM_RUN` is empty
+and no case under `$HOME` has more than 50 time directories --- so if such data
+exists it is on the cluster.
+
+### A specific thing a 12 s run would settle
+
+Both statistical modes show the same asymmetry at COARSE: velocity tracks the
+source closely while pressure fluctuation is an order of magnitude high.
+
+| mode | Umag station-0 RMS (source vs replay) | p station-0 RMS (source vs replay) |
+|---|---|---|
+| `mode2-band` | 2.723e-04 vs 2.697e-04 (~1%) | 1.695e-04 vs 2.411e-03 (~14x) |
+| `mode3-shell` | 2.673e-04 vs 2.626e-04 (~2%) | 1.608e-04 vs 2.493e-03 (~15x) |
+
+Consistent across two independent mechanisms (fvOptions row constraints vs rim
+BCs), so it looks systematic rather than incidental. The most likely
+explanation is simply that ~0.03 s is far too short for pressure statistics to
+settle and this is a spin-up artifact --- but that is a hypothesis, not a
+finding, and a longer window is what distinguishes the two.
+
+Worth noting that neither gate would catch it if it were real: both test
+`p fluctuation: replay RMS below 0.05 at all stations`, an absolute threshold
+that 2.4e-03 clears by a factor of 20. A ratio-to-source gate would be more
+informative, but only once a window long enough to make the ratio meaningful
+is available --- at 0.03 s it would fail on spin-up alone.
+
+### Interaction with the environment question above
+
+If 12 s data already exists on the cluster, check **when it was produced**
+before comparing against it. Anything predating 2026-07-20 was written under a
+different BLAS (see the OpenBLAS history above), so a mode-1 strict-0
+comparison against it is invalid by the law, however clean the numbers look.
+Modes 2 and 3 are statistical and far less sensitive, so those comparisons
+would likely still mean something.
+
+That asymmetry is the practical argument for recording BLAS identity in the
+store: it turns "was this dump made before or after the rebuild?" from
+something someone has to remember into something `resimCompare` can check.
