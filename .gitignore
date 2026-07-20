@@ -1,5 +1,7 @@
 lnInclude/
-Make/linux*
+# Anchored as "Make/linux*" this only ever matched a top-level Make/, which
+# does not exist -- the wmake output dirs all sit under src/ and applications/.
+**/Make/linux*/
 *.dep
 doc/doxygen/*
 !doc/doxygen/.gitkeep
