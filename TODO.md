@@ -62,6 +62,39 @@ gives reproducibility. Spack and EasyBuild are alternatives to each other, not
 to Apptainer; picking between them is mostly a question of what the target
 sites already run.
 
+### OpenFOAM lineage: pick deliberately, because the names collide
+
+Three separate lineages ship under the name OpenFOAM, and any packaging work
+has to name one:
+
+| lineage | versioning | notes |
+|---|---|---|
+| ESI / OpenCFD, openfoam.com | `v2506`, `v2512` | **what this repo targets** |
+| Foundation, openfoam.org | `11`, `12`, `13` | different release line and APIs |
+| foam-extend | `4.1`, `5.0` | community fork off the old 1.6-ext lineage |
+
+They are not interchangeable. resimFoam is built against ESI v2512: the compile
+line carries `-DOPENFOAM=2512`, and `spongeWeightsInit.H`,
+`ResimBandConstraint.C` and `resimTableFvPatchField.C` use ESI-line APIs (the
+`Pstream::scatterList` deprecation the build reports is ESI's, "Since
+2025-03").
+
+Nothing in the source states this. There are no `OPENFOAM` version guards and
+no lineage check anywhere, so building against openfoam.org or foam-extend
+fails as ordinary compile errors with nothing pointing at the cause --- the
+same failure shape as the missing-MUMPS problem `Allwmake` now catches.
+
+This matters for packaging specifically because the package names are close
+enough to pick wrong: Spack ships `openfoam` (ESI) next to `openfoam-org`
+(Foundation), and EasyBuild distinguishes the lineages by easyconfig rather
+than by an obviously different name. A spec or easyconfig that merely says
+"OpenFOAM" is ambiguous in exactly the way that produces a stack that builds
+everything except this repo.
+
+Worth doing regardless of which tool is adopted: have `Allwmake` assert the
+lineage and a minimum version, the way it now asserts PETSc's, so the
+assumption is checked rather than implied.
+
 ### Open questions
 
 - Does a current Spack package or EasyBuild easyconfig exist for OpenFOAM 2512
