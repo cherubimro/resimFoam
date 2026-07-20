@@ -27,15 +27,30 @@ The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 | `resimTable`, `resimInletOutlet` | fvPatchFields | plain table / inlet-outlet variants (used by `resimInit`-generated cases) |
 | `resimBandConstraint` | fvOption (scalar+vector) | band mode: distance-based sponge constraint over the ghost-cell zone |
 | `resimInit` | application | builds the window (subset) case from the source mesh + store |
-| `tools/` | python | block-float quantizers with validated presets, static-field maker, store subsampler, validation harness |
+| `resimQuantize` | application | block-float quantization of a stored extraction table, in place |
+| `resimStatic` | application | replace a stored table's frames by their time mean, in place |
+| `resimCompare` | application | strict-0 verdict and statistics comparator for G3 chains |
+| `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver (needs PETSc with MUMPS) |
+| `resimPotential` | application | mode-2 ghost-band vector-potential codec (needs PETSc) |
+| `tools/` | shell + recipes | g3-parallel campaign helpers and validated quantization / vector-potential recipes |
+
+`resimQuantize` and `resimStatic` are bit-exact replacements for the retired
+Python reference scripts; see `tools/README.md`. The repository ships no Python.
 
 ## Build
 
 ```bash
 source <OpenFOAM-v2512>/etc/bashrc
-cd src/resimFoam && wmake libso
-cd ../../applications/resimInit/src && wmake
+./Allwmake
 ```
+
+`Allwmake` builds the library and every utility above, and checks its
+preconditions first — compilers, the OpenFOAM environment, and, when
+`PETSC_DIR` is set, that PETSc actually carries what the solvers need. It
+reports what is missing instead of letting the compiler fail obscurely later.
+
+Without `PETSC_DIR` it builds everything except `pimpleFoamPrecise` and
+`resimPotential`, and says so. That is enough for modes 1-functional/2/3.
 
 Solver linkage (recommended): add `-lresimFoam` (+ `-L$(FOAM_USER_LIBBIN)`) to your
 solver's `Make/options` and rebuild — this loads the library on every MPI rank at
@@ -108,9 +123,41 @@ cd resimFoam && ./Allwmake
 cd tutorials/squareCylinderFace && ./Alltest
 ```
 
+### PETSc, for mode-1 strict-0
+
+`pimpleFoamPrecise` and `resimPotential` need PETSc; only the former needs
+MUMPS. `bootstrapPetsc.sh` builds a suitable one (~40 min):
+
+```sh
+git clone -b release https://gitlab.com/petsc/petsc ~/petsc
+export PETSC_DIR=~/petsc
+./bootstrapPetsc.sh                     # takes PETSC_ARCH, default arch-linux-c-opt
+export PETSC_ARCH=arch-linux-c-opt      # add both exports to your shell profile
+./Allwmake
+```
+
+Re-running it is safe: an arch that already has what is needed is left alone.
+
+If you configure PETSc by hand instead, the flags are not optional:
+
+```sh
+./configure PETSC_ARCH=arch-linux-c-opt --with-debugging=0 --with-openmp \
+    --with-mpi-dir=$MPI_ARCH_PATH --download-openblas \
+    --download-mumps --download-scalapack
+```
+
+`--with-mpi-dir` must be OpenFOAM's own MPI. PETSc otherwise downloads its
+own, and since both are linked into one binary you end up with two MPI
+implementations in it and undefined behaviour in parallel — a build that
+compiles and runs, so nothing reports it. `--with-openmp --download-openblas`
+builds OpenBLAS `USE_OPENMP=1`, so `OMP_NUM_THREADS` alone governs both BLAS
+and the solver's own threading; without them you get either the unoptimized
+netlib reference or a threaded BLAS on a second, independent
+`OPENBLAS_NUM_THREADS` knob, and `OMP_NUM_THREADS=1` then stops meaning a
+single-threaded run. `Allwmake` checks for each of these and explains what it
+finds. Verified against PETSc 3.22.
+
 RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
 dl.openfoam.com. macOS / Windows: use the official Docker images
 (`docker run -it opencfd/openfoam-dev:2512`) or WSL2 + the Ubuntu steps.
-Mode-1 strict-0 additionally needs PETSc built with MUMPS
-(`--download-mumps --download-scalapack`), then rerun ./Allwmake with
-PETSC_DIR/PETSC_ARCH set.
+Mode-1 strict-0 additionally needs PETSc — see the PETSc section above.
