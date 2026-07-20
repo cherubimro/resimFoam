@@ -161,3 +161,21 @@ RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
 dl.openfoam.com. macOS / Windows: use the official Docker images
 (`docker run -it opencfd/openfoam-dev:2512`) or WSL2 + the Ubuntu steps.
 Mode-1 strict-0 additionally needs PETSc — see the PETSc section above.
+
+### Clusters
+
+Two routes, both **written but not yet built** — see each README for what is
+unverified:
+
+* `container/` — Apptainer definition freezing the whole stack into one image.
+  Lower effort, and it makes the strict-0 requirement of a *fixed* OpenBLAS
+  true by construction rather than by convention. Strict-0 replay is
+  single-process, so it needs no host-MPI binding.
+* `spack/` — Spack environment concretizing OpenFOAM and PETSc together
+  (`unify: true`), so they cannot land on different MPIs or different BLAS.
+  Integrates with a site module hierarchy; Spack builds the dependencies,
+  `./Allwmake` still builds resimFoam.
+
+They compose — Spack can build what goes into the image. Whichever you use,
+`Allwmake`'s checks and the mode-1 testcase (`COARSE=1 ./Allrun`, gating on
+exact 0.0) are what tell you the result is sound.
