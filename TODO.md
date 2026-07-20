@@ -37,20 +37,43 @@ needs: a store could then record the lock hash it was produced under, and a
 replay could refuse a mismatch. Costs a long first build and a dependency on
 Spack packaging keeping up with OpenFOAM 2512.
 
+**EasyBuild** — the same job as Spack, organised around toolchains rather than
+specs, and the more common choice at European academic and EuroHPC sites. Its
+`foss` toolchain is a versioned bundle of GCC + OpenMPI + OpenBLAS + ScaLAPACK,
+which is very nearly the exact set this solver's reproducibility depends on:
+naming `foss/<year><letter>` pins the compiler, the MPI and the BLAS together
+as one identity, which is closer to how the strict-0 law is phrased than a
+per-package pin is. Easyconfigs are also easier to hand to a site admin than a
+Spack spec, since a module built this way lands in the site's existing Lmod
+hierarchy. Less flexible than Spack when a build needs unusual flags, which
+matters here: `--with-openmp --download-openblas` may fight an easyconfig that
+expects to supply OpenBLAS from the toolchain (arguably it *should* supply it
+--- see the open questions).
+
 **Apptainer** — ships one immutable image, so the replay environment is
 bit-identical by construction rather than by convention, and it is the
 container runtime HPC sites actually allow (rootless, no daemon). Weaker at
 *expressing* the build; it freezes whatever went in, correct or not.
 
-**Both** is the natural combination: Spack declares and builds the stack,
-Apptainer freezes the result into the artifact that gets distributed and cited.
-The lock file gives provenance, the image gives reproducibility.
+**Combining** is the natural end state: a builder (Spack or EasyBuild) declares
+and builds the stack, Apptainer freezes the result into the artifact that gets
+distributed and cited. The lock file or easyconfig gives provenance, the image
+gives reproducibility. Spack and EasyBuild are alternatives to each other, not
+to Apptainer; picking between them is mostly a question of what the target
+sites already run.
 
 ### Open questions
 
-- Does a current Spack package exist for OpenFOAM 2512 (openfoam.com line, not
-  the .org fork), and does its PETSc variant permit the flags in
-  `bootstrapPetsc.sh`, particularly `--with-openmp --download-openblas`?
+- Does a current Spack package or EasyBuild easyconfig exist for OpenFOAM 2512
+  (openfoam.com line, not the .org fork), and does its PETSc counterpart permit
+  the flags in `bootstrapPetsc.sh`, particularly
+  `--with-openmp --download-openblas`?
+- Under a toolchain-based build, should PETSc keep downloading OpenBLAS at all,
+  or take the toolchain's? Taking the toolchain's is more in the spirit of both
+  tools and gives one BLAS across OpenFOAM and PETSc rather than two copies,
+  but only if that OpenBLAS is built `USE_OPENMP=1`. A pthreads one reintroduces
+  the separate `OPENBLAS_NUM_THREADS` knob that `Allwmake` warns about, and the
+  `foss` toolchain's threading model needs checking rather than assuming.
 - Should the extraction store record the BLAS/compiler identity it was written
   under, so `resimCompare` can refuse or flag a cross-environment comparison?
   That is useful independently of whether Spack or Apptainer is adopted, and is
