@@ -49,8 +49,18 @@ require_tools()   # require_tools tool [tool...]
         command -v "$t" >/dev/null \
             || fail "$t not in PATH (source OpenFOAM v2512; ./Allwmake at repo root)"
     done
-    [ -e "${FOAM_USER_LIBBIN:?FOAM_USER_LIBBIN unset - source OpenFOAM}/libresimFoam.so" ] \
-        || fail "libresimFoam.so not in FOAM_USER_LIBBIN (./Allwmake at repo root)"
+    # libresimFoam.so is loadable from any of OpenFOAM's lib dirs, all of which
+    # sit on LD_LIBRARY_PATH.  A user build (./Allwmake) lands it in
+    # FOAM_USER_LIBBIN; a site or container/system install (e.g. relocated into
+    # FOAM_LIBBIN so it survives a HOME-independent runtime) lands it elsewhere.
+    # Accept any of them rather than assuming the user location.
+    local d found=no
+    for d in "$FOAM_USER_LIBBIN" "$FOAM_SITE_LIBBIN" "$FOAM_LIBBIN"
+    do
+        [ -n "$d" ] && [ -e "$d/libresimFoam.so" ] && { found=yes; break; }
+    done
+    [ "$found" = yes ] \
+        || fail "libresimFoam.so not found in FOAM_USER_LIBBIN/FOAM_SITE_LIBBIN/FOAM_LIBBIN (build it: ./Allwmake at repo root)"
     echo "      OMP_NUM_THREADS=$OMP_NUM_THREADS (pinned)"
 }
 
