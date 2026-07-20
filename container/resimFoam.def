@@ -1,0 +1,141 @@
+#------------------------------------------------------------------------------
+# resimFoam Apptainer image: OpenFOAM v2512 + PETSc/MUMPS/OpenBLAS + resimFoam
+#
+# Freezes the whole numerical stack into one image.  That is not packaging
+# convenience here: PORT-PLAN.md states the strict-0 law as "dump on one rank
+# only; replay single process, same OpenMP thread count, same OpenMP/OpenBLAS
+# library".  An image makes "same OpenBLAS" true by construction instead of by
+# convention -- which matters, because that library changed under this repo on
+# 2026-07-20 and nothing would have flagged a comparison spanning the change.
+#
+# Build (needs ~25 GB scratch and root or --fakeroot):
+#     apptainer build resimFoam.sif resimFoam.def
+#
+# Run:
+#     apptainer exec resimFoam.sif pimpleFoamPrecise -help
+#     apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif ./Allrun
+#
+# MPI note.  Strict-0 replay is single-process by construction, so it needs no
+# host-MPI binding at all -- the usual hard part of HPC containers does not
+# apply to the mode that most needs reproducibility.  Multi-rank *source* runs
+# do need the container MPI to match the host fabric; see %help.
+#------------------------------------------------------------------------------
+
+Bootstrap: docker
+From: opencfd/openfoam-dev:2512
+
+%files
+    # Copies the working tree rather than cloning: built from exactly what was
+    # tested, and no credentials needed for a private remote.  To build from
+    # the remote instead, drop this section and clone in %post.
+    #
+    # NOTE this copies the tree VERBATIM, gitignored files included.  A tree
+    # that has run the testcases carries ~1.4 GB of extraction stores and
+    # replay output.  %post deletes it below -- Apptainer squashes the final
+    # sandbox, so removing there really does keep it out of the .sif, unlike
+    # Docker layers -- but building from a clean tree is still faster:
+    #     (cd tutorials/squareCylinderFace/testcases/mode1-strict0 && ./Allclean)
+    . /opt/resimFoam
+
+%post
+    set -eu
+
+    # --- discard host build/run artifacts ------------------------------------
+    # Testcase output, wmake objects and lnInclude symlinks pointing at host
+    # paths.  The symlinks in particular must go: they are absolute to the
+    # build machine and wmake regenerates them below.
+    rm -rf /opt/resimFoam/tutorials/*/testcases/*/extraction/source \
+           /opt/resimFoam/tutorials/*/testcases/*/extraction/store \
+           /opt/resimFoam/tutorials/*/testcases/*/extraction/dump \
+           /opt/resimFoam/tutorials/*/testcases/*/resimulation/subset \
+           /opt/resimFoam/tutorials/*/testcases/*/validation/rerun \
+           /opt/resimFoam/tutorials/*/Alltest-run
+    find /opt/resimFoam -type d -name 'linux*' -path '*/Make/*' -prune -exec rm -rf {} +
+    find /opt/resimFoam -type d -name lnInclude -prune -exec rm -rf {} +
+
+    # --- toolchain -----------------------------------------------------------
+    # gfortran is required twice over: MUMPS is Fortran, and OpenBLAS ships the
+    # Fortran LAPACK layer.  The OpenFOAM images are Debian-based; adjust for
+    # an RPM base.
+    apt-get update
+    apt-get install -y --no-install-recommends gfortran git ca-certificates make
+    rm -rf /var/lib/apt/lists/*
+
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+
+    # --- PETSc ---------------------------------------------------------------
+    # Pinned, not "release".  resimFoam carries no PETSC_VERSION guards and is
+    # verified against 3.22; a newer minor release can move an API and fail as
+    # an undeclared symbol in directSolve.H.  Allwmake reports the mismatch,
+    # but pinning avoids it.
+    git clone --depth 1 --branch v3.22.4 \
+        https://gitlab.com/petsc/petsc.git /opt/petsc
+
+    export PETSC_DIR=/opt/petsc
+    export PETSC_ARCH=arch-linux-c-opt
+
+    # bootstrapPetsc.sh carries the flags and the reasoning; it also verifies
+    # its own output (MUMPS present, OpenMP present, no bundled MPI).
+    cd /opt/resimFoam
+    ./bootstrapPetsc.sh "$PETSC_ARCH"
+
+    # --- resimFoam -----------------------------------------------------------
+    ./Allwmake
+
+    # Fail the build here rather than shipping an image that silently lacks the
+    # solvers: Allwmake skips them, with a message, if PETSc is inadequate.
+    command -v pimpleFoamPrecise >/dev/null 2>&1 \
+        || { echo "resimFoam.def: pimpleFoamPrecise absent after Allwmake" 1>&2; exit 1; }
+    command -v resimPotential >/dev/null 2>&1 \
+        || { echo "resimFoam.def: resimPotential absent after Allwmake" 1>&2; exit 1; }
+
+%environment
+    export PETSC_DIR=/opt/petsc
+    export PETSC_ARCH=arch-linux-c-opt
+    # One threading knob.  PETSc builds OpenBLAS USE_OPENMP=1, so this governs
+    # both BLAS and the solver's own OpenMP.  Default to 1: that is the
+    # strict-0 baseline, and a silent multi-threaded default is exactly the
+    # kind of thing that changes results without changing anything visible.
+    export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+
+%runscript
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    exec "$@"
+
+%test
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    pimpleFoamPrecise -help >/dev/null || exit 1
+    resimPotential   -help >/dev/null || exit 1
+    resimInit        -help >/dev/null || exit 1
+    grep -q PETSC_HAVE_MUMPS  /opt/petsc/arch-linux-c-opt/include/petscconf.h || exit 1
+    grep -q PETSC_HAVE_OPENMP /opt/petsc/arch-linux-c-opt/include/petscconf.h || exit 1
+    echo "resimFoam image: solvers present, PETSc has MUMPS + OpenMP"
+
+%labels
+    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.22.4 (MUMPS, OpenBLAS USE_OPENMP=1)
+    OpenFOAM    v2512 (ESI / openfoam.com line -- NOT openfoam.org, NOT foam-extend)
+    PETSc       3.22.4
+
+%help
+    resimFoam: extraction / resimulation / validation for a 4D simulation
+    window.  See /opt/resimFoam/README.md.
+
+    Threading
+        OMP_NUM_THREADS governs both the solver and OpenBLAS; it defaults to 1.
+        Strict-0 requires dump and replay at the SAME width.  Do not set
+        OPENBLAS_NUM_THREADS -- it has no effect on this USE_OPENMP build, and
+        setting it suggests a second knob that does not exist here.
+
+    MPI
+        Strict-0 replay is single-process and needs no host MPI.
+        Multi-rank source runs need the container's OpenMPI to be ABI-
+        compatible with the host launcher; bind the host MPI or build the
+        image against the site's MPI.  Multi-rank sources are out of strict-0
+        scope by construction regardless.
+
+    Verifying an image
+        apptainer test resimFoam.sif
+        apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+            bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 \
+                     && COARSE=1 ./Allrun'
+        The mode-1 testcase is the real check: it gates on exact 0.0.
