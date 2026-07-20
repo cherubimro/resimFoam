@@ -37,14 +37,38 @@ petscArch=${1:-${PETSC_ARCH:-arch-linux-c-opt}}
     exit 1
 }
 
-[ -f "$MPI_ARCH_PATH/include/mpi.h" ] || {
-    echo "bootstrapPetsc: no mpi.h under $MPI_ARCH_PATH" 1>&2
-    echo "                The MPI runtime is installed but its development" 1>&2
-    echo "                headers are not.  Install the matching -devel package" 1>&2
-    echo "                (find it with: rpm -qf \$MPI_ARCH_PATH/bin/mpirun," 1>&2
-    echo "                 or dpkg -S on Debian derivatives) and rerun." 1>&2
-    exit 1
-}
+# How PETSc is told which MPI to use depends on the distro's OpenMPI layout.
+#
+#   Unified prefix (SUSE HPC, Spack, most clusters): bin/, include/ and lib/
+#   all sit under MPI_ARCH_PATH.  --with-mpi-dir works and is what the strict-0
+#   validation on the development machine used.
+#
+#   Split layout (Debian/Ubuntu): MPI_ARCH_PATH holds only include/ and lib/;
+#   the wrappers live in /usr/bin and the Fortran bindings under a separate
+#   multiarch path.  --with-mpi-dir then finds the C parts but not the Fortran
+#   ones and configure dies with "mpi_init() could not be located".  The MPI
+#   compiler wrappers know all of it, so use them instead.
+#
+# On both, the wrappers OpenFOAM put on PATH are OpenFOAM's own MPI, so either
+# form keeps PETSc and OpenFOAM on the same MPI.
+if [ -x "$MPI_ARCH_PATH/bin/mpicc" ]
+then
+    mpiConfigure="--with-mpi-dir=$MPI_ARCH_PATH"
+    mpiKind="unified prefix ($MPI_ARCH_PATH)"
+else
+    for _w in mpicc mpicxx mpif90
+    do
+        command -v "$_w" >/dev/null 2>&1 || {
+            echo "bootstrapPetsc: MPI_ARCH_PATH ($MPI_ARCH_PATH) has no bin/mpicc" 1>&2
+            echo "                and '$_w' is not on PATH either -- cannot locate" 1>&2
+            echo "                OpenFOAM's MPI compiler wrappers.  Install the MPI" 1>&2
+            echo "                development package (libopenmpi-dev on Debian/Ubuntu)." 1>&2
+            exit 1
+        }
+    done
+    mpiConfigure="--with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90"
+    mpiKind="split layout via wrappers ($(command -v mpicc))"
+fi
 
 [ -n "$PETSC_DIR" ] && [ -d "$PETSC_DIR" ] || {
     echo "bootstrapPetsc: set PETSC_DIR to a PETSc source tree first" 1>&2
@@ -58,9 +82,12 @@ petscArch=${1:-${PETSC_ARCH:-arch-linux-c-opt}}
     exit 1
 }
 
-# gfortran is not optional: MUMPS is Fortran, and OpenBLAS ships the Fortran
-# LAPACK layer.  Both are built below.
-for _cc in gcc g++ gfortran make
+# All hard dependencies of the configure below, each of which otherwise fails
+# deep in PETSc rather than here:
+#   gfortran  MUMPS is Fortran, and OpenBLAS ships the Fortran LAPACK layer
+#   python3   PETSc's configure interpreter (bare "env: python3" without it)
+#   cmake     PETSc builds --download-scalapack with CMake
+for _cc in gcc g++ gfortran make python3 cmake
 do
     command -v "$_cc" >/dev/null 2>&1 || {
         echo "bootstrapPetsc: '$_cc' not found -- install it and rerun" 1>&2
@@ -98,15 +125,16 @@ fi
 # ScaLAPACK dependency.
 echo "bootstrapPetsc: configuring PETSc in $PETSC_DIR"
 echo "                arch: $petscArch"
-echo "                mpi:  $MPI_ARCH_PATH"
+echo "                mpi:  $mpiKind"
 
 cd "$PETSC_DIR" || exit 1
 
+# shellcheck disable=SC2086  # $mpiConfigure is intentionally word-split
 ./configure \
     PETSC_ARCH="$petscArch" \
     --with-debugging=0 \
     --with-openmp \
-    --with-mpi-dir="$MPI_ARCH_PATH" \
+    $mpiConfigure \
     --download-openblas \
     --download-mumps \
     --download-scalapack \

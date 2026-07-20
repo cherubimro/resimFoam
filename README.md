@@ -149,7 +149,12 @@ If you configure PETSc by hand instead, the flags are not optional:
 `--with-mpi-dir` must be OpenFOAM's own MPI. PETSc otherwise downloads its
 own, and since both are linked into one binary you end up with two MPI
 implementations in it and undefined behaviour in parallel — a build that
-compiles and runs, so nothing reports it. `--with-openmp --download-openblas`
+compiles and runs, so nothing reports it. That flag assumes a unified MPI
+prefix (SUSE HPC, Spack, most clusters). On Debian/Ubuntu's split OpenMPI,
+`$MPI_ARCH_PATH` holds only `include/` and `lib/` and this fails at
+`mpi_init() could not be located`; there, replace it with
+`--with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90`. `bootstrapPetsc.sh`
+detects the layout and picks the right form for you. `--with-openmp --download-openblas`
 builds OpenBLAS `USE_OPENMP=1`, so `OMP_NUM_THREADS` alone governs both BLAS
 and the solver's own threading; without them you get either the unoptimized
 netlib reference or a threaded BLAS on a second, independent

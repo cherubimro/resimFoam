@@ -40,6 +40,12 @@ wmake applications/resimStatic/src || exit 1
 #   --with-mpi-dir        MUST be OpenFOAM's own MPI ($MPI_ARCH_PATH).  A PETSc
 #                         that downloads its own MPI puts two implementations in
 #                         one binary; parallel behaviour is then undefined.
+#                         Works where MPI_ARCH_PATH is a unified prefix (SUSE
+#                         HPC, Spack, most clusters).  On Debian/Ubuntu's split
+#                         OpenMPI it finds the C parts but not the Fortran ones
+#                         ("mpi_init() could not be located"); there, drop it
+#                         for --with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90.
+#                         bootstrapPetsc.sh picks the right form automatically.
 #   --with-openmp         together these build OpenBLAS with USE_OPENMP=1, so
 #   --download-openblas   OMP_NUM_THREADS alone drives both BLAS and the
 #                         solver's own OpenMP -- one knob.  Do NOT add
