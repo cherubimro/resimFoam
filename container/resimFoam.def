@@ -8,8 +8,14 @@
 # convention -- which matters, because that library changed under this repo on
 # 2026-07-20 and nothing would have flagged a comparison spanning the change.
 #
-# Build (needs ~25 GB scratch and root or --fakeroot):
-#     apptainer build resimFoam.sif resimFoam.def
+# Build FROM THE REPOSITORY ROOT (needs ~25 GB scratch and root or --fakeroot):
+#     cd <repo root>
+#     apptainer build --fakeroot container/resimFoam.sif container/resimFoam.def
+#
+# The build directory matters: %files source paths are resolved relative to the
+# working directory apptainer build runs in, NOT to this file's location.  The
+# "." in %files must therefore see the repository root -- building from inside
+# container/ copies only container/ and the build fails at bootstrapPetsc.sh.
 #
 # Run:
 #     apptainer exec resimFoam.sif pimpleFoamPrecise -help
@@ -25,20 +31,22 @@ Bootstrap: docker
 From: opencfd/openfoam-dev:2512
 
 %files
-    # Copies the working tree rather than cloning: built from exactly what was
-    # tested, and no credentials needed for a private remote.  To build from
-    # the remote instead, drop this section and clone in %post.
+    # Source "." is the directory apptainer build runs in -- it MUST be the
+    # repository root (see the Build note in the header).  Copies the working
+    # tree rather than cloning: built from exactly what was tested, and no
+    # credentials needed for a private remote.  To build from the remote
+    # instead, drop this section and clone in %post.
     #
     # NOTE this copies the tree VERBATIM, gitignored files included.  A tree
     # that has run the testcases carries ~1.4 GB of extraction stores and
     # replay output.  %post deletes it below -- Apptainer squashes the final
     # sandbox, so removing there really does keep it out of the .sif, unlike
-    # Docker layers -- but building from a clean tree is still faster:
-    #     (cd tutorials/squareCylinderFace/testcases/mode1-strict0 && ./Allclean)
+    # Docker layers -- but a clean tree copies faster.  From the repo root:
+    #     for m in tutorials/squareCylinderFace/testcases/*/; do (cd "$m" && ./Allclean); done
     . /opt/resimFoam
 
 %post
-    set -eu
+    set -e
 
     # --- discard host build/run artifacts ------------------------------------
     # Testcase output, wmake objects and lnInclude symlinks pointing at host
@@ -58,10 +66,25 @@ From: opencfd/openfoam-dev:2512
     # Fortran LAPACK layer.  The OpenFOAM images are Debian-based; adjust for
     # an RPM base.
     apt-get update
-    apt-get install -y --no-install-recommends gfortran git ca-certificates make
+    # PETSc build dependencies the OpenFOAM image lacks:
+    #   python3  configure is a Python script (#!/usr/bin/env python3)
+    #   cmake    PETSc builds --download-scalapack with CMake
+    #   git      --download-openblas clones OpenBLAS
+    #   gfortran MUMPS, and OpenBLAS's Fortran LAPACK layer
+    #   patch    PETSc patches MUMPS during its build
+    #   bzip2    insurance for any .tar.bz2 package tarball
+    apt-get install -y --no-install-recommends \
+        gfortran git ca-certificates make python3 cmake patch bzip2
     rm -rf /var/lib/apt/lists/*
 
+    # OpenFOAM's etc/bashrc is not written to be sourced under `set -e` or
+    # `set -u`: it references variables before defining them and runs probe
+    # commands that return non-zero at top level.  Either flag aborts the source
+    # (the -u form fails loudly, the -e form silently), so relax both across it
+    # and restore -e for the build steps, where a failure should stop the build.
+    set +e
     . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    set -e
 
     # --- PETSc ---------------------------------------------------------------
     # Pinned, not "release".  resimFoam carries no PETSC_VERSION guards and is
@@ -82,12 +105,27 @@ From: opencfd/openfoam-dev:2512
     # --- resimFoam -----------------------------------------------------------
     ./Allwmake
 
-    # Fail the build here rather than shipping an image that silently lacks the
-    # solvers: Allwmake skips them, with a message, if PETSc is inadequate.
-    command -v pimpleFoamPrecise >/dev/null 2>&1 \
-        || { echo "resimFoam.def: pimpleFoamPrecise absent after Allwmake" 1>&2; exit 1; }
-    command -v resimPotential >/dev/null 2>&1 \
-        || { echo "resimFoam.def: resimPotential absent after Allwmake" 1>&2; exit 1; }
+    # wmake installs the utilities and libresimFoam into FOAM_USER_APPBIN /
+    # FOAM_USER_LIBBIN, which OpenFOAM derives from $HOME and $USER.  In %post
+    # that is /root/... (fakeroot), but at run time apptainer sets $HOME to the
+    # invoking user, so that path is absent from the image and the binaries
+    # cannot be found -- which is exactly what %test caught.  Relocate them into
+    # the system FOAM_APPBIN / FOAM_LIBBIN, which the bashrc puts on PATH and
+    # LD_LIBRARY_PATH for every user regardless of $HOME.
+    cp -a "$FOAM_USER_APPBIN"/. "$FOAM_APPBIN"/
+    cp -a "$FOAM_USER_LIBBIN"/. "$FOAM_LIBBIN"/
+
+    # Verify the SYSTEM copies exist directly.  Checking $FOAM_APPBIN/<name>
+    # rather than `command -v` is deliberate: PATH still carries the build-time
+    # FOAM_USER_APPBIN entry, so command -v would resolve there and hide whether
+    # the relocate actually happened.
+    for _app in pimpleFoamPrecise resimPotential resimInit resimCompare
+    do
+        [ -x "$FOAM_APPBIN/$_app" ] \
+            || { echo "resimFoam.def: $_app not in system FOAM_APPBIN after relocate" 1>&2; exit 1; }
+    done
+    [ -e "$FOAM_LIBBIN/libresimFoam.so" ] \
+        || { echo "resimFoam.def: libresimFoam.so not in system FOAM_LIBBIN after relocate" 1>&2; exit 1; }
 
 %environment
     export PETSC_DIR=/opt/petsc
@@ -99,11 +137,13 @@ From: opencfd/openfoam-dev:2512
     export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
 
 %runscript
-    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    # `|| true`: see %post -- the bashrc is not safe under a caller's set -e,
+    # and Apptainer may run these sections with it enabled.
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc || true
     exec "$@"
 
 %test
-    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc || true
     pimpleFoamPrecise -help >/dev/null || exit 1
     resimPotential   -help >/dev/null || exit 1
     resimInit        -help >/dev/null || exit 1

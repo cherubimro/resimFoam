@@ -7,3 +7,9 @@ doc/doxygen/*
 !doc/doxygen/.gitkeep
 tutorials/squareCylinderFace/Alltest-run/
 .claude/
+
+# Apptainer/Singularity build artifacts -- multi-GB images, never committed.
+# The repo tracks only the .def recipe; the image is built from it.
+*.sif
+*.sandbox/
+container/*.sif

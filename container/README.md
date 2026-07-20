@@ -29,9 +29,14 @@ artifact. The specific things to expect trouble from, in rough order:
 
 ## Build
 
+Build **from the repository root**, not from `container/` — `%files` resolves
+its source relative to the build working directory, so building from elsewhere
+copies the wrong tree and fails at `bootstrapPetsc.sh`:
+
 ```sh
-apptainer build resimFoam.sif resimFoam.def      # needs root or --fakeroot
-apptainer test  resimFoam.sif                    # solvers present, PETSc has MUMPS+OpenMP
+cd <repo root>
+apptainer build --fakeroot container/resimFoam.sif container/resimFoam.def
+apptainer test  container/resimFoam.sif          # solvers present, PETSc has MUMPS+OpenMP
 ```
 
 The `%test` section is a smoke check. The real verification is the mode-1
