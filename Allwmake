@@ -1,5 +1,22 @@
 #!/bin/sh
 cd "${0%/*}" || exit
+
+# --- Toolchain preconditions -------------------------------------------------
+# Fail with one clear message rather than a wall of compiler diagnostics.
+for _cc in gcc g++
+do
+    command -v "$_cc" >/dev/null 2>&1 || {
+        echo "resimFoam: '$_cc' not found -- install it and rerun" 1>&2
+        exit 1
+    }
+done
+
+[ -n "$WM_PROJECT_DIR" ] || {
+    echo "resimFoam: OpenFOAM environment not set -- source etc/bashrc first" 1>&2
+    echo "           (e.g. . /usr/lib/openfoam/openfoam2512/etc/bashrc)" 1>&2
+    exit 1
+}
+
 # resimFoam 4D window: library + init utility + (optional) strict-0 solver
 wmake libso src/resimFoam || exit 1
 wmake applications/resimInit/src || exit 1
@@ -9,12 +26,157 @@ wmake applications/resimStatic/src || exit 1
 
 # pimpleFoamPrecise (mode-1 strict-0 congruent solver) needs PETSc+MUMPS.
 # Modes 1-functional/2/3 need only the library + resimInit built above.
+#
+# Known-good PETSc configuration for this solver.  Only the MPI path is
+# site-specific; everything else is downloaded, so this ports across distros:
+#
+#   ./configure PETSC_ARCH=arch-linux-c-opt \
+#       --with-debugging=0 \
+#       --with-openmp \
+#       --with-mpi-dir=$MPI_ARCH_PATH \
+#       --download-openblas \
+#       --download-mumps --download-scalapack
+#
+#   --with-mpi-dir        MUST be OpenFOAM's own MPI ($MPI_ARCH_PATH).  A PETSc
+#                         that downloads its own MPI puts two implementations in
+#                         one binary; parallel behaviour is then undefined.
+#   --with-openmp         together these build OpenBLAS with USE_OPENMP=1, so
+#   --download-openblas   OMP_NUM_THREADS alone drives both BLAS and the
+#                         solver's own OpenMP -- one knob.  Do NOT add
+#                         --download-openblas-use-pthreads: it switches OpenBLAS
+#                         to USE_THREAD=1 and reintroduces a second, independent
+#                         OPENBLAS_NUM_THREADS knob.  Downloading rather than
+#                         using a distro OpenBLAS package also keeps this
+#                         portable: package names, versions and threading models
+#                         all differ between distros.  --download-fblaslapack,
+#                         by contrast, yields the unoptimized netlib reference:
+#                         correct but markedly slower through MUMPS's dense
+#                         fronts.
+#   --download-mumps      supplies the MatMumps* API directSolve.H calls.
+#                         MUMPS is Fortran, so this needs gfortran.
+#   --download-scalapack  hard dependency of PETSc's MUMPS build.  The solver
+#                         disables it at runtime (ICNTL(13)=1 in directSolve.H)
+#                         for reproducibility, but it must still be linked.
+#
+# Threading.  With the recipe above there is exactly one knob, OMP_NUM_THREADS.
+# It governs both the solver's own OpenMP regions (Make/options builds with
+# -fopenmp) and OpenBLAS, which PETSc builds USE_OPENMP=1 when --with-openmp is
+# set:
+#
+#   OMP_NUM_THREADS=1 pimpleFoamPrecise ...   fully single-threaded; this is the
+#                                             baseline for bit-exact comparison
+#   OMP_NUM_THREADS=N pimpleFoamPrecise ...   N threads through both layers
+#
+# OPENBLAS_NUM_THREADS is deliberately NOT part of this setup, but is documented
+# here because it is easy to meet by accident.  It has no effect on a USE_OPENMP
+# OpenBLAS; it applies only to a pthreads build (USE_THREAD=1), which is what
+# most distro OpenBLAS packages ship and what --download-openblas-use-pthreads
+# produces.  Against such a build OpenBLAS ignores OMP_NUM_THREADS entirely and
+# obeys OPENBLAS_NUM_THREADS, so a single-threaded run needs both pinned:
+#
+#   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pimpleFoamPrecise ...
+#
+# Getting that wrong is silent: the run completes, and only the numbers differ.
+# The PETSC_HAVE_OPENMP check below is what detects it.
+#
+# The checks below verify the resulting build rather than trusting it.
 if [ -n "$PETSC_DIR" ] && [ -d "$PETSC_DIR" ]
 then
-    wmake applications/pimpleFoamPrecise || exit 1
+    # directSolve.H calls MatMumpsSetIcntl/MatMumpsGetInfog/MatMumpsGetRinfog.
+    # petscmat.h hides all of them behind #ifdef PETSC_HAVE_MUMPS, so a PETSc
+    # built without MUMPS fails as "not declared in this scope" -- check the
+    # config header instead and say what is actually wrong.
+    if [ -n "$PETSC_ARCH" ]
+    then
+        petscConf="$PETSC_DIR/$PETSC_ARCH/include/petscconf.h"
+    else
+        petscConf="$PETSC_DIR/include/petscconf.h"
+    fi
+
+    [ -f "$petscConf" ] || {
+        echo "resimFoam: no petscconf.h at $petscConf" 1>&2
+        echo "           PETSC_DIR/PETSC_ARCH do not point at a built PETSc" 1>&2
+        exit 1
+    }
+
+    # Only pimpleFoamPrecise needs MUMPS (directSolve.H calls MatMumps*).
+    # resimPotential drives KSPLSQR and needs plain PETSc, so a MUMPS-less
+    # PETSc skips just the former rather than failing the whole build.
+    buildPrecise=yes
+
+    grep -q "PETSC_HAVE_MUMPS" "$petscConf" || {
+        echo "resimFoam: PETSc at $PETSC_DIR${PETSC_ARCH:+/$PETSC_ARCH} was built without MUMPS" 1>&2
+        echo "           -- skipping pimpleFoamPrecise (mode-1 strict-0 bit-exact solver)." 1>&2
+        echo "           To build it, reconfigure PETSc with:" 1>&2
+        echo "             --download-mumps --download-scalapack" 1>&2
+        buildPrecise=no
+    }
+
+    # libpetsc.so carries MUMPS's Fortran objects and pulls libgfortran, which
+    # comes with the gfortran compiler package.  gfortran is also needed to
+    # build PETSc itself: both MUMPS and OpenBLAS declare Fortran build
+    # languages (OpenBLAS ships the Fortran LAPACK layer).
+    command -v gfortran >/dev/null 2>&1 || {
+        echo "resimFoam: 'gfortran' not found -- skipping pimpleFoamPrecise." 1>&2
+        echo "           MUMPS and OpenBLAS's LAPACK are Fortran; install" 1>&2
+        echo "           gcc-fortran (or the equivalent for your distro)." 1>&2
+        buildPrecise=no
+    }
+
+    # pimpleFoamPrecise links OpenFOAM and PETSc into one binary, so both must
+    # use the same MPI. A private mpi.h under PETSC_ARCH means PETSc built its
+    # own (--download-mpich) and will clash with OpenFOAM's system MPI.
+    petscMPI="$PETSC_DIR${PETSC_ARCH:+/$PETSC_ARCH}/include/mpi.h"
+    if [ "$WM_MPLIB" = "SYSTEMOPENMPI" ] && [ -f "$petscMPI" ]
+    then
+        echo "resimFoam: WARNING -- OpenFOAM uses $WM_MPLIB but PETSc bundles its" 1>&2
+        echo "           own MPI ($petscMPI)." 1>&2
+        echo "           Two MPI implementations in one binary; parallel runs are" 1>&2
+        echo "           undefined. Rebuild PETSc with --with-mpi-dir=\$MPI_ARCH_PATH" 1>&2
+    fi
+
+    # Reference netlib BLAS (-lflapack -lfblas, what --download-fblaslapack
+    # builds) is unoptimized.  MUMPS drives BLAS3 hard through its frontal
+    # factorizations, so this costs real solve time.  Correct, just slow --
+    # note it rather than failing.
+    petscVars="$PETSC_DIR${PETSC_ARCH:+/$PETSC_ARCH}/lib/petsc/conf/petscvariables"
+    if [ -f "$petscVars" ] && grep -q "^BLASLAPACK_LIB.*-lfblas" "$petscVars"
+    then
+        echo "resimFoam: NOTE -- PETSc is using reference netlib BLAS/LAPACK." 1>&2
+        echo "           An optimized BLAS is substantially faster for the dense" 1>&2
+        echo "           fronts MUMPS factorizes.  Reconfigure PETSc with" 1>&2
+        echo "           --with-openmp --download-openblas (see recipe above)." 1>&2
+    elif ! grep -q "PETSC_HAVE_OPENMP" "$petscConf"
+    then
+        # The solver builds with -fopenmp, so OMP_NUM_THREADS governs its own
+        # threading.  A PETSc without OpenMP cannot put its BLAS under that
+        # same variable, so a threaded BLAS ends up on a second, independent
+        # knob and OMP_NUM_THREADS=1 no longer means a single-threaded run.
+        echo "resimFoam: NOTE -- PETSc was built without OpenMP, so its BLAS is not" 1>&2
+        echo "           governed by OMP_NUM_THREADS.  If that BLAS is threaded its" 1>&2
+        echo "           thread count is a separate knob (OPENBLAS_NUM_THREADS for" 1>&2
+        echo "           OpenBLAS), and OMP_NUM_THREADS=1 alone will NOT give a" 1>&2
+        echo "           single-threaded run -- which matters for bit-exact" 1>&2
+        echo "           comparisons.  Reconfigure PETSc with --with-openmp" 1>&2
+        echo "           --download-openblas to put both under one variable." 1>&2
+    fi
+
+    if [ "$buildPrecise" = yes ]
+    then
+        wmake applications/pimpleFoamPrecise || exit 1
+    fi
+
+    # Needs only base PETSc (KSPLSQR), never MUMPS -- always build it.
     wmake applications/resimPotential || exit 1
 else
-    echo "resimFoam: PETSC_DIR not set/found -- skipping pimpleFoamPrecise"
-    echo "           (only mode-1 strict-0 needs it; set PETSC_DIR/PETSC_ARCH and rerun)"
+    echo "resimFoam: PETSC_DIR not configured -- these need PETSc and are skipped:"
+    echo "             pimpleFoamPrecise  (mode-1 strict-0 bit-exact solver)"
+    echo "             resimPotential     (mode-2 ghost-band vector-potential codec)"
+    echo "           The library, resimInit, resimCompare, resimQuantize and"
+    echo "           resimStatic built above are enough for modes 1-functional/2/3."
+    echo "           For mode-1 strict-0, set PETSC_DIR/PETSC_ARCH to a PETSc built"
+    echo "           with MUMPS, and make sure PETSc and OpenFOAM use the same MPI"
+    echo "           library -- OpenFOAM here uses ${WM_MPLIB:-(unset)}${MPI_ARCH_PATH:+ at $MPI_ARCH_PATH},"
+    echo "           so configure PETSc with --with-mpi-dir=\$MPI_ARCH_PATH. Then rerun."
 fi
 echo "resimFoam: build complete"
