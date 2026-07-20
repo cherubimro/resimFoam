@@ -99,6 +99,36 @@ then
         exit 1
     }
 
+    # PETSc API drift shows up exactly like a missing package: a symbol from
+    # directSolve.H reported "not declared in this scope".  Nothing else names
+    # the version, so say it here before the compiler gets a chance to mislead.
+    petscTestedMajor=3
+    petscTestedMinor=22
+    petscVerH="$PETSC_DIR/include/petscversion.h"
+
+    if [ -f "$petscVerH" ]
+    then
+        pvMajor=`sed -n 's/^#define PETSC_VERSION_MAJOR  *\([0-9][0-9]*\).*/\1/p' "$petscVerH"`
+        pvMinor=`sed -n 's/^#define PETSC_VERSION_MINOR  *\([0-9][0-9]*\).*/\1/p' "$petscVerH"`
+        pvSub=`sed -n 's/^#define PETSC_VERSION_SUBMINOR  *\([0-9][0-9]*\).*/\1/p' "$petscVerH"`
+
+        if [ "$pvMajor" != "$petscTestedMajor" ]
+        then
+            echo "resimFoam: PETSc $pvMajor.$pvMinor.$pvSub -- this solver is written" 1>&2
+            echo "           against the PETSc $petscTestedMajor.x API.  A major version" 1>&2
+            echo "           change breaks APIs; refusing rather than emitting a wall of" 1>&2
+            echo "           'not declared in this scope' errors." 1>&2
+            exit 1
+        elif [ "$pvMinor" != "$petscTestedMinor" ]
+        then
+            echo "resimFoam: NOTE -- PETSc $pvMajor.$pvMinor.$pvSub; verified against" 1>&2
+            echo "           $petscTestedMajor.$petscTestedMinor.  Building anyway.  If" 1>&2
+            echo "           directSolve.H or resimPotential.C now fails on a PETSc symbol" 1>&2
+            echo "           being undeclared, suspect an API change between these" 1>&2
+            echo "           versions before suspecting your configure line." 1>&2
+        fi
+    fi
+
     # Only pimpleFoamPrecise needs MUMPS (directSolve.H calls MatMumps*).
     # resimPotential drives KSPLSQR and needs plain PETSc, so a MUMPS-less
     # PETSc skips just the former rather than failing the whole build.
