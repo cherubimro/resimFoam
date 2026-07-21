@@ -31,8 +31,12 @@ cannot build the OpenFOAM v2512 resimFoam needs. Three ways forward:
    `/usr/lib/openfoam/openfoam2512`). Not yet run end-to-end.
 2. **Add version 2512 to the package** (`spack edit openfoam`, add a `version()`
    with the right tag/hash) — carries a build risk newer OpenFOAM may need.
-3. **Newer spack** — a release past 0.23 may already carry 2512; check
-   `spack versions openfoam` there.
+3. **Newer spack** — the `openfoam` package (maintained by OpenCFD) carries
+   **2412 / 2506 / 2512** in spack ≥ 0.24 and `develop`. The zypper spack here
+   is 0.23.1 and is NOT git-updatable, so use a git clone
+   (`git clone https://github.com/spack/spack`) to get them. Even then, target
+   **2512** — resimFoam has no version guards and is verified only against it,
+   so 2606 risks compile breaks (e.g. `scatterList` removal).
 
 Still to confirm once OpenFOAM is external:
 
