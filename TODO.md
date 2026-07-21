@@ -234,32 +234,48 @@ cannot separate: the solver's own -fopenmp regions (the "bit-safe per-element
 loops") and MUMPS's internal OpenMP factorization (MUMPS is built with OpenMP
 because PETSc was configured --with-openmp).
 
-Reconciling with §9: §9's byte-identical T=2,4 most likely ran against a PETSc
-whose MUMPS was **sequential** (no OpenMP), so OMP_NUM_THREADS scaled only the
-bit-safe solver loops. This session's --with-openmp builds MUMPS with OpenMP,
-whose threaded factorization reduces in a nondeterministic order -> the ~1e-14
-divergence. That is a hypothesis (the likelier of the two, since the solver
-loops are claimed bit-safe and presumably were in §9), not yet confirmed.
+### Confirmed: MUMPS's OpenMP is the cause; the solver loops are bit-safe
 
-Next experiment to confirm and to find a multithread-strict-0 path: a PETSc
-built **without** --with-openmp (sequential MUMPS), solver still -fopenmp. If
-OMP_NUM_THREADS=4 then returns to exact 0.0, MUMPS's OpenMP was the cause and
-sequential MUMPS is the fix (matching §9); if it still fails, the solver's own
-loops are not bit-safe at width>1. Not yet run.
+A PETSc built **without** --with-openmp (sequential MUMPS, serial OpenBLAS),
+solver still compiled -fopenmp, run at OMP_NUM_THREADS=4:
 
-### The design tension this exposes
+| build | OMP_NUM_THREADS=1 | OMP_NUM_THREADS=4 |
+|---|---|---|
+| --with-openmp (threaded MUMPS) | PASS | **FAIL ~1e-14** |
+| no --with-openmp (sequential MUMPS) | PASS | **PASS, exact 0.0** |
 
-Multithreaded speed and multithreaded strict-0 are in conflict, but NOT via the
-BLAS (the 2x2 rules that out):
+Sequential MUMPS restores exact 0.0 at width 4. Two things are now settled:
 
-  - **width-1 strict-0 suffices** (multithreading only for the statistical
-    modes 2/3, which are fine -- they were bit-identical across hosts): the
-    current build is correct as-is; document strict-0 = single-threaded.
-  - **multithreaded strict-0 is required** (§9 treated it as a goal): needs the
-    OMP-threaded direct-solve path made deterministic. The next experiment
-    above tests whether sequential MUMPS delivers that. The BLAS build does not
-    matter either way.
+  - **MUMPS's internal OpenMP factorization was the culprit** -- its threaded
+    reduction order is nondeterministic across the subset vs re-run members.
+  - **The solver's own -fopenmp per-element loops ARE bit-safe at width>1** --
+    they thread at OMP=4 in the sequential-MUMPS run and strict-0 still holds.
+    The "bit-safe per-element loops" claim is validated.
 
-The sharper statement of the law: strict-0 needs same width **and** a
-deterministic (effectively single-threaded) direct solve -- not same width
-alone, and not a BLAS choice.
+This matches the §9 reconciliation: §9's byte-identical T=2,4 ran a sequential
+MUMPS. The regression this session was building PETSc --with-openmp, which
+turns MUMPS's OpenMP on.
+
+### Recommendation for mode-1
+
+  - **Default build (--with-openmp, threaded MUMPS -- what the container ships):**
+    mode-1 strict-0 holds **only at OMP_NUM_THREADS=1**. At width>1 it fails at
+    ~1e-14. Faster MUMPS for large systems and the other modes; strict-0 is
+    single-threaded.
+
+  - **Multithreaded mode-1 strict-0, if required:** build PETSc **without**
+    --with-openmp (sequential MUMPS). Validated exact 0.0 at OMP=4. The catch:
+    the MUMPS direct solve -- the expensive part -- is now serial; only the
+    solver's per-element loops parallelize, so the speedup is limited. Mode-1 is
+    designed for laptop-sized windows (strict-0 is window-size independent), so
+    a serial solve is usually acceptable and small-window is the intended
+    scaling axis, not threads.
+
+  - The BLAS build is irrelevant to strict-0 either way (the 2x2 proved it). A
+    "fast + strict-0" variant -- sequential MUMPS + pthreads OpenBLAS
+    (--download-openblas-use-pthreads, no --with-openmp) so the dense BLAS still
+    threads via OPENBLAS_NUM_THREADS while MUMPS stays serial -- is plausible
+    but NOT yet validated.
+
+The sharper statement of the law: strict-0 needs same width **and** a sequential
+MUMPS factorization -- not same width alone, and not a BLAS choice.
