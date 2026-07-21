@@ -55,12 +55,26 @@ bit-identical by construction rather than by convention, and it is the
 container runtime HPC sites actually allow (rootless, no daemon). Weaker at
 *expressing* the build; it freezes whatever went in, correct or not.
 
+**Docker** — the same immutable-image idea as Apptainer, and already half in
+use here: `container/resimFoam.def` builds `From: docker://opencfd/openfoam-dev
+:2512`, so the base is a Docker image and the `%post`/`%files`/`%environment`
+sections map almost line-for-line to a `Dockerfile` (`RUN` / `COPY` / `ENV`).
+Where it differs is deployment: Docker needs a root daemon, which HPC compute
+nodes do not allow, so it is a local-dev / CI / cloud tool, not the thing that
+runs on the cluster. The clean division of labour is a Dockerfile as the
+authored recipe (good for CI and Docker Hub), converted to a `.sif` for the
+cluster with `apptainer build resimFoam.sif docker-daemon://resimfoam:tag` (or
+straight from a registry) — no second recipe to maintain. A Dockerfile mirror
+of the `.def` is the concrete TODO; the build-C recipe (sequential MUMPS +
+pthreads OpenBLAS, the two-knob threading) is identical in both.
+
 **Combining** is the natural end state: a builder (Spack or EasyBuild) declares
-and builds the stack, Apptainer freezes the result into the artifact that gets
-distributed and cited. The lock file or easyconfig gives provenance, the image
-gives reproducibility. Spack and EasyBuild are alternatives to each other, not
-to Apptainer; picking between them is mostly a question of what the target
-sites already run.
+and builds the stack, an image (Apptainer for the cluster, Docker for CI/cloud)
+freezes the result into the artifact that gets distributed and cited. The lock
+file or easyconfig gives provenance, the image gives reproducibility. Spack and
+EasyBuild are alternatives to each other; Apptainer and Docker are alternatives
+to each other (and convert between themselves); picking within each pair is
+mostly a question of what the target sites already run.
 
 ### OpenFOAM lineage: pick deliberately, because the names collide
 
