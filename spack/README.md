@@ -19,31 +19,45 @@ The three things that matter all resolved: **MUMPS sequential** (`~openmp` — t
 strict-0 requirement), **OpenBLAS pthreads**, and OpenMPI as an **external** so
 PETSc links the same MPI as OpenFOAM.
 
-**OpenFOAM v2512 is not in spack 0.23.1.** Checked: the `openfoam` package (the
-ESI line — spack also ships `openfoam-org` and `foam-extend`, different
-codebases) declares versions only up to **2312**; there is no 2512. So spack
-cannot build the OpenFOAM v2512 resimFoam needs. Three ways forward:
+**OpenFOAM v2512 is not in stock spack.** The `openfoam` package (the ESI line —
+spack also ships `openfoam-org` and `foam-extend`, different codebases) declares
+versions only up to **2312** in spack 0.23.1 and up to **2506** even in
+`develop` (1.3.0.dev0). v2512 (Dec 2025) is too new for the package. Two ways to
+a spack-managed OpenFOAM 2512, plus the external fallback:
 
-1. **External OpenFOAM (recommended, what the yaml assumes).** Register the
-   already-installed v2512 as an external and let spack build only PETSc against
-   its MPI — mirrors the container. `spack external find openfoam`, or the
-   `packages: openfoam: externals:` template in `spack.yaml` (dev-host prefix
-   `/usr/lib/openfoam/openfoam2512`). Not yet run end-to-end.
-2. **Add version 2512 to the package** (`spack edit openfoam`, add a `version()`
-   with the right tag/hash) — carries a build risk newer OpenFOAM may need.
-3. **Newer spack** — the `openfoam` package (maintained by OpenCFD) carries
-   **2412 / 2506 / 2512** in spack ≥ 0.24 and `develop`. The zypper spack here
-   is 0.23.1 and is NOT git-updatable, so use a git clone
-   (`git clone https://github.com/spack/spack`) to get them. Even then, target
-   **2512** — resimFoam has no version guards and is verified only against it,
-   so 2606 risks compile breaks (e.g. `scatterList` removal).
+1. **Build OpenFOAM 2512 with a newer spack + add the version — VERIFIED.**
+   `git clone https://github.com/spack/spack` (the zypper 0.23.1 is not
+   git-updatable), then add v2512 to the `openfoam` package:
 
-Still to confirm once OpenFOAM is external:
+   ```
+   version("2512", sha256="ae9a0a133a2e996b88bd1d0f3cc229e3c49968c368feae61bd3ec63deaf337aa")
+   ```
 
-- **One openmpi across both** — with `unify: true`, the external OpenFOAM and
-  spack's PETSc must land on the *same* `[e]openmpi`. Check with `spack spec`.
-- **`^mumps~openmp` sticks** — re-grep the concretized spec; a threaded MUMPS
-  silently breaks strict-0.
+   (`spack checksum openfoam 2512` computes this; the URL pattern
+   `sourceforge/v2512/OpenFOAM-v2512.tgz` resolves.)  The full env then
+   concretizes — checked on spack 1.3.0.dev0:
+
+   ```
+   openfoam@2512 ^openmpi@5.0.10
+   petsc@3.22.4 ~openmp +mumps ^mumps@5.9.0 ~openmp ^openblas@0.3.33 threads=pthreads
+   ```
+
+   One openmpi across both (unify), sequential MUMPS, pthreads OpenBLAS — the
+   build-C recipe, whole stack. NOTE spack builds its **own** openmpi (5.0.10
+   here), a *different* MPI than the dev host / container (4.1.6); internally
+   consistent, but do not mix a spack-built binary with a native one.
+   Concretization verified; `spack install` is a multi-hour compile, not run.
+
+2. **External OpenFOAM (works on any spack, incl. 0.23.1).** Register the
+   already-installed v2512 and let spack build only PETSc against its MPI —
+   mirrors the container, no multi-hour OpenFOAM build. `spack external find
+   openfoam`, or the `packages: openfoam: externals:` template in `spack.yaml`
+   (dev-host prefix `/usr/lib/openfoam/openfoam2512`). Simplest if you already
+   have 2512 installed.
+
+Whichever route: target **2512**, not newer — resimFoam has no version guards
+and is verified only against it (2606 risks compile breaks, e.g. `scatterList`
+removal).
 
 ## Using it
 
