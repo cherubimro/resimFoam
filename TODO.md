@@ -271,11 +271,29 @@ turns MUMPS's OpenMP on.
     a serial solve is usually acceptable and small-window is the intended
     scaling axis, not threads.
 
-  - The BLAS build is irrelevant to strict-0 either way (the 2x2 proved it). A
-    "fast + strict-0" variant -- sequential MUMPS + pthreads OpenBLAS
-    (--download-openblas-use-pthreads, no --with-openmp) so the dense BLAS still
-    threads via OPENBLAS_NUM_THREADS while MUMPS stays serial -- is plausible
-    but NOT yet validated.
+  - The BLAS build is irrelevant to strict-0 (the 2x2 proved it). A "fast +
+    strict-0" variant -- sequential MUMPS + pthreads OpenBLAS
+    (--download-openblas-use-pthreads, no --with-openmp) so the dense BLAS
+    threads via OPENBLAS_NUM_THREADS while MUMPS stays serial -- is now
+    **validated**: mode-1 at OMP=4, OPENBLAS_NUM_THREADS=4 -> STRICT-0 PASS,
+    exact 0.0. But at COARSE it was 456 s vs 473 s for serial BLAS -- ~3.6%, a
+    single-run difference within noise. Threaded dense kernels barely help
+    because the COARSE fronts are small and the MUMPS solve is a fraction of the
+    pipeline (blockMesh + 100-step dump + iterative exterior + compare). It may
+    matter at the verbatim 3.3M-cell window (~29x larger fronts), but that is
+    untested. Not worth the extra build for laptop-sized mode-1.
+
+### Multithread mode-1 in one table
+
+| build | MUMPS | BLAS | strict-0 @ OMP>1 | note |
+|---|---|---|---|---|
+| A (default/container) | threaded | OpenMP | FAIL ~1e-14 | strict-0 only at OMP=1 |
+| B (no --with-openmp) | sequential | serial | PASS | validated; serial BLAS |
+| C (no --with-openmp + pthreads BLAS) | sequential | pthreads | PASS | validated; ~3.6% faster than B at COARSE (noise) |
+
+Practical order: OMP=1 on A (ships today) > B for threaded small/medium windows
+> C only for large production windows (its BLAS gain is unproven there). Scale
+by window size, not threads.
 
 The sharper statement of the law: strict-0 needs same width **and** a sequential
 MUMPS factorization -- not same width alone, and not a BLAS choice.
