@@ -156,19 +156,21 @@ From: opencfd/openfoam-dev:2512
     echo "resimFoam image: solvers present, MUMPS present and SEQUENTIAL (strict-0 safe)"
 
 %labels
-    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.22.4 (MUMPS, OpenBLAS USE_OPENMP=1)
+    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.22.4 (sequential MUMPS, pthreads OpenBLAS)
     OpenFOAM    v2512 (ESI / openfoam.com line -- NOT openfoam.org, NOT foam-extend)
-    PETSc       3.22.4
+    PETSc       3.22.4 (MUMPS built WITHOUT OpenMP -> strict-0 at any thread width)
 
 %help
     resimFoam: extraction / resimulation / validation for a 4D simulation
     window.  See /opt/resimFoam/README.md.
 
-    Threading
-        OMP_NUM_THREADS governs both the solver and OpenBLAS; it defaults to 1.
-        Strict-0 requires dump and replay at the SAME width.  Do not set
-        OPENBLAS_NUM_THREADS -- it has no effect on this USE_OPENMP build, and
-        setting it suggests a second knob that does not exist here.
+    Threading -- TWO knobs (MUMPS is sequential, so strict-0 holds at any values)
+        OMP_NUM_THREADS       the solver's own -fopenmp loops.  Default 1.
+        OPENBLAS_NUM_THREADS  the pthreads OpenBLAS.  Default 1; SET IT -- unset,
+                              pthreads OpenBLAS grabs every core.
+        mode-1 strict-0 is byte-exact at any combination: MUMPS runs on one
+        thread regardless, which is the requirement.  Threading the solver loops
+        and BLAS does not break it.
 
     MPI
         Strict-0 replay is single-process and needs no host MPI.

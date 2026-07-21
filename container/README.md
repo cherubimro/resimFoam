@@ -1,31 +1,26 @@
 # Container images
 
 `resimFoam.def` — Apptainer definition freezing OpenFOAM v2512, PETSc 3.22.4
-(MUMPS, OpenBLAS `USE_OPENMP=1`) and resimFoam into one image.
+(**sequential** MUMPS, **pthreads** OpenBLAS) and resimFoam into one image.
 
-## Status: written, NOT built
+## Status: built and validated
 
-This definition has never been built or run. It was written on 2026-07-20 from
-a stack that *was* verified natively on the development machine — the three sqc
-testcases pass there, mode-1 strict-0 gating on exact 0.0 — but the machine has
-no Apptainer installed and 6.4 GB free, against a build needing roughly 25 GB.
+Built and run on Ubuntu 24.04 / gcc 13.3 (base `opencfd/openfoam-dev:2512`).
+mode-1 strict-0 passes **inside the image** at both OMP=1 and OMP=4 (exact 0.0),
+and modes 2/3 pass too. The 781 MB `.sif` is a build artifact (gitignored); the
+repo tracks only this recipe.
 
-Treat it as a starting point that encodes a working recipe, not as a tested
-artifact. The specific things to expect trouble from, in rough order:
+Notes carried over from bringing it up (each was a real fix):
 
-1. **Base image name and tag.** `opencfd/openfoam-dev:2512` is what the top-level
-   README points users at. Unverified: whether that tag exists, and whether it
-   is the right variant (`-dev` / `-default` / `-run` differ in whether the
-   wmake toolchain is present — the build needs it).
-2. **OpenFOAM path inside the image.** `%post` sources
-   `/usr/lib/openfoam/openfoam2512/etc/bashrc`, which is the path on the
-   development host. The Docker images may place it elsewhere (e.g. under
-   `/opt/`). Check with `docker run --rm <image> find / -name bashrc -path '*openfoam*'`.
-3. **Package manager.** `%post` uses `apt-get`, assuming a Debian-based image.
-   An RPM base needs `zypper`/`dnf` instead.
-4. **Build resources.** PETSc with `--download-openblas --download-mumps
-   --download-scalapack` compiles OpenBLAS and MUMPS from source: on the
-   development host that stage alone took roughly 40 minutes.
+1. **Build from the repository root**, not `container/` — `%files` source is
+   relative to the build working directory (see Build below).
+2. **OpenFOAM path** inside the base image is
+   `/usr/lib/openfoam/openfoam2512/etc/bashrc` (confirmed for this base).
+3. **Package manager** is `apt-get` (Debian base). An RPM base needs
+   `zypper`/`dnf` instead, and the PETSc deps installed in `%post`
+   (`gfortran cmake python3 patch bzip2`) named accordingly.
+4. **Build resources.** PETSc compiles OpenBLAS + MUMPS + ScaLAPACK from
+   source (~40 min); the whole build needs ~25 GB scratch.
 
 ## Build
 
@@ -58,20 +53,24 @@ OpenMP/OpenBLAS library"*. "Same OpenBLAS" is a correctness precondition, and
 nothing in the repository records or checks which BLAS a store was written
 under. An image makes it true by construction.
 
-This is not hypothetical: the PETSc under this repository moved netlib →
-distro OpenBLAS 0.3.13 (pthreads) → downloaded OpenBLAS 0.3.28
-(`USE_OPENMP=1`) on 2026-07-20. Any strict-0 comparison spanning that change
-is invalid by the law, and nothing would have reported it.
+This is not hypothetical: the PETSc under this repository churned through
+several BLAS/threading builds on 2026-07-20/21. Any strict-0 comparison
+spanning a build change is invalid by the law, and nothing would have reported
+it — the image ends that by pinning one build.
 
 ## Threading
 
-`OMP_NUM_THREADS` is the only knob, and defaults to 1 in the image. Because
-PETSc builds OpenBLAS with `USE_OPENMP=1`, it governs both BLAS and the
-solver's own OpenMP. Do **not** set `OPENBLAS_NUM_THREADS`: it has no effect on
-this build, and setting it implies a second knob that does not exist here.
+Two knobs, both defaulting to 1 in the image:
 
-Strict-0 requires dump and replay at the same width. PORT-PLAN.md §9 records
-per-width validation passing byte-identical at T = 1, 2 and 4.
+* `OMP_NUM_THREADS` — the solver's own `-fopenmp` loops.
+* `OPENBLAS_NUM_THREADS` — the pthreads OpenBLAS. **Set it explicitly** — unset,
+  pthreads OpenBLAS grabs every core.
+
+MUMPS is built **sequential** (no OpenMP), so mode-1 strict-0 is byte-exact at
+**any** values of the two knobs — verified in the image at OMP=1 and OMP=4.
+That is the whole reason for the sequential-MUMPS build: a threaded MUMPS breaks
+strict-0 at width>1, and MUMPS is used only for strict-0 here. See the repo
+`TODO.md` for the isolation experiments behind this.
 
 ## MPI
 

@@ -1,28 +1,30 @@
-# Spack environment for resimFoam: OpenFOAM v2512 + PETSc (MUMPS, OpenMP
-# OpenBLAS), concretized as one unified stack.
+# Spack environment for resimFoam's PETSc dependency: sequential MUMPS +
+# pthreads OpenBLAS (the container's build C).
 #
 #     spack env create resimfoam spack.yaml
 #     spack env activate resimfoam
 #     spack concretize -f          # READ THE OUTPUT -- see spack/README.md
-#     spack install
+#     spack install                # builds PETSc + deps
 #
 # Then build resimFoam against it (see spack/README.md for the exports).
 #
-# The point of doing this in one environment rather than three `spack install`
-# lines is `unify: true` below.  Both failures that cost real time on
-# 2026-07-20 were consistency failures, not missing packages: PETSc had built
-# its own MPICH while OpenFOAM used the system OpenMPI (two MPI
-# implementations linked into one binary, undefined in parallel, silent), and
-# separately the BLAS identity was neither pinned nor recorded.  A unified
-# concretization makes both structurally impossible rather than merely
-# checked-for.
+# OPENFOAM IS NOT BUILT BY SPACK HERE.  Spack 0.23.1's `openfoam` package tops
+# out at v2312 -- there is no v2512 (checked: newest declared is 2312).  So
+# OpenFOAM v2512 is used as an EXTERNAL (register the already-installed one; see
+# packages: below and spack/README.md).  Spack builds only PETSc.  This mirrors
+# the container: system OpenFOAM, spack/PETSc built against its MPI.
+#
+# `unify: true` still matters: it forces PETSc and the external OpenFOAM onto
+# the SAME openmpi, which is the consistency guarantee -- two MPIs in one binary
+# is the silent failure it prevents.  The `spack spec` for the PETSc half is
+# verified (see spack/README.md); the external-OpenFOAM wiring is not yet run.
 
 spack:
   specs:
-    # ESI / openfoam.com line.  NOT `openfoam-org` (Foundation) and NOT
-    # foam-extend: resimFoam uses ESI-line APIs and carries no lineage guard,
-    # so the wrong one fails as ordinary compile errors naming nothing useful.
-    - openfoam@2512
+    # OpenFOAM is external (2512 not in spack 0.23.1) -- see packages: below.
+    # It is the ESI / openfoam.com line; spack also ships `openfoam-org`
+    # (Foundation) and `foam-extend`, which are different codebases resimFoam
+    # will not build against.
 
     # Pinned deliberately.  resimFoam has no PETSC_VERSION guards anywhere and
     # is verified against 3.22; a newer minor release can move an API and
@@ -49,9 +51,20 @@ spack:
       require:
         - "threads=pthreads"
 
-    # Name the MPI provider explicitly so OpenFOAM and PETSc cannot land on
-    # different ones.  Change to mpich (or a site external) to match the
-    # cluster fabric -- what matters is that it is ONE provider, not which.
+    # OpenFOAM v2512 as an external (spack 0.23.1 has no 2512 to build).  Fill
+    # in prefix/modules for YOUR install and add `openfoam` to specs: above, or
+    # register it with `spack external find openfoam`.  On the dev host the
+    # prefix is /usr/lib/openfoam/openfoam2512.  The version string is what
+    # forces the ESI line; do not point this at openfoam-org.
+    #   openfoam:
+    #     externals:
+    #       - spec: "openfoam@2512"
+    #         prefix: /usr/lib/openfoam/openfoam2512
+    #     buildable: false
+
+    # Prefer the system OpenMPI as an external so PETSc and OpenFOAM share the
+    # host MPI (matches the container).  `spack external find openmpi` writes
+    # this for you; otherwise name the provider so at least ONE mpi is chosen.
     all:
       providers:
         mpi: [openmpi]

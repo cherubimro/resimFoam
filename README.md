@@ -175,18 +175,17 @@ Mode-1 strict-0 additionally needs PETSc — see the PETSc section above.
 
 ### Clusters
 
-Two routes, both **written but not yet built** — see each README for what is
-unverified:
+Two routes:
 
-* `container/` — Apptainer definition freezing the whole stack into one image.
-  Lower effort, and it makes the strict-0 requirement of a *fixed* OpenBLAS
-  true by construction rather than by convention. Strict-0 replay is
-  single-process, so it needs no host-MPI binding.
-* `spack/` — Spack environment concretizing OpenFOAM and PETSc together
-  (`unify: true`), so they cannot land on different MPIs or different BLAS.
-  Integrates with a site module hierarchy; Spack builds the dependencies,
-  `./Allwmake` still builds resimFoam.
+* `container/` — Apptainer image, **built and validated** (mode-1 strict-0
+  passes inside it at OMP=1 and OMP=4). Freezes the whole stack into one `.sif`;
+  strict-0 replay is single-process, so it needs no host-MPI binding.
+* `spack/` — Spack environment for **PETSc** (build C: sequential MUMPS,
+  pthreads OpenBLAS). The PETSc spec is verified to concretize; OpenFOAM v2512
+  is an **external** because spack 0.23.1 has no 2512 package. `unify: true`
+  keeps PETSc and the external OpenFOAM on one openmpi. `./Allwmake` still
+  builds resimFoam.
 
-They compose — Spack can build what goes into the image. Whichever you use,
-`Allwmake`'s checks and the mode-1 testcase (`COARSE=1 ./Allrun`, gating on
+They compose — Spack can build the PETSc that goes into an image. Whichever you
+use, `Allwmake`'s checks and the mode-1 testcase (`COARSE=1 ./Allrun`, gating on
 exact 0.0) are what tell you the result is sound.

@@ -1,11 +1,12 @@
 # Spack environment
 
-`spack.yaml` builds the dependency stack — OpenFOAM v2512, PETSc 3.22.4 with
-**sequential** MUMPS and **pthreads** OpenBLAS — as one unified concretization.
-This is the same recipe as the container's build C. Spack builds the
-*dependencies*; resimFoam itself is still built by `./Allwmake`.
+`spack.yaml` builds resimFoam's **PETSc** dependency — 3.22.4 with **sequential**
+MUMPS and **pthreads** OpenBLAS, the container's build C — as a concretized
+spec. OpenFOAM v2512 is used as an **external**, not built by spack (see below).
+Spack builds PETSc; OpenFOAM is the system install; resimFoam itself is still
+built by `./Allwmake`.
 
-## Status: PETSc spec concretizes (verified); full env not yet installed
+## Status: PETSc spec concretizes (verified); OpenFOAM blocked in spack 0.23.1
 
 The PETSc half was concretized on Spack 0.23.1 and resolves correctly:
 
@@ -15,36 +16,49 @@ petsc@3.22.1 ~openmp +mumps ^mumps@5.7.3 ~openmp ^openblas@0.3.28 threads=pthrea
 ```
 
 The three things that matter all resolved: **MUMPS sequential** (`~openmp` — the
-strict-0 requirement), **OpenBLAS pthreads**, and OpenMPI taken as an
-**external** so PETSc links the same MPI as OpenFOAM. Not yet `spack install`ed,
-and `openfoam@2512` was not concretized (see below).
+strict-0 requirement), **OpenBLAS pthreads**, and OpenMPI as an **external** so
+PETSc links the same MPI as OpenFOAM.
 
-Still to check before a full build:
+**OpenFOAM v2512 is not in spack 0.23.1.** Checked: the `openfoam` package (the
+ESI line — spack also ships `openfoam-org` and `foam-extend`, different
+codebases) declares versions only up to **2312**; there is no 2512. So spack
+cannot build the OpenFOAM v2512 resimFoam needs. Three ways forward:
 
-1. **`openfoam@2512`** — confirm the version exists in your Spack and builds;
-   it is the ESI line (`openfoam-org` is the Foundation fork and will not build
-   this repo). This is the untested half.
-2. **One openmpi across both** — with `unify: true` and openmpi as an external,
-   OpenFOAM and PETSc must land on the *same* openmpi. Confirm with
-   `spack spec` on the full env that both show the same `[e]openmpi`.
-3. **`^mumps~openmp` really sticks** — re-grep the concretized spec for
-   `mumps` and confirm `~openmp`; a threaded MUMPS silently breaks strict-0.
+1. **External OpenFOAM (recommended, what the yaml assumes).** Register the
+   already-installed v2512 as an external and let spack build only PETSc against
+   its MPI — mirrors the container. `spack external find openfoam`, or the
+   `packages: openfoam: externals:` template in `spack.yaml` (dev-host prefix
+   `/usr/lib/openfoam/openfoam2512`). Not yet run end-to-end.
+2. **Add version 2512 to the package** (`spack edit openfoam`, add a `version()`
+   with the right tag/hash) — carries a build risk newer OpenFOAM may need.
+3. **Newer spack** — a release past 0.23 may already carry 2512; check
+   `spack versions openfoam` there.
+
+Still to confirm once OpenFOAM is external:
+
+- **One openmpi across both** — with `unify: true`, the external OpenFOAM and
+  spack's PETSc must land on the *same* `[e]openmpi`. Check with `spack spec`.
+- **`^mumps~openmp` sticks** — re-grep the concretized spec; a threaded MUMPS
+  silently breaks strict-0.
 
 ## Using it
 
 ```sh
+spack external find openfoam openmpi   # register system OpenFOAM v2512 + its MPI
 spack env create resimfoam spack.yaml
 spack env activate resimfoam
-spack concretize -f        # read this
-spack install              # long: builds OpenFOAM and PETSc from source
+spack concretize -f                    # read this: confirm [e]openfoam@2512 + [e]openmpi
+spack install                          # builds PETSc + deps (OpenFOAM is external)
 ```
 
-Then build resimFoam against the environment:
+Then build resimFoam against the environment (OpenFOAM env from the external,
+PETSc from spack):
 
 ```sh
-source "$(spack location -i openfoam)/etc/bashrc"
+source /usr/lib/openfoam/openfoam2512/etc/bashrc   # the external OpenFOAM
 export PETSC_DIR="$(spack location -i petsc)"
 unset PETSC_ARCH           # Spack installs PETSc prefix-style, with no arch
+export OPENBLAS_NUM_THREADS=1   # pthreads OpenBLAS -- else it grabs every core
 ./Allwmake
 ```
 
@@ -102,5 +116,5 @@ also much less work to stand up from the recipe already verified natively.
 They compose: Spack builds what goes into the image. If only one gets built,
 the container is the lower-effort path to the property that actually matters
 here, and EasyBuild is the harder third option — its toolchain model wants to
-supply OpenBLAS, which needs checking against the `USE_OPENMP=1` requirement
-before it can be trusted.
+supply OpenBLAS, which needs checking against the `threads=pthreads` +
+sequential-MUMPS requirement before it can be trusted.
