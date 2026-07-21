@@ -182,3 +182,84 @@ would likely still mean something.
 That asymmetry is the practical argument for recording BLAS identity in the
 store: it turns "was this dump made before or after the rebuild?" from
 something someone has to remember into something `resimCompare` can check.
+
+## Strict-0 is width-1-only with the USE_OPENMP OpenBLAS (regression vs §9)
+
+Date raised: 2026-07-21.
+
+The mode-1 strict-0 law, as PORT-PLAN.md §9 recorded it, was "same OpenMP width
+-> byte-identical", validated at T = 1, 2, 4. That is no longer true with this
+session's PETSc. Measured:
+
+| OMP_NUM_THREADS | strict-0 |
+|---|---|
+| 1 | PASS, exact 0.0 |
+| 2 | FAIL, interior ~1e-14 |
+| 4 | FAIL, interior ~1e-14 |
+
+Reproduced on two independent stacks, so it is not toolchain- or
+container-specific:
+
+| stack | width 4 U / p / nut interior max\|diff\| |
+|---|---|
+| dev host, openSUSE, gcc 7.5 | 4.1e-15 / 1.2e-14 / 2.3e-15 |
+| container, Ubuntu 24.04, gcc 13.3 | 3.4e-15 / 1.4e-14 / 1.8e-15 |
+
+In every case the same-width law was satisfied (all members ran at the same
+width; the Allrun's width-mismatch check did not fire), the Dirichlet-pinned
+band was **exactly 0**, and only the free interior diverged, at machine-epsilon
+scale. The native and container digits differ slightly -- rounding noise, not a
+fixed algorithmic offset, which is the signature of nondeterministic
+multithreaded reduction rather than a bug.
+
+### Isolation experiment: it is OMP threading, NOT the BLAS
+
+A first guess blamed the threaded BLAS. A 2x2 on a PETSc rebuilt with the
+pthreads OpenBLAS (USE_THREAD=1, two independent knobs) disproves that:
+
+| | OPENBLAS_NUM_THREADS=1 | OPENBLAS_NUM_THREADS=4 |
+|---|---|---|
+| OMP_NUM_THREADS=1 | PASS (exact 0) | PASS (exact 0) |
+| OMP_NUM_THREADS=4 | **FAIL ~1e-14** | FAIL ~1e-14 |
+
+The verdict tracks OMP_NUM_THREADS exactly and is completely independent of
+OPENBLAS_NUM_THREADS. Threaded BLAS with a serial solver (top-right) is exact
+0.0; serial BLAS with a threaded solver (bottom-left) fails. **The BLAS is not
+the cause.** The choice of one-knob USE_OPENMP vs two-knob pthreads OpenBLAS is
+irrelevant to strict-0, and switching BLAS build does not fix multithreaded
+strict-0.
+
+The cause is the OMP_NUM_THREADS-driven path, which is two things the 2x2
+cannot separate: the solver's own -fopenmp regions (the "bit-safe per-element
+loops") and MUMPS's internal OpenMP factorization (MUMPS is built with OpenMP
+because PETSc was configured --with-openmp).
+
+Reconciling with §9: §9's byte-identical T=2,4 most likely ran against a PETSc
+whose MUMPS was **sequential** (no OpenMP), so OMP_NUM_THREADS scaled only the
+bit-safe solver loops. This session's --with-openmp builds MUMPS with OpenMP,
+whose threaded factorization reduces in a nondeterministic order -> the ~1e-14
+divergence. That is a hypothesis (the likelier of the two, since the solver
+loops are claimed bit-safe and presumably were in §9), not yet confirmed.
+
+Next experiment to confirm and to find a multithread-strict-0 path: a PETSc
+built **without** --with-openmp (sequential MUMPS), solver still -fopenmp. If
+OMP_NUM_THREADS=4 then returns to exact 0.0, MUMPS's OpenMP was the cause and
+sequential MUMPS is the fix (matching §9); if it still fails, the solver's own
+loops are not bit-safe at width>1. Not yet run.
+
+### The design tension this exposes
+
+Multithreaded speed and multithreaded strict-0 are in conflict, but NOT via the
+BLAS (the 2x2 rules that out):
+
+  - **width-1 strict-0 suffices** (multithreading only for the statistical
+    modes 2/3, which are fine -- they were bit-identical across hosts): the
+    current build is correct as-is; document strict-0 = single-threaded.
+  - **multithreaded strict-0 is required** (§9 treated it as a goal): needs the
+    OMP-threaded direct-solve path made deterministic. The next experiment
+    above tests whether sequential MUMPS delivers that. The BLAS build does not
+    matter either way.
+
+The sharper statement of the law: strict-0 needs same width **and** a
+deterministic (effectively single-threaded) direct solve -- not same width
+alone, and not a BLAS choice.
