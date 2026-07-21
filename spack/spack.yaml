@@ -32,18 +32,22 @@ spack:
     #            which petscmat.h hides behind #ifdef PETSC_HAVE_MUMPS.
     #            Pulls scalapack, which MUMPS requires at link time even
     #            though the solver disables it at runtime (ICNTL(13)=1).
-    #   +openmp  makes OpenBLAS threading answer to OMP_NUM_THREADS, the same
-    #            variable the solver's own -fopenmp regions use.  One knob.
-    - petsc@3.22.4 +mumps +openmp ~debug
+    #   ~openmp  PETSc without OpenMP.  Paired with ^mumps~openmp below this
+    #            gives SEQUENTIAL MUMPS -- the gold-law requirement: mode-1
+    #            strict-0 is byte-exact only when MUMPS runs single-threaded,
+    #            and MUMPS is used only for strict-0 here, so threaded MUMPS has
+    #            no upside and breaks bit-exactness at OMP>1.
+    - petsc@3.22.4 +mumps ~openmp ~debug ^mumps~openmp
 
   packages:
-    # One BLAS, threaded through OpenMP.  A pthreads OpenBLAS would obey
-    # OPENBLAS_NUM_THREADS instead, reintroducing a second independent knob --
-    # and then OMP_NUM_THREADS=1 would no longer mean a single-threaded run,
-    # which is what strict-0 comparisons assume.
+    # pthreads OpenBLAS: threads the dense kernels inside MUMPS's serial
+    # factorization via OPENBLAS_NUM_THREADS (proven not to break strict-0),
+    # independent of the sequential-MUMPS choice above.  Two knobs by design --
+    # OMP_NUM_THREADS (solver loops) and OPENBLAS_NUM_THREADS (BLAS).  This
+    # matches the container's build C exactly.
     openblas:
       require:
-        - "threads=openmp"
+        - "threads=pthreads"
 
     # Name the MPI provider explicitly so OpenFOAM and PETSc cannot land on
     # different ones.  Change to mpich (or a site external) to match the

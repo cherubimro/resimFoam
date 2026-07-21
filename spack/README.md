@@ -1,31 +1,34 @@
 # Spack environment
 
 `spack.yaml` builds the dependency stack — OpenFOAM v2512, PETSc 3.22.4 with
-MUMPS, OpenBLAS with OpenMP threading — as one unified concretization. Spack
-builds the *dependencies*; resimFoam itself is still built by `./Allwmake`.
+**sequential** MUMPS and **pthreads** OpenBLAS — as one unified concretization.
+This is the same recipe as the container's build C. Spack builds the
+*dependencies*; resimFoam itself is still built by `./Allwmake`.
 
-## Status: written, NOT built
+## Status: PETSc spec concretizes (verified); full env not yet installed
 
-Never run. Spack is not installed on the development machine. The variant names
-and structure below reflect how Spack's packages are organised, but every line
-is unverified against a real concretization — `spack concretize -f` is the
-first thing to run, and reading its output is not optional.
+The PETSc half was concretized on Spack 0.23.1 and resolves correctly:
 
-Most likely to need adjustment:
+```
+petsc@3.22.1 ~openmp +mumps ^mumps@5.7.3 ~openmp ^openblas@0.3.28 threads=pthreads
+             ^[e]openmpi@4.1.6   (external = the system OpenMPI OpenFOAM uses)
+```
 
-1. **`petsc@3.22.4 +mumps +openmp ~debug`** — variant names are stable, but
-   check `spack info petsc` for your Spack version. Confirm the concretized
-   spec really pulls `mumps` and `scalapack`.
-2. **`openblas require: threads=openmp`** — confirm with
-   `spack spec -I petsc | grep openblas` that the resolved openblas carries
-   `threads=openmp` and not `threads=pthreads`. This is the single most
-   important thing to verify; getting it wrong is silent (see Threading).
-3. **`openfoam@2512`** — confirm the version exists in your Spack. Note this
-   package is the ESI line; `openfoam-org` is the Foundation fork and will not
-   build this repository.
-4. **MPI provider** — `openmpi` is a placeholder. On a cluster you almost
-   certainly want the site MPI as an external, so Spack does not build a
-   private one that cannot talk to the fabric.
+The three things that matter all resolved: **MUMPS sequential** (`~openmp` — the
+strict-0 requirement), **OpenBLAS pthreads**, and OpenMPI taken as an
+**external** so PETSc links the same MPI as OpenFOAM. Not yet `spack install`ed,
+and `openfoam@2512` was not concretized (see below).
+
+Still to check before a full build:
+
+1. **`openfoam@2512`** — confirm the version exists in your Spack and builds;
+   it is the ESI line (`openfoam-org` is the Foundation fork and will not build
+   this repo). This is the untested half.
+2. **One openmpi across both** — with `unify: true` and openmpi as an external,
+   OpenFOAM and PETSc must land on the *same* openmpi. Confirm with
+   `spack spec` on the full env that both show the same `[e]openmpi`.
+3. **`^mumps~openmp` really sticks** — re-grep the concretized spec for
+   `mumps` and confirm `~openmp`; a threaded MUMPS silently breaks strict-0.
 
 ## Using it
 
@@ -74,14 +77,14 @@ Roughly 5 minutes and ~1 GB of scratch. The verbatim (dx=0.001) variant needs
 
 ## Threading
 
-`OMP_NUM_THREADS` governs both OpenBLAS and the solver's own OpenMP regions,
-provided openblas concretized as `threads=openmp`. Verify that; if openblas
-resolves to `threads=pthreads` instead, it silently answers to
-`OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS=1` stops meaning a single-threaded
-run — while everything still builds and runs.
+Two knobs, matching build C: `OMP_NUM_THREADS` drives the solver's own
+`-fopenmp` loops; `OPENBLAS_NUM_THREADS` drives the pthreads OpenBLAS. **Set
+`OPENBLAS_NUM_THREADS` explicitly** — unset, pthreads OpenBLAS grabs every core.
 
-Strict-0 requires dump and replay at the same width. PORT-PLAN.md §9 records
-per-width validation passing byte-identical at T = 1, 2 and 4.
+Because MUMPS is sequential, mode-1 strict-0 is byte-exact at **any** values of
+the two knobs (verified natively; see TODO.md). That is the reason for the
+sequential-MUMPS spec: a threaded MUMPS breaks strict-0 at `OMP>1`, and MUMPS is
+used only for strict-0 here.
 
 ## Spack or a container
 
