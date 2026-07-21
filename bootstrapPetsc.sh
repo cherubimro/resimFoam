@@ -120,12 +120,17 @@ fi
 
 # --- Configure and build -----------------------------------------------------
 # Flags are explained at the top of Allwmake's PETSc section.  In short:
-# OpenFOAM's MPI (never a downloaded one), OpenBLAS built USE_OPENMP=1 so
-# OMP_NUM_THREADS is the only threading knob, and MUMPS with its mandatory
-# ScaLAPACK dependency.
+# OpenFOAM's MPI (never a downloaded one), MUMPS with its mandatory ScaLAPACK,
+# and -- the load-bearing choice -- MUMPS built SEQUENTIAL (no --with-openmp).
+# mode-1 strict-0 is the gold law and needs MUMPS on one thread; MUMPS is only
+# ever used for strict-0 here, so threaded MUMPS has no use case and can only
+# break bit-exactness at OMP>1.  OpenBLAS is threaded via pthreads
+# (--download-openblas-use-pthreads, OPENBLAS_NUM_THREADS) so the dense kernels
+# inside MUMPS's serial factorization still parallelize.
 echo "bootstrapPetsc: configuring PETSc in $PETSC_DIR"
 echo "                arch: $petscArch"
 echo "                mpi:  $mpiKind"
+echo "                mumps: sequential; openblas: pthreads"
 
 cd "$PETSC_DIR" || exit 1
 
@@ -133,9 +138,8 @@ cd "$PETSC_DIR" || exit 1
 ./configure \
     PETSC_ARCH="$petscArch" \
     --with-debugging=0 \
-    --with-openmp \
     $mpiConfigure \
-    --download-openblas \
+    --download-openblas --download-openblas-use-pthreads \
     --download-mumps \
     --download-scalapack \
 || {
@@ -156,11 +160,9 @@ grep -q "PETSC_HAVE_MUMPS" "$petscConf" || {
     echo "bootstrapPetsc: built, but MUMPS is missing from $petscConf" 1>&2
     rc=1
 }
-grep -q "PETSC_HAVE_OPENMP" "$petscConf" || {
-    echo "bootstrapPetsc: built, but OpenMP is missing -- BLAS threading would" 1>&2
-    echo "                then need a separate OPENBLAS_NUM_THREADS knob" 1>&2
-    rc=1
-}
+# Deliberately NOT requiring PETSC_HAVE_OPENMP: this build omits --with-openmp
+# so MUMPS stays sequential (strict-0 at any OMP width).  The absence of OpenMP
+# is intended, not a defect.
 [ -f "$PETSC_DIR/$petscArch/include/mpi.h" ] && {
     echo "bootstrapPetsc: built, but PETSc installed its own mpi.h -- it did not" 1>&2
     echo "                use $MPI_ARCH_PATH and will clash with OpenFOAM's MPI" 1>&2

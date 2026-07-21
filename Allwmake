@@ -32,10 +32,11 @@ wmake applications/resimStatic/src || exit 1
 #
 #   ./configure PETSC_ARCH=arch-linux-c-opt \
 #       --with-debugging=0 \
-#       --with-openmp \
 #       --with-mpi-dir=$MPI_ARCH_PATH \
-#       --download-openblas \
+#       --download-openblas --download-openblas-use-pthreads \
 #       --download-mumps --download-scalapack
+#
+#   NOTE: no --with-openmp.  That is the load-bearing choice -- see Threading.
 #
 #   --with-mpi-dir        MUST be OpenFOAM's own MPI ($MPI_ARCH_PATH).  A PETSc
 #                         that downloads its own MPI puts two implementations in
@@ -46,44 +47,33 @@ wmake applications/resimStatic/src || exit 1
 #                         ("mpi_init() could not be located"); there, drop it
 #                         for --with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90.
 #                         bootstrapPetsc.sh picks the right form automatically.
-#   --with-openmp         together these build OpenBLAS with USE_OPENMP=1, so
-#   --download-openblas   OMP_NUM_THREADS alone drives both BLAS and the
-#                         solver's own OpenMP -- one knob.  Do NOT add
-#                         --download-openblas-use-pthreads: it switches OpenBLAS
-#                         to USE_THREAD=1 and reintroduces a second, independent
-#                         OPENBLAS_NUM_THREADS knob.  Downloading rather than
-#                         using a distro OpenBLAS package also keeps this
-#                         portable: package names, versions and threading models
-#                         all differ between distros.  --download-fblaslapack,
-#                         by contrast, yields the unoptimized netlib reference:
-#                         correct but markedly slower through MUMPS's dense
-#                         fronts.
 #   --download-mumps      supplies the MatMumps* API directSolve.H calls.
-#                         MUMPS is Fortran, so this needs gfortran.
+#                         MUMPS is Fortran, so this needs gfortran.  WITHOUT
+#                         --with-openmp it is built SEQUENTIAL -- see Threading.
+#   -openblas-use-pthreads OpenBLAS threaded via OPENBLAS_NUM_THREADS (its own
+#                         knob, independent of --with-openmp).  Threads the dense
+#                         kernels inside MUMPS's serial factorization; proven not
+#                         to break strict-0.  --download-fblaslapack instead
+#                         gives the unoptimized netlib reference: slow.
 #   --download-scalapack  hard dependency of PETSc's MUMPS build.  The solver
 #                         disables it at runtime (ICNTL(13)=1 in directSolve.H)
 #                         for reproducibility, but it must still be linked.
 #
-# Threading.  With the recipe above there is exactly one knob, OMP_NUM_THREADS.
-# It governs both the solver's own OpenMP regions (Make/options builds with
-# -fopenmp) and OpenBLAS, which PETSc builds USE_OPENMP=1 when --with-openmp is
-# set:
+# Threading -- the whole point of omitting --with-openmp.  mode-1 strict-0 (the
+# gold law) is byte-exact ONLY when MUMPS runs on ONE thread; threaded MUMPS
+# breaks it at ~1e-14.  MUMPS is used ONLY for strict-0 here, so threaded MUMPS
+# has no use case -- pure downside.  --with-openmp turns MUMPS's OpenMP on, so
+# we omit it.  Result: two knobs.
 #
-#   OMP_NUM_THREADS=1 pimpleFoamPrecise ...   fully single-threaded; this is the
-#                                             baseline for bit-exact comparison
-#   OMP_NUM_THREADS=N pimpleFoamPrecise ...   N threads through both layers
+#   OMP_NUM_THREADS       the solver's own -fopenmp per-element loops (bit-safe:
+#                         strict-0 holds at any width).  MUMPS ignores it
+#                         (sequential).
+#   OPENBLAS_NUM_THREADS  the pthreads OpenBLAS.  SET IT EXPLICITLY -- unset, it
+#                         grabs every core.  Threading it does not break strict-0
+#                         (proven), it just speeds MUMPS's dense kernels.
 #
-# OPENBLAS_NUM_THREADS is deliberately NOT part of this setup, but is documented
-# here because it is easy to meet by accident.  It has no effect on a USE_OPENMP
-# OpenBLAS; it applies only to a pthreads build (USE_THREAD=1), which is what
-# most distro OpenBLAS packages ship and what --download-openblas-use-pthreads
-# produces.  Against such a build OpenBLAS ignores OMP_NUM_THREADS entirely and
-# obeys OPENBLAS_NUM_THREADS, so a single-threaded run needs both pinned:
-#
-#   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 pimpleFoamPrecise ...
-#
-# Getting that wrong is silent: the run completes, and only the numbers differ.
-# The PETSC_HAVE_OPENMP check below is what detects it.
+# strict-0 holds at ANY combination of the two.  A fully single-threaded
+# baseline is OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1.
 #
 # The checks below verify the resulting build rather than trusting it.
 if [ -n "$PETSC_DIR" ] && [ -d "$PETSC_DIR" ]
@@ -181,20 +171,26 @@ then
         echo "resimFoam: NOTE -- PETSc is using reference netlib BLAS/LAPACK." 1>&2
         echo "           An optimized BLAS is substantially faster for the dense" 1>&2
         echo "           fronts MUMPS factorizes.  Reconfigure PETSc with" 1>&2
-        echo "           --with-openmp --download-openblas (see recipe above)." 1>&2
-    elif ! grep -q "PETSC_HAVE_OPENMP" "$petscConf"
+        echo "           --download-openblas --download-openblas-use-pthreads" 1>&2
+        echo "           (see recipe above)." 1>&2
+    elif grep -qE "PETSC_HAVE_OPENMP\b" "$petscConf"
     then
-        # The solver builds with -fopenmp, so OMP_NUM_THREADS governs its own
-        # threading.  A PETSc without OpenMP cannot put its BLAS under that
-        # same variable, so a threaded BLAS ends up on a second, independent
-        # knob and OMP_NUM_THREADS=1 no longer means a single-threaded run.
-        echo "resimFoam: NOTE -- PETSc was built without OpenMP, so its BLAS is not" 1>&2
-        echo "           governed by OMP_NUM_THREADS.  If that BLAS is threaded its" 1>&2
-        echo "           thread count is a separate knob (OPENBLAS_NUM_THREADS for" 1>&2
-        echo "           OpenBLAS), and OMP_NUM_THREADS=1 alone will NOT give a" 1>&2
-        echo "           single-threaded run -- which matters for bit-exact" 1>&2
-        echo "           comparisons.  Reconfigure PETSc with --with-openmp" 1>&2
-        echo "           --download-openblas to put both under one variable." 1>&2
+        # PETSc has OpenMP -> MUMPS was built threaded.  MUMPS is only ever used
+        # for mode-1 strict-0, which is the gold law and needs MUMPS on ONE
+        # thread; threaded MUMPS silently breaks strict-0 at OMP_NUM_THREADS>1
+        # (~1e-14).  The intended build omits --with-openmp so MUMPS is
+        # sequential.  See TODO.md "Strict-0 is width-1-only".
+        echo "resimFoam: WARNING -- this PETSc has OpenMP, so MUMPS is THREADED." 1>&2
+        echo "           mode-1 strict-0 will then hold ONLY at OMP_NUM_THREADS=1;" 1>&2
+        echo "           at width>1 it fails at ~1e-14.  For strict-0 at any width" 1>&2
+        echo "           rebuild PETSc WITHOUT --with-openmp (sequential MUMPS) --" 1>&2
+        echo "           bootstrapPetsc.sh does this." 1>&2
+    else
+        # Intended build: sequential MUMPS, pthreads OpenBLAS.  Two knobs.
+        echo "resimFoam: NOTE -- sequential-MUMPS build (strict-0 at any OMP width)." 1>&2
+        echo "           Threading has two knobs: OMP_NUM_THREADS (solver) and" 1>&2
+        echo "           OPENBLAS_NUM_THREADS (BLAS).  Set OPENBLAS_NUM_THREADS" 1>&2
+        echo "           explicitly -- unset, pthreads OpenBLAS grabs every core." 1>&2
     fi
 
     if [ "$buildPrecise" = yes ]

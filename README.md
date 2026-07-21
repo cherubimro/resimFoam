@@ -141,26 +141,32 @@ Re-running it is safe: an arch that already has what is needed is left alone.
 If you configure PETSc by hand instead, the flags are not optional:
 
 ```sh
-./configure PETSC_ARCH=arch-linux-c-opt --with-debugging=0 --with-openmp \
-    --with-mpi-dir=$MPI_ARCH_PATH --download-openblas \
+./configure PETSC_ARCH=arch-linux-c-opt --with-debugging=0 \
+    --with-mpi-dir=$MPI_ARCH_PATH \
+    --download-openblas --download-openblas-use-pthreads \
     --download-mumps --download-scalapack
 ```
 
-`--with-mpi-dir` must be OpenFOAM's own MPI. PETSc otherwise downloads its
-own, and since both are linked into one binary you end up with two MPI
-implementations in it and undefined behaviour in parallel — a build that
-compiles and runs, so nothing reports it. That flag assumes a unified MPI
-prefix (SUSE HPC, Spack, most clusters). On Debian/Ubuntu's split OpenMPI,
-`$MPI_ARCH_PATH` holds only `include/` and `lib/` and this fails at
-`mpi_init() could not be located`; there, replace it with
-`--with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90`. `bootstrapPetsc.sh`
-detects the layout and picks the right form for you. `--with-openmp --download-openblas`
-builds OpenBLAS `USE_OPENMP=1`, so `OMP_NUM_THREADS` alone governs both BLAS
-and the solver's own threading; without them you get either the unoptimized
-netlib reference or a threaded BLAS on a second, independent
-`OPENBLAS_NUM_THREADS` knob, and `OMP_NUM_THREADS=1` then stops meaning a
-single-threaded run. `Allwmake` checks for each of these and explains what it
-finds. Verified against PETSc 3.22.
+**No `--with-openmp` — this is the key choice.** mode-1 strict-0 (the gold
+law) is byte-exact only when MUMPS runs single-threaded; `--with-openmp` builds
+MUMPS threaded, which silently breaks strict-0 at `OMP_NUM_THREADS>1` (~1e-14).
+MUMPS is used only for strict-0 here, so threaded MUMPS has no upside. Omitting
+`--with-openmp` makes it sequential, and strict-0 then holds at **any** thread
+count.
+
+`--with-mpi-dir` must be OpenFOAM's own MPI, otherwise PETSc downloads its own
+and you get two MPI implementations in one binary — undefined in parallel, and
+nothing reports it. That flag assumes a unified MPI prefix (SUSE HPC, Spack,
+most clusters); on Debian/Ubuntu's split OpenMPI it fails at `mpi_init() could
+not be located`, so replace it with `--with-cc=mpicc --with-cxx=mpicxx
+--with-fc=mpif90`. `bootstrapPetsc.sh` detects the layout automatically.
+
+`--download-openblas-use-pthreads` threads OpenBLAS on its own
+`OPENBLAS_NUM_THREADS` knob (separate from `OMP_NUM_THREADS`), speeding MUMPS's
+dense kernels without breaking strict-0. **Two knobs:** `OMP_NUM_THREADS`
+(solver loops) and `OPENBLAS_NUM_THREADS` (BLAS) — set the latter explicitly or
+pthreads OpenBLAS grabs every core. `Allwmake` checks all of this and explains
+what it finds. Verified against PETSc 3.22.
 
 RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
 dl.openfoam.com. macOS / Windows: use the official Docker images

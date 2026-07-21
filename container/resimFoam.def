@@ -130,11 +130,13 @@ From: opencfd/openfoam-dev:2512
 %environment
     export PETSC_DIR=/opt/petsc
     export PETSC_ARCH=arch-linux-c-opt
-    # One threading knob.  PETSc builds OpenBLAS USE_OPENMP=1, so this governs
-    # both BLAS and the solver's own OpenMP.  Default to 1: that is the
-    # strict-0 baseline, and a silent multi-threaded default is exactly the
-    # kind of thing that changes results without changing anything visible.
+    # Sequential-MUMPS build: two threading knobs, both default to 1 (the
+    # strict-0 baseline).  MUMPS is sequential regardless, so mode-1 strict-0
+    # holds at any values -- these defaults just avoid a silent parallel run.
+    #   OMP_NUM_THREADS      solver's -fopenmp loops
+    #   OPENBLAS_NUM_THREADS pthreads OpenBLAS -- unset, it grabs every core
     export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+    export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 
 %runscript
     # `|| true`: see %post -- the bashrc is not safe under a caller's set -e,
@@ -147,9 +149,11 @@ From: opencfd/openfoam-dev:2512
     pimpleFoamPrecise -help >/dev/null || exit 1
     resimPotential   -help >/dev/null || exit 1
     resimInit        -help >/dev/null || exit 1
-    grep -q PETSC_HAVE_MUMPS  /opt/petsc/arch-linux-c-opt/include/petscconf.h || exit 1
-    grep -q PETSC_HAVE_OPENMP /opt/petsc/arch-linux-c-opt/include/petscconf.h || exit 1
-    echo "resimFoam image: solvers present, PETSc has MUMPS + OpenMP"
+    grep -q PETSC_HAVE_MUMPS /opt/petsc/arch-linux-c-opt/include/petscconf.h || exit 1
+    # MUST be sequential MUMPS (no OpenMP) for strict-0 at any thread width.
+    # \b so this does not match PETSC_HAVE_OPENMPI (the MPI).
+    grep -qE "PETSC_HAVE_OPENMP\b" /opt/petsc/arch-linux-c-opt/include/petscconf.h && exit 1
+    echo "resimFoam image: solvers present, MUMPS present and SEQUENTIAL (strict-0 safe)"
 
 %labels
     Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.22.4 (MUMPS, OpenBLAS USE_OPENMP=1)
