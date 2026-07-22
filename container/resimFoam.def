@@ -1,5 +1,5 @@
 #------------------------------------------------------------------------------
-# resimFoam Apptainer image: OpenFOAM v2512 + PETSc/MUMPS/OpenBLAS + resimFoam
+# resimFoam Apptainer image: OpenFOAM v2606 + PETSc 3.25.3/MUMPS/OpenBLAS + resimFoam
 #
 # Freezes the whole numerical stack into one image.  That is not packaging
 # convenience here: PORT-PLAN.md states the strict-0 law as "dump on one rank
@@ -27,8 +27,12 @@
 # do need the container MPI to match the host fabric; see %help.
 #------------------------------------------------------------------------------
 
+# OpenCFD has no prebuilt v2606 image yet (newest is :2512), so base on plain
+# ubuntu:24.04 and apt-install ESI's official v2606 binaries in %post.  Same
+# Ubuntu 24.04 / gcc 13 the :2512 image uses; revert to From: opencfd/
+# openfoam-dev:2606 (one line, drop the apt-install) once that tag ships.
 Bootstrap: docker
-From: opencfd/openfoam-dev:2512
+From: ubuntu:24.04
 
 %files
     # Source "." is the directory apptainer build runs in -- it MUST be the
@@ -61,20 +65,30 @@ From: opencfd/openfoam-dev:2512
     find /opt/resimFoam -type d -name 'linux*' -path '*/Make/*' -prune -exec rm -rf {} +
     find /opt/resimFoam -type d -name lnInclude -prune -exec rm -rf {} +
 
-    # --- toolchain -----------------------------------------------------------
-    # gfortran is required twice over: MUMPS is Fortran, and OpenBLAS ships the
-    # Fortran LAPACK layer.  The OpenFOAM images are Debian-based; adjust for
-    # an RPM base.
-    apt-get update
-    # PETSc build dependencies the OpenFOAM image lacks:
-    #   python3  configure is a Python script (#!/usr/bin/env python3)
-    #   cmake    PETSc builds --download-scalapack with CMake
+    # --- OpenFOAM v2606 + toolchain ------------------------------------------
+    # Plain ubuntu:24.04 base, so install OpenFOAM from openfoam.com's apt repo
+    # (ESI's official v2606 binaries) plus the PETSc build deps:
+    #   openfoam2606-{default,dev,tools}  libs, wmake/headers, utilities
+    #   python3  PETSc configure is a Python script (#!/usr/bin/env python3)
+    #   cmake    PETSc --download-scalapack (24.04 has 3.28 >= 3.26)
     #   git      --download-openblas clones OpenBLAS
     #   gfortran MUMPS, and OpenBLAS's Fortran LAPACK layer
     #   patch    PETSc patches MUMPS during its build
     #   bzip2    insurance for any .tar.bz2 package tarball
+    #   libopenmpi-dev  the OpenMPI HEADERS (mpi.h).  The openfoam2606 packages
+    #                   pull the OpenMPI runtime but NOT the dev headers, which
+    #                   resimFoam needs to compile (petscsys.h includes mpi.h via
+    #                   Make/options' -I$MPI_ARCH_PATH/include).  The prebuilt
+    #                   opencfd image bundled these; a plain ubuntu base does not.
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
     apt-get install -y --no-install-recommends \
-        gfortran git ca-certificates make python3 cmake patch bzip2
+        ca-certificates curl gnupg gfortran git make python3 cmake patch bzip2 \
+        libopenmpi-dev
+    curl -s https://dl.openfoam.com/add-debian-repo.sh | bash
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        openfoam2606-default openfoam2606-dev openfoam2606-tools
     rm -rf /var/lib/apt/lists/*
 
     # OpenFOAM's etc/bashrc is not written to be sourced under `set -e` or
@@ -83,7 +97,7 @@ From: opencfd/openfoam-dev:2512
     # (the -u form fails loudly, the -e form silently), so relax both across it
     # and restore -e for the build steps, where a failure should stop the build.
     set +e
-    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    . /usr/lib/openfoam/openfoam2606/etc/bashrc
     set -e
 
     # --- PETSc ---------------------------------------------------------------
@@ -103,6 +117,10 @@ From: opencfd/openfoam-dev:2512
     ./bootstrapPetsc.sh "$PETSC_ARCH"
 
     # --- resimFoam -----------------------------------------------------------
+    # apt OpenFOAM sets MPI_ARCH_PATH=/usr, but Ubuntu keeps mpi.h in the openmpi
+    # multiarch subdir; point Make/options' PETSC_MPI_INC at the real dir (it
+    # honours an exported value via ?=) so petscsys.h finds mpi.h.
+    export PETSC_MPI_INC="$(dirname "$(find /usr -name mpi.h -path '*openmpi*' 2>/dev/null | head -1)")"
     ./Allwmake
 
     # wmake installs the utilities and libresimFoam into FOAM_USER_APPBIN /
@@ -141,11 +159,11 @@ From: opencfd/openfoam-dev:2512
 %runscript
     # `|| true`: see %post -- the bashrc is not safe under a caller's set -e,
     # and Apptainer may run these sections with it enabled.
-    . /usr/lib/openfoam/openfoam2512/etc/bashrc || true
+    . /usr/lib/openfoam/openfoam2606/etc/bashrc || true
     exec "$@"
 
 %test
-    . /usr/lib/openfoam/openfoam2512/etc/bashrc || true
+    . /usr/lib/openfoam/openfoam2606/etc/bashrc || true
     pimpleFoamPrecise -help >/dev/null || exit 1
     resimPotential   -help >/dev/null || exit 1
     resimInit        -help >/dev/null || exit 1
@@ -156,8 +174,8 @@ From: opencfd/openfoam-dev:2512
     echo "resimFoam image: solvers present, MUMPS present and SEQUENTIAL (strict-0 safe)"
 
 %labels
-    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.25.3 (sequential MUMPS, pthreads OpenBLAS)
-    OpenFOAM    v2512 (ESI / openfoam.com line -- NOT openfoam.org, NOT foam-extend)
+    Description resimFoam 4D window: OpenFOAM v2606 + PETSc 3.25.3 (sequential MUMPS, pthreads OpenBLAS)
+    OpenFOAM    v2606 (ESI / openfoam.com line -- NOT openfoam.org, NOT foam-extend)
     PETSc       3.25.3 (MUMPS built WITHOUT OpenMP -> strict-0 at any thread width)
 
 %help
