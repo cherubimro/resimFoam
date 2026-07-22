@@ -95,6 +95,18 @@ do
     }
 done
 
+# CMake >= 3.26: newer PETSc bundles a ScaLAPACK whose CMakeLists requires it
+# (PETSc 3.25 does; 3.22 did not).  If the system cmake is older, have PETSc
+# download and build its own rather than failing configure.
+cmakeDownload=
+cmVer=$(cmake --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+cmMaj=${cmVer%%.*}; cmMin=${cmVer#*.}
+if [ -n "$cmMaj" ] && { [ "$cmMaj" -lt 3 ] || { [ "$cmMaj" -eq 3 ] && [ "$cmMin" -lt 26 ]; }; }
+then
+    echo "bootstrapPetsc: system cmake $cmVer < 3.26 -- adding --download-cmake" 1>&2
+    cmakeDownload="--download-cmake"
+fi
+
 # --- Already built? ----------------------------------------------------------
 petscConf="$PETSC_DIR/$petscArch/include/petscconf.h"
 if [ -f "$petscConf" ] \
@@ -134,7 +146,7 @@ echo "                mumps: sequential; openblas: pthreads"
 
 cd "$PETSC_DIR" || exit 1
 
-# shellcheck disable=SC2086  # $mpiConfigure is intentionally word-split
+# shellcheck disable=SC2086  # $mpiConfigure and $cmakeDownload are intentionally word-split
 ./configure \
     PETSC_ARCH="$petscArch" \
     --with-debugging=0 \
@@ -142,6 +154,7 @@ cd "$PETSC_DIR" || exit 1
     --download-openblas --download-openblas-use-pthreads \
     --download-mumps \
     --download-scalapack \
+    $cmakeDownload \
 || {
     echo "bootstrapPetsc: configure failed -- see $PETSC_DIR/configure.log" 1>&2
     exit 1
