@@ -52,7 +52,9 @@ if (useGhostCells && pimple.dict().getOrDefault<bool>("ghostSponge", false))
     List<vectorField> allOifFaces(Pstream::nProcs());
     allOifFaces[Pstream::myProcNo()] = localOifFaceCentres;
     Pstream::gatherList(allOifFaces);
-    Pstream::scatterList(allOifFaces);
+    // gather-to-master then broadcast the full list to all ranks (was the
+    // deprecated scatterList; a no-op single-process, so strict-0 unaffected).
+    Pstream::broadcastList(allOifFaces);
 
     // Flatten the per-rank lists into one big global list.
     label nGlobalOif = 0;
