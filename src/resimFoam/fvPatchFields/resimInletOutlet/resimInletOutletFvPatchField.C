@@ -999,7 +999,8 @@ Foam::resimInletOutletFvPatchField<Type>::resimInletOutletFvPatchField
     const resimInletOutletFvPatchField<Type>& ptf
 )
 :
-    mixedFvPatchField<Type>(ptf),
+    // 2-arg copy ctor: single-arg mixedFvPatchField(ptf) is deprecated in v2606.
+    mixedFvPatchField<Type>(ptf, ptf.internalField()),
     dataDir_(ptf.dataDir_),
     fieldTableName_(ptf.fieldTableName_),
     phiName_(ptf.phiName_),

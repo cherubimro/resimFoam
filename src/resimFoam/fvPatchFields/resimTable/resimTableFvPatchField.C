@@ -862,7 +862,9 @@ Foam::resimTableFvPatchField<Type>::resimTableFvPatchField
     const resimTableFvPatchField<Type>& ptf
 )
 :
-    fixedValueFvPatchField<Type>(ptf),
+    // 2-arg copy ctor: the single-arg fixedValueFvPatchField(ptf) is deprecated
+    // in v2606 ("2026-03: soon = delete"); pass the internal field explicitly.
+    fixedValueFvPatchField<Type>(ptf, ptf.internalField()),
     dataDir_(ptf.dataDir_),
     fieldTableName_(ptf.fieldTableName_),
     setAverage_(ptf.setAverage_),

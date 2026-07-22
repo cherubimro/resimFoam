@@ -773,7 +773,8 @@ resimPressureFvPatchScalarField
     const resimPressureFvPatchScalarField& ptf
 )
 :
-    mixedFvPatchScalarField(ptf),
+    // 2-arg copy ctor: single-arg mixedFvPatchScalarField(ptf) is deprecated in v2606.
+    mixedFvPatchScalarField(ptf, ptf.internalField()),
     dataDir_(ptf.dataDir_),
     pressureFieldName_(ptf.pressureFieldName_),
     gradientFieldName_(ptf.gradientFieldName_),
