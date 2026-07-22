@@ -88,10 +88,10 @@ From: opencfd/openfoam-dev:2512
 
     # --- PETSc ---------------------------------------------------------------
     # Pinned, not "release".  resimFoam carries no PETSC_VERSION guards and is
-    # verified against 3.22; a newer minor release can move an API and fail as
+    # verified against 3.25; a newer minor release can move an API and fail as
     # an undeclared symbol in directSolve.H.  Allwmake reports the mismatch,
     # but pinning avoids it.
-    git clone --depth 1 --branch v3.22.4 \
+    git clone --depth 1 --branch v3.25.3 \
         https://gitlab.com/petsc/petsc.git /opt/petsc
 
     export PETSC_DIR=/opt/petsc
@@ -156,9 +156,9 @@ From: opencfd/openfoam-dev:2512
     echo "resimFoam image: solvers present, MUMPS present and SEQUENTIAL (strict-0 safe)"
 
 %labels
-    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.22.4 (sequential MUMPS, pthreads OpenBLAS)
+    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.25.3 (sequential MUMPS, pthreads OpenBLAS)
     OpenFOAM    v2512 (ESI / openfoam.com line -- NOT openfoam.org, NOT foam-extend)
-    PETSc       3.22.4 (MUMPS built WITHOUT OpenMP -> strict-0 at any thread width)
+    PETSc       3.25.3 (MUMPS built WITHOUT OpenMP -> strict-0 at any thread width)
 
 %help
     resimFoam: extraction / resimulation / validation for a 4D simulation

@@ -99,7 +99,7 @@ then
     # directSolve.H reported "not declared in this scope".  Nothing else names
     # the version, so say it here before the compiler gets a chance to mislead.
     petscTestedMajor=3
-    petscTestedMinor=22
+    petscTestedMinor=25
     petscVerH="$PETSC_DIR/include/petscversion.h"
 
     if [ -f "$petscVerH" ]

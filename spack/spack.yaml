@@ -27,7 +27,7 @@ spack:
     # will not build against.
 
     # Pinned deliberately.  resimFoam has no PETSC_VERSION guards anywhere and
-    # is verified against 3.22; a newer minor release can move an API and
+    # is verified against 3.25; a newer minor release can move an API and
     # surface as an undeclared symbol in directSolve.H.
     #
     #   +mumps   directSolve.H calls MatMumpsSetIcntl/GetInfog/GetRinfog,
@@ -39,7 +39,7 @@ spack:
     #            strict-0 is byte-exact only when MUMPS runs single-threaded,
     #            and MUMPS is used only for strict-0 here, so threaded MUMPS has
     #            no upside and breaks bit-exactness at OMP>1.
-    - petsc@3.22.4 +mumps ~openmp ~debug ^mumps~openmp
+    - petsc@3.25.3 +mumps ~openmp ~debug ^mumps~openmp
 
   packages:
     # pthreads OpenBLAS: threads the dense kernels inside MUMPS's serial

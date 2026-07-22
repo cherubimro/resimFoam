@@ -28,7 +28,7 @@ RUN apt-get update \
 COPY . /opt/resimFoam
 
 # Pin PETSc to the verified version -- resimFoam has no PETSC_VERSION guards.
-ARG PETSC_VERSION=v3.22.4
+ARG PETSC_VERSION=v3.25.3
 
 # Build PETSc (build C, via bootstrapPetsc.sh) + resimFoam, then relocate the
 # binaries and libresimFoam.so into the system FOAM_APPBIN/FOAM_LIBBIN so they

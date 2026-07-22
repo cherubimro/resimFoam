@@ -166,7 +166,7 @@ not be located`, so replace it with `--with-cc=mpicc --with-cxx=mpicxx
 dense kernels without breaking strict-0. **Two knobs:** `OMP_NUM_THREADS`
 (solver loops) and `OPENBLAS_NUM_THREADS` (BLAS) — set the latter explicitly or
 pthreads OpenBLAS grabs every core. `Allwmake` checks all of this and explains
-what it finds. Verified against PETSc 3.22.
+what it finds. Verified against PETSc 3.25.
 
 RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
 dl.openfoam.com. macOS / Windows: use the official Docker images
