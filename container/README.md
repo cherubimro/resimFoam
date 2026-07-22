@@ -96,10 +96,28 @@ docker build -f container/Dockerfile -t resimfoam:2512 .
 docker run --rm resimfoam:2512 pimpleFoamPrecise -help
 ```
 
-Status: **written, not built here** — this box has no Docker daemon access (not
-in the `docker` group, no rootless podman), so the Dockerfile is unbuilt. Its
-recipe is identical to the `.sif`'s, which *is* validated, so the risk is low,
-but it has not been run.
+Status: **built and validated** (image `resimfoam:2512`, 2.65 GB). mode-1
+strict-0 passes inside it at OMP=1 and OMP=4 — exact 0.0, sequential MUMPS
+confirmed.
+
+Running a case (the image runs as root by default; use your uid to keep output
+yours):
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
+  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
+  -v "$PWD":/work -w /work/tutorials/squareCylinderFace/testcases/mode1-strict0 \
+  resimfoam:2512 bash -c 'COARSE=1 ./Allrun'
+```
+
+Two docker-run notes: mount `/etc/passwd` + `/etc/group` read-only so your uid
+resolves inside the container (else OpenFOAM's `getpwuid`/`$HOME` lookups make
+it exit non-zero after finishing); and run `Allclean` on the **host** before,
+not inside the bind mount — an in-container `Allclean` under `--user` raced the
+overlay and spuriously failed the first `blockMesh` (the run then repeated and
+passed). Neither is a resimFoam or build-C issue; both are docker bind-mount /
+`--user` quirks.
 
 Docker vs Apptainer: Docker needs a root daemon, which HPC compute nodes do not
 allow — so Docker is the **local-dev / CI / registry** artifact, and the `.sif`
