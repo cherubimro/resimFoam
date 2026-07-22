@@ -82,3 +82,29 @@ Multi-rank *source* runs are different: the container's OpenMPI must be
 ABI-compatible with the host launcher, so either bind the host MPI or rebuild
 the image against the site's. Multi-rank sources are outside strict-0 scope
 regardless.
+
+## Docker
+
+`Dockerfile` is a line-for-line mirror of `resimFoam.def` — same build C
+(sequential MUMPS + pthreads OpenBLAS, both via `bootstrapPetsc.sh`), same
+base image, same relocate-to-`FOAM_APPBIN` step. Build **from the repo root**
+(the `COPY` context is the whole tree; a repo-root `.dockerignore` keeps out the
+`.sif`, build artifacts and testcase output):
+
+```sh
+docker build -f container/Dockerfile -t resimfoam:2512 .
+docker run --rm resimfoam:2512 pimpleFoamPrecise -help
+```
+
+Status: **written, not built here** — this box has no Docker daemon access (not
+in the `docker` group, no rootless podman), so the Dockerfile is unbuilt. Its
+recipe is identical to the `.sif`'s, which *is* validated, so the risk is low,
+but it has not been run.
+
+Docker vs Apptainer: Docker needs a root daemon, which HPC compute nodes do not
+allow — so Docker is the **local-dev / CI / registry** artifact, and the `.sif`
+is what runs on the cluster. No need to maintain two images: build the Docker
+one and convert it, `apptainer build resimFoam.sif docker-daemon://resimfoam
+:2512` (or straight from a registry with `docker://`). Threading (two knobs,
+`OMP_NUM_THREADS` + `OPENBLAS_NUM_THREADS`, both default 1) is set in the
+`Dockerfile`'s `ENV` exactly as in the `.def`'s `%environment`.

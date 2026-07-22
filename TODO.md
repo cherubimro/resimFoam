@@ -42,13 +42,31 @@ specs, and the more common choice at European academic and EuroHPC sites. Its
 `foss` toolchain is a versioned bundle of GCC + OpenMPI + OpenBLAS + ScaLAPACK,
 which is very nearly the exact set this solver's reproducibility depends on:
 naming `foss/<year><letter>` pins the compiler, the MPI and the BLAS together
-as one identity, which is closer to how the strict-0 law is phrased than a
-per-package pin is. Easyconfigs are also easier to hand to a site admin than a
-Spack spec, since a module built this way lands in the site's existing Lmod
-hierarchy. Less flexible than Spack when a build needs unusual flags, which
-matters here: `--with-openmp --download-openblas` may fight an easyconfig that
-expects to supply OpenBLAS from the toolchain (arguably it *should* supply it
---- see the open questions).
+as one identity. Easyconfigs land a module in a site's existing Lmod hierarchy.
+
+TRIED IT (2026-07-22, EasyBuild 5.3.1) and hit a hard wall.  `PETSc-3.22.5-foss-
+2023b.eb` exists (essentially our 3.22.4), and OpenFOAM tops at v2506 (external,
+like Spack).  But two things make it materially more rigid than Spack here:
+
+  - The stock PETSc easyconfig builds the WHOLE `foss` toolchain from source --
+    `eb -D --robot` resolves **96 packages including GCC 13.2 itself**, a
+    ~5-10 h build.  Spack, by contrast, took system compilers/MPI/build-tools as
+    externals and built ~4 packages in ~40 min.  EasyBuild's `foss` is
+    deliberately from-source; there is no clean "use the system compiler" mode.
+  - The SYSTEM-toolchain shortcut (skip foss, build only PETSc build C via
+    configopts, the way Spack did) does NOT work with the stock `EB_PETSc`
+    easyblock: it is welded to a real toolchain.  It reads `os.getenv('CXXFLAGS')`
+    (None under SYSTEM -> `TypeError: None + str` at petsc.py:183) and
+    `self.toolchain.options['debug']` (SYSTEM allows only `rpath`, so feeding
+    those options is rejected).  Making it work needs the full `foss` build or a
+    custom easyblock subclass overriding `configure_step`.
+
+Conclusion: EasyBuild can produce build C, but only via the full `foss`
+toolchain (hours) or custom easyblock work.  Worth it only if a target site
+mandates EasyBuild/Lmod; otherwise the container and the verified Spack route
+already cover HPC.  The earlier worry about the toolchain supplying OpenBLAS is
+moot given build C wants pthreads OpenBLAS + sequential MUMPS specifically,
+which the stock foss easyconfig does not provide without customization anyway.
 
 **Apptainer** — ships one immutable image, so the replay environment is
 bit-identical by construction rather than by convention, and it is the
