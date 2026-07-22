@@ -6,9 +6,22 @@ spec. OpenFOAM v2512 is used as an **external**, not built by spack (see below).
 Spack builds PETSc; OpenFOAM is the system install; resimFoam itself is still
 built by `./Allwmake`.
 
-## Status: PETSc spec concretizes (verified); OpenFOAM blocked in spack 0.23.1
+## Status: spack-built PETSc VERIFIED end-to-end (external-OpenFOAM route)
 
-The PETSc half was concretized on Spack 0.23.1 and resolves correctly:
+On a git-cloned develop spack (1.3.0.dev0), `spack install` of the PETSc spec
+succeeded, resimFoam built against it, and **mode-1 strict-0 passed at both
+OMP=1 and OMP=4 (exact 0.0)** — a third independent stack confirming build C
+after the dev-host native build and the container. The spack PETSc verified as:
+sequential MUMPS, pthreads OpenBLAS (0.3.33), linked against the external system
+OpenMPI 4.1.6 (same MPI OpenFOAM uses).
+
+Build gotcha on this box: the system **cmake 3.20.4 is too old** — netlib
+ScaLAPACK 2.2.3 needs ≥3.26. If you register cmake as an external it fails; drop
+it (or install a newer system cmake) so spack builds a current cmake. Roughly
+four packages compile (cmake, OpenBLAS, MUMPS, ScaLAPACK, PETSc) once the other
+build tools are externals — ~40 min, versus hours if nothing is external.
+
+The concretization (Spack 0.23.1, earlier) also resolves cleanly:
 
 ```
 petsc@3.22.1 ~openmp +mumps ^mumps@5.7.3 ~openmp ^openblas@0.3.28 threads=pthreads
@@ -48,12 +61,17 @@ a spack-managed OpenFOAM 2512, plus the external fallback:
    consistent, but do not mix a spack-built binary with a native one.
    Concretization verified; `spack install` is a multi-hour compile, not run.
 
-2. **External OpenFOAM (works on any spack, incl. 0.23.1).** Register the
-   already-installed v2512 and let spack build only PETSc against its MPI —
-   mirrors the container, no multi-hour OpenFOAM build. `spack external find
-   openfoam`, or the `packages: openfoam: externals:` template in `spack.yaml`
-   (dev-host prefix `/usr/lib/openfoam/openfoam2512`). Simplest if you already
-   have 2512 installed.
+2. **External OpenFOAM (works on any spack — VERIFIED end-to-end).** Register
+   the already-installed v2512 and let spack build only PETSc against its MPI —
+   mirrors the container, no multi-hour OpenFOAM build, ~40 min. This is the
+   route that was installed and passed mode-1 strict-0 (see Status). Register
+   the system OpenMPI as an external too (so PETSc links the same MPI as
+   OpenFOAM); `spack external find openmpi` hit a bug on develop, so the
+   `packages: openmpi: externals:` template in `spack.yaml` (prefix
+   `/usr/lib64/mpi/gcc/openmpi4`) is the reliable way. Register the common build
+   tools as externals as well (`spack external find cmake python perl ...`) to
+   cut the tree to ~4 compiled packages -- but NOT cmake if the system one is
+   < 3.26 (see Status).
 
 Whichever route: target **2512**, not newer — resimFoam has no version guards
 and is verified only against it (2606 risks compile breaks, e.g. `scatterList`
