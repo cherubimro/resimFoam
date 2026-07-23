@@ -1,4 +1,8 @@
 #!/bin/sh
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 #------------------------------------------------------------------------------
 # resimFoam: build a PETSc that pimpleFoamPrecise can link against.
 #

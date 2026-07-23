@@ -1,4 +1,8 @@
 #!/bin/bash
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 # Remove everything Allrun generates; keep the committed configuration files
 # (extraction/pimple.dump, resimulation/pimple.subset, validation/pimple.rerun).
 cd "${0%/*}" || exit 1

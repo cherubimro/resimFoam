@@ -1,4 +1,8 @@
 #!/bin/bash
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 #------------------------------------------------------------------------------
 # TESTCASE sqc-mode2-band — ghost-cell band + sponge blending (fvOptions).
 #

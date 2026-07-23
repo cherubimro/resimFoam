@@ -1,4 +1,8 @@
 #!/bin/bash
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 # bytecmp.sh <campA> <campB> — byte-compare the PRODUCTS of two campaigns:
 #   [dump]  run1 written time dirs + the G3 store (maps + frames)
 #   [pair]  source (congruent re-run) and subset (replay) time dirs

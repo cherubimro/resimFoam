@@ -1,4 +1,8 @@
 #!/bin/bash
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 # Remove everything Allrun generates; keep the committed configuration files.
 cd "${0%/*}" || exit 1
 rm -rf extraction/source extraction/store

@@ -1,9 +1,7 @@
 /*--------------------------------*- C++ -*----------------------------------*\
-| =========                 |                                                 |
-| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-|  \\    /   O peration     | Version:  1.6                                   |
-|   \\  /    A nd           | Web:      www.OpenFOAM.org                      |
-|    \\/     M anipulation  |                                                 |
+  resimFoam: 4D simulation-window reconstruction (GPLv3), built on OpenFOAM
+  Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+  https://dev.cs.upt.ro/alin.anton/resimFoam
 \*---------------------------------------------------------------------------*/
 FoamFile
 {

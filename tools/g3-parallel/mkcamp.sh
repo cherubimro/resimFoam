@@ -1,4 +1,8 @@
 #!/bin/bash
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 # mkcamp.sh <dest-dir> — build a clean G3 campaign copy from the EVRIKA-3L rig,
 # adapted to resimFoam naming (resimExtract / resimFoam lib / resimInit) and
 # with OMP width parameterized via $T (default 1).

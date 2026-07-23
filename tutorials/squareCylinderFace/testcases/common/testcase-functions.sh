@@ -1,3 +1,7 @@
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
 # testcase-functions.sh — shared helpers for the sqc turnkey testcases.
 #
 # Sourced (not executed) by each mode's Allrun, which runs under
