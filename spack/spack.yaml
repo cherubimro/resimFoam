@@ -9,8 +9,8 @@
 # Then build resimFoam against it (see spack/README.md for the exports).
 #
 # OPENFOAM IS NOT BUILT BY SPACK HERE.  Spack 0.23.1's `openfoam` package tops
-# out at v2312 -- there is no v2512 (checked: newest declared is 2312).  So
-# OpenFOAM v2512 is used as an EXTERNAL (register the already-installed one; see
+# out at v2506 -- there is no v2606 (checked: newest declared is 2312).  So
+# OpenFOAM v2606 is used as an EXTERNAL (register the already-installed one; see
 # packages: below and spack/README.md).  Spack builds only PETSc.  This mirrors
 # the container: system OpenFOAM, spack/PETSc built against its MPI.
 #
@@ -21,7 +21,7 @@
 
 spack:
   specs:
-    # OpenFOAM is external (2512 not in spack 0.23.1) -- see packages: below.
+    # OpenFOAM is external (2606 not in spack) -- see packages: below.
     # It is the ESI / openfoam.com line; spack also ships `openfoam-org`
     # (Foundation) and `foam-extend`, which are different codebases resimFoam
     # will not build against.
@@ -51,15 +51,15 @@ spack:
       require:
         - "threads=pthreads"
 
-    # OpenFOAM v2512 as an external (spack 0.23.1 has no 2512 to build).  Fill
+    # OpenFOAM v2606 as an external (spack 0.23.1 has no 2606 to build).  Fill
     # in prefix/modules for YOUR install and add `openfoam` to specs: above, or
     # register it with `spack external find openfoam`.  On the dev host the
-    # prefix is /usr/lib/openfoam/openfoam2512.  The version string is what
+    # prefix is /usr/lib/openfoam/openfoam2606.  The version string is what
     # forces the ESI line; do not point this at openfoam-org.
     #   openfoam:
     #     externals:
-    #       - spec: "openfoam@2512"
-    #         prefix: /usr/lib/openfoam/openfoam2512
+    #       - spec: "openfoam@2606"
+    #         prefix: /usr/lib/openfoam/openfoam2606
     #     buildable: false
 
     # Prefer the system OpenMPI as an external so PETSc and OpenFOAM share the
