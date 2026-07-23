@@ -1,0 +1,139 @@
+.TH "RESIMINIT" 1 "OpenFOAM-v2606" "www.openfoam.com" "OpenFOAM Commands Manual"
+.SH "NAME"
+resimInit \- part of \fBOpenFOAM\fR (The Open Source CFD Toolbox).
+.SH "SYNOPSIS"
+\fBresimInit\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Initialize a resimFoam reconstruction (window / subset) case from a
+resimExtract store.  Creates the subset mesh and writes the boundary
+conditions on the window edge (the oldInternalFaces patch) that replay
+the stored source fields, so pimpleFoamPrecise can re-solve the window
+against the full-domain source.
+
+Boundary-condition mode (pick one):
+  -mode3BC        U -> resimValue (advective non-reflecting, gradU
+                  reference gradient), p -> resimPressure (Robin);
+                  requires -lInf
+  -inletOutletBC  U -> resimInletOutlet (flux-based), scalars zeroGradient
+  -preciseBC      HbyA-based U BC + resimPressure for p
+
+Replay onto a different-resolution window with -refineLevel/-coarsenLevel;
+the resim BC interpolates the store onto the new patch at runtime.  See
+tutorials/squareCylinderFace/testcases for worked mode-1/2/3 cases.
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-coarsenLevel\fR \fIN\fR
+Coarsen mesh N times after creating subset mesh. The resim BC handles spatial
+interpolation of boundaryData at runtime.
+.TP
+\fB\-correctMassFlux\fR
+Apply least-squares mass flux correction to boundaryData velocity
+.TP
+\fB\-extractDir\fR \fIdir\fR
+Directory containing extracted data (default: current dir)
+.TP
+\fB\-ghostCells\fR
+Include ghost cells outside extraction boundary. Ghost cells are overwritten
+from extracted data each timestep, preserving the internal FVM stencil at the
+original boundary.
+.TP
+\fB\-initialFields\fR \fIwordList\fR
+Fields to extract for initial conditions (e.g., "(U p nut)"). Default: same as
+fields in boundaryData
+.TP
+\fB\-inletOutletBC\fR
+Use resimInletOutlet BC for U (flux-based Dirichlet/zeroGradient) and
+zeroGradient for all scalar fields (p, turbulence). Recommended for vortex
+shedding flows.
+.TP
+\fB\-lInf\fR \fIscalar\fR
+Relaxation length scale for the mode-3 resimValue U BC (REQUIRED with -mode3BC,
+no default). ~1 body diameter for bluff-body wakes; large (>= 10) for swirling
+flows.
+.TP
+\fB\-mode3BC\fR
+Write the production mode-3 rim BCs directly on oldInternalFaces: U ->
+resimValue (advective non-reflecting, gradU reference gradient), p ->
+resimPressure (Robin, fluxMagnitude blending with gradp). Requires -lInf. The
+store must contain gradU and gradp tables.
+.TP
+\fB\-nGhostLayers\fR \fIN\fR
+Number of ghost cell layers (default: from extraction metadata, or 1). Use 2
+for correct turbulence stress gradients at ghost cells.
+.TP
+\fB\-outletDirection\fR \fIvector\fR
+Normal direction for outlet patch (e.g., "(1 0 0)" for +x)
+.TP
+\fB\-outletFraction\fR \fIscalar\fR
+Fraction of box extent for outlet region (default: 0.1)
+.TP
+\fB\-overwrite\fR
+Overwrite existing files
+.TP
+\fB\-preciseBC\fR
+Use HbyA-based velocity BC and resimPressure for p. Requires pimpleFoamPrecise
+extraction with fields (HbyA p) and extractGradients.
+.TP
+\fB\-refineLevel\fR \fIN\fR
+Refine mesh N times after creating subset mesh. The resim BC handles spatial
+interpolation of boundaryData at runtime.
+.TP
+\fB\-sourceCase\fR \fIdir\fR
+Source case directory (where extraction ran)
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://www.openfoam.com/documentation/
+.SH COPYRIGHT
+Copyright \(co 2018-2026 OpenCFD Ltd.

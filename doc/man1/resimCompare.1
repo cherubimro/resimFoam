@@ -1,0 +1,104 @@
+.TH "RESIMCOMPARE" 1 "OpenFOAM-v2606" "www.openfoam.com" "OpenFOAM Commands Manual"
+.SH "NAME"
+resimCompare \- part of \fBOpenFOAM\fR (The Open Source CFD Toolbox).
+.SH "SYNOPSIS"
+\fBresimCompare\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Strict-0 verdict and statistics comparator for resimFoam G3 chains.
+Compares a full-domain source case against a window (subset) case
+through the window store's sourceCellMap (constant/boundaryData/ghostCells).
+Field and map files are read directly (ASCII or binary, auto-detected
+from the FoamFile header; binary labels int32 unless arch says label=64).
+
+Modes:
+  pair (default)   strict-0 verdict at one time instant
+  -chain           all-steps pair sweep + final-step bit comparison
+                   + solver-noise level vs the original dump run
+  -writeSourceZone write constant/polyMesh/cellZones (ghostCells zone)
+                   into a source case from the store's sourceGhostCells
+
+Exit: 0 PASS (or zone written), 1 differences found, 2 error.
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-chain\fR
+Chain mode: pair sweep over all written steps, final-step raw-word comparison,
+and window-vs-dump noise level (requires -dump)
+.TP
+\fB\-dump\fR \fIdir\fR
+Original dump run: chain-mode solver-noise reference
+.TP
+\fB\-fields\fR \fIlist\fR
+Fields to compare, e.g. "(U p nut)" (default: "(U p)")
+.TP
+\fB\-source\fR \fIdir\fR
+Full-domain source case (congruent re-run in a G3 pair)
+.TP
+\fB\-time\fR \fIt|latestTime\fR
+Time to compare (default: latestTime)
+.TP
+\fB\-window\fR \fIdir\fR
+Window (subset/replay) case holding constant/boundaryData/ghostCells
+.TP
+\fB\-writeSourceZone\fR \fIdir\fR
+Write <dir>/constant/polyMesh/cellZones with a ghostCells cellZone from the
+window store's sourceGhostCells (requires -window)
+.TP
+\fB\-zones\fR
+Split the comparison into band (ghostCellMap) and interior cells
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://www.openfoam.com/documentation/
+.SH COPYRIGHT
+Copyright \(co 2018-2026 OpenCFD Ltd.

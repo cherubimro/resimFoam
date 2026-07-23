@@ -1,0 +1,141 @@
+.TH "PIMPLEFOAMPRECISE" 1 "OpenFOAM-v2606" "www.openfoam.com" "OpenFOAM Commands Manual"
+.SH "NAME"
+pimpleFoamPrecise \- part of \fBOpenFOAM\fR (The Open Source CFD Toolbox).
+.SH "SYNOPSIS"
+\fBpimpleFoamPrecise\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Bit-exact (strict-0) PIMPLE solver for resimFoam window replay.
+
+Transient solver for incompressible, turbulent flow of Newtonian
+fluids on a moving mesh; registers HbyA (intermediate velocity) so the
+resimExtract function object can dump it.  The 'Precise' path replaces
+PIMPLE's iterative linear solves with exact PETSc/MUMPS direct solves,
+so a windowed subset reproduces the full-domain source bit-for-bit
+(max|diff| = 0).
+
+Enabled per-run in the PIMPLE sub-dict of fvSolution:
+  directSolver        replace iterative solves with PETSc/MUMPS direct
+                      solves (the strict-0 path)
+  directFactorReuse   reuse the MUMPS factor when the candidate matrix
+                      is bitwise identical (fewer factorizations)
+  directSolverCensus  print a per-call MUMPS factor/solve census (audit)
+
+Strict-0 at OMP_NUM_THREADS>1 needs a sequential-MUMPS PETSc build; see
+TODO.md and tutorials/squareCylinderFace/testcases/mode1-strict0.
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-decomposeParDict\fR \fIfile\fR
+Alternative decomposePar dictionary file
+.TP
+\fB\-dry-run\fR
+Check case set-up only using a single time step
+.TP
+\fB\-dry-run-write\fR
+Check case set-up and write only using a single time step
+.TP
+\fB\-parallel\fR
+Run in parallel
+\fB[Parallel option]\fR
+.TP
+\fB\-postProcess\fR
+Execute functionObjects only
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-hostRoots\fR \fI((host1 dir1) .. (hostN dirN))\fR
+Per-subprocess root directories for distributed running. The host specification
+can be a regex.
+\fB[Parallel option]\fR
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-listFunctionObjects\fR
+List functionObjects
+.TP
+\fB\-listFvOptions\fR
+List fvOptions
+.TP
+\fB\-listRegisteredSwitches\fR
+List switches registered for run-time modification (see -listUnsetSwitches
+option)
+.TP
+\fB\-listScalarBCs\fR
+List scalar field boundary conditions (fvPatchField<scalar>)
+.TP
+\fB\-listSwitches\fR
+List switches declared in libraries (see -listUnsetSwitches option)
+.TP
+\fB\-listTurbulenceModels\fR
+List turbulenceModels
+.TP
+\fB\-listUnsetSwitches\fR
+Modifies switch listing to display values not set in etc/controlDict
+.TP
+\fB\-listVectorBCs\fR
+List vector field boundary conditions (fvPatchField<vector>)
+.TP
+\fB\-mpi-no-comm-dup\fR
+Disable initial MPI_Comm_dup()
+.TP
+\fB\-mpi-split-by-appnum\fR
+Split world communicator based on the APPNUM
+.TP
+\fB\-mpi-threads\fR
+Request use of MPI threads
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-noFunctionObjects\fR
+Do not execute function objects
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-roots\fR \fI(dir1 .. dirN)\fR
+Subprocess root directories for distributed running
+\fB[Parallel option]\fR
+.TP
+\fB\-world\fR \fIname\fR
+Name of the local world for parallel communication
+\fB[Parallel option]\fR
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SH "SEE ALSO"
+Online documentation https://www.openfoam.com/documentation/
+.SH COPYRIGHT
+Copyright \(co 2018-2026 OpenCFD Ltd.

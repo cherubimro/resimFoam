@@ -1,0 +1,95 @@
+.TH "RESIMQUANTIZE" 1 "OpenFOAM-v2606" "www.openfoam.com" "OpenFOAM Commands Manual"
+.SH "NAME"
+resimQuantize \- part of \fBOpenFOAM\fR (The Open Source CFD Toolbox).
+.SH "SYNOPSIS"
+\fBresimQuantize\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Block-floating-point quantization of a resimFoam extraction store
+table, in place (bit-exact replacement for the retired
+tools/quantize_field.py and tools/quantize_ghost_field.py).
+
+Every frame boundaryData/<patch>/<time>/<field> is quantized over
+blocks of -block consecutive stored doubles with per-block max-abs
+scaling:  xhat = round(x/s*(2^(mant-1)-1))/(2^(mant-1)-1)*s,
+round-half-to-even; -mant 1 = sign-only + per-block mean magnitude.
+
+Guards on every file (abort before any write): must realpath-resolve
+inside the case, must not be a symlink, must have st_nlink == 1.
+Run only on an isolated copy of a store.
+
+Validated recipes (see tools/README.md): mode-3 rim 6/3/static/static;
+mode-2 band A12 + p8 (never quantize band U directly).
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-block\fR \fIint\fR
+Block length in stored doubles (default: 64)
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-field\fR \fIname\fR
+Table (field file) name to quantize: U, p, gradp, gradU, ...
+.TP
+\fB\-mant\fR \fIbits\fR
+Mantissa bits; 1 = sign-only + per-block mean magnitude
+.TP
+\fB\-ncomp\fR \fIint\fR
+Components per face value (1 scalar, 3 vector, 9 tensor)
+.TP
+\fB\-patch\fR \fIname\fR
+Table directory below constant/boundaryData (oldInternalFaces = rim face
+tables, ghostCells = mode-2 band)
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://www.openfoam.com/documentation/
+.SH COPYRIGHT
+Copyright \(co 2018-2026 OpenCFD Ltd.

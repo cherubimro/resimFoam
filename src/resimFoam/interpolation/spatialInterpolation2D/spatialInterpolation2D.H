@@ -25,6 +25,18 @@ Description
     Designed for interpolating boundary data on box faces (rectangular planes).
     Each box face is processed independently as a 2D problem.
 
+    Triggered automatically by the resim table BCs (resimTable / resimValue /
+    resimPressure) when the store's sampled points do not match the replay
+    patch faces 1:1 -- i.e. a window replayed at a different mesh resolution
+    than it was extracted at.  Reach it with resimInit -refineLevel N (finer ->
+    Barycentric) or -coarsenLevel N (coarser -> area-weighted); a same-mesh,
+    same-order replay skips it entirely (identity, no interpolation).  In
+    practice this is a mode-3 (boundary-BC) path: mode-1 forbids it (the
+    interpolation is lossy and would break strict-0) and mode-2 drives the
+    store volumetrically via an fvOption rather than a boundary patch.  Handles
+    axis-aligned box faces only, and needs the store's points file plus the
+    extractionMetadata boundingBox.
+
 SourceFiles
     spatialInterpolation2D.C
 

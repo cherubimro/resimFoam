@@ -1,0 +1,118 @@
+.TH "RESIMPOTENTIAL" 1 "OpenFOAM-v2606" "www.openfoam.com" "OpenFOAM Commands Manual"
+.SH "NAME"
+resimPotential \- part of \fBOpenFOAM\fR (The Open Source CFD Toolbox).
+.SH "SYNOPSIS"
+\fBresimPotential\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Discrete vector-potential codec for the mode-2 ghost-band velocity
+of a resimFoam store.  Builds the band chain complex (d2.d1 = 0),
+fits curl A = phi* per frame by LSQR (min-norm gauge), quantizes A
+block-floating-point, and reconstructs the band U = curl A by
+Green-Gauss: the divergence of the reconstruction stays at machine
+zero for any mantissa depth.  Band p is NOT handled here: quantize
+it directly with resimQuantize (A12 + p8 production recipe).
+See also resimQuantize(1) and resimStatic(1).
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-diag\fR \fIdir\fR
+Dump per-frame diagnostics: phiTarget_<time>.bin and Afit_<time>.f64.bin (raw
+little-endian float64)
+.TP
+\fB\-encode\fR
+Fit + quantize A; write the 'A' sidecar into each frame directory
+.TP
+\fB\-frames\fR \fIn|all\fR
+Process only the first n frames (default: all)
+.TP
+\fB\-lsqrMaxIter\fR \fIn\fR
+LSQR iteration cap (default: 4000)
+.TP
+\fB\-lsqrTol\fR \fItol\fR
+LSQR normal-equations relative tolerance (default: 1e-13; the achieved level
+then matches scipy lsmr at atol 1e-12, whose estimated-norm test stops later
+than PETSc's at equal nominal tol)
+.TP
+\fB\-mant\fR \fIbits[,bits...]\fR
+Mantissa depth (0 = lossless float64, else 2..16; default 12 = the validated
+A12).  -report accepts a comma-separated list
+.TP
+\fB\-reconstruct\fR
+Read the 'A' sidecars and overwrite the band U in each frame
+.TP
+\fB\-report\fR
+Read-only: per-frame residual, divergence/error/size table (A-f64, A-f32,
+A-block-m, phi-f32 arms)
+.TP
+\fB\-roundtrip\fR
+encode + reconstruct in one pass (the production path)
+.TP
+\fB\-store\fR \fIdir\fR
+Store directory holding the <time>/U frames (default:
+<case>/constant/boundaryData/ghostCells)
+.TP
+\fB\-stride\fR \fIn\fR
+Take every n-th frame of the store (default: 1)
+.TP
+\fB\-writePhi\fR \fIdir\fR
+Also export the interface fluxes of the (quantized) curl:
+ghostInteriorFaceIDs.txt, frames.txt, phi_<time>.bin
+.TP
+\fB\-zone\fR \fIname\fR
+Band cellZone name in the case polyMesh (default: ghostCells)
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://www.openfoam.com/documentation/
+.SH COPYRIGHT
+Copyright \(co 2018-2026 OpenCFD Ltd.

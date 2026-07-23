@@ -361,16 +361,20 @@ the run logs for evidence of each code path firing.
 | `resimPotential` | standalone tool | never invoked | mode-2 ghost-band vector-potential codec; lossy store layer |
 | `resimStatic` | standalone tool | never invoked | time-mean frame replacement; lossy store layer |
 | `resimQuantize` | standalone tool | never invoked | block-float quantization; lossy store layer |
-| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | gated off | `encrypt` defaults false and no testcase sets a `publicKey`; store is always plaintext |
+| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | **compiled out** | `#ifdef FOAM_USE_SODIUM`, and that env var is unset in every build (dev host / container / spack) so it compiles to no-ops; even when built, `encrypt` defaults false and no testcase sets a `publicKey` |
 | `spatialInterpolation2D` (whole class) | code path in the table BCs | never constructed | see below -- needs a store<->patch resolution mismatch, which no testcase creates |
 | `directSolverCensus` | pimpleFoamPrecise switch | never enabled | default false; diagnostic-only census print |
 | `directFactorReuse false` | pimpleFoamPrecise switch | never set | only the default `true` (reuse) path runs in mode-1 |
 | ~half of `resimCompare`'s 8 options | CLI options | never passed | testcases use `-chain -source -window -dump` + default pair |
 
 The three lossy codec tools are one theme (the compression/reduction layer the
-exact-store testcases bypass), and `sodiumCrypto` is the single largest untested
-path **inside** otherwise-covered tools -- a shipped confidentiality/integrity
-feature with zero drive-through, which is the one with real publication weight.
+exact-store testcases bypass). `sodiumCrypto` is a special case: not merely
+untested but **compile-gated off** -- `FOAM_USE_SODIUM` is unset in every build,
+so the sealed-box encryption is absent from the shipped binaries entirely (built
+with `export FOAM_USE_SODIUM=1` before `wmake`, plus `-lsodium`). It is an
+optional confidentiality/integrity feature that no build enables and no testcase
+exercises; enabling and validating it (one round-trip case) is the item with real
+publication weight.
 
 ### spatialInterpolation2D is dead in all three modes, and is mode-3-only by design
 
@@ -393,11 +397,15 @@ Cross-resolution replay is architecturally **mode-3 only**:
 | mode-3 (shell/rim) | boundary BCs `resimValue` (U) + `resimPressure` (p), the "mode-3 BC option" in `resimInit` with `-lInf` relaxation | the one place it is both reachable and permissible (tolerance-based) |
 
 To exercise it, a mode-3 variant must replay on a **different-resolution** shell
-than the extraction mesh, and gate on a tolerance (not exact 0.0):
+than the extraction mesh, and gate on a tolerance (not exact 0.0). The canonical
+trigger is a `resimInit` flag -- `-refineLevel N` / `-coarsenLevel N` re-meshes
+the subset after building it, and the resim BC interpolates the store onto the
+new patch at runtime:
 
-- finer replay patch (`refineMesh` the subset, or a finer `blockMeshDict`) ->
+- finer replay patch (`resimInit -refineLevel N`, or a finer `blockMeshDict`) ->
   `nTgt > nSrc` -> BARYCENTRIC (2D Delaunay + barycentric).
-- coarser replay patch -> `nTgt < nSrc` -> AREA_WEIGHTED (radius-averaged).
+- coarser replay patch (`resimInit -coarsenLevel N`) -> `nTgt < nSrc` ->
+  AREA_WEIGHTED (radius-averaged).
 - same locations, reordered/subset (e.g. a different parallel decomposition) ->
   exact-subset direct map (1:1, weight 1.0 -- stays bit-exact).
 
@@ -449,22 +457,28 @@ not stale before citing them.)
 
 ### Suggested steps (roughly increasing effort)
 
-0. **Generate resim-tool man pages.** One `foamCreateManpage` pass (or pipe each
-   tool's `-help-man` into `doc/man1/<tool>.1.gz`), wired into `Allwmake` or the
-   image build, so `man resimInit` etc. work like the built-in OpenFOAM tools.
-   Mechanical; the `-help-man` output already exists.
-1. **Prose for the two doxygen-only features.** A short section each for
-   `sodiumCrypto` (enable with `encrypt true; publicKey ...`; private key via
-   stdin at init) and `spatialInterpolation2D` (when it triggers, the three
-   branches, box-face constraint). Cheapest, and closes the worst gap.
+0. **Man pages -- DONE (2026-07-23).** `foamCreateManpage` generated all six into
+   `doc/man1/*.1`, and the two thin `addNote` sources were enriched
+   (`pimpleFoamPrecise` now describes the strict-0 direct-solver path; `resimInit`
+   its BC modes) plus a `resimPotential` self-reference fixed. REMAINING: wire the
+   `foamCreateManpage` pass into `Allwmake`/the image and install to a `MANPATH`
+   dir so `man resimInit` works without a manual step (today the pages exist in
+   `doc/man1/` but are not in the `man` database).
+1. **Prose for the two doxygen-only features -- PARTIAL (2026-07-23).** The doxygen
+   `Description` blocks were enriched: `spatialInterpolation2D` now documents when
+   it triggers (the `resimInit -refineLevel/-coarsenLevel` path), the three
+   branches and the box-face constraint; `sodiumCrypto` had stale `spaceTimeWindow*`
+   tool names corrected to `resimExtract`/`resimInit`. REMAINING: a README section
+   for each (the markdown prose is still absent), and note both are
+   compile/runtime optional.
 2. **Encryption round-trip testcase.** Extract with a `publicKey`, init with the
    matching private key, verify the decrypted store reproduces the plaintext one
    (this can even be strict-0: encryption is a transport layer, not a numeric
    one, so a decrypt->compare should be exact 0.0).
 3. **Codec-tool testcases.** `resimQuantize` / `resimStatic` / `resimPotential`
    round-trips with a tolerance gate (lossy by design -- not strict-0).
-4. **mode-3 cross-resolution testcase.** Refine or re-block the shell subset so it
-   differs from the extraction mesh, gate on a tolerance, to light up the
-   BARYCENTRIC / AREA_WEIGHTED interpolation math.
+4. **mode-3 cross-resolution testcase.** Run `resimInit -refineLevel N` (or
+   `-coarsenLevel N`) so the shell subset differs from the extraction mesh, gate
+   on a tolerance, to light up the BARYCENTRIC / AREA_WEIGHTED interpolation math.
 5. **Minor switch coverage.** `directSolverCensus true` (assert the census prints)
    and `directFactorReuse false`, plus the unused `resimCompare` options.

@@ -714,7 +714,22 @@ int main(int argc, char *argv[])
 {
     argList::addNote
     (
-        "Initialize a reconstruction case from resimExtract output"
+        "Initialize a resimFoam reconstruction (window / subset) case from a\n"
+        "resimExtract store.  Creates the subset mesh and writes the boundary\n"
+        "conditions on the window edge (the oldInternalFaces patch) that replay\n"
+        "the stored source fields, so pimpleFoamPrecise can re-solve the window\n"
+        "against the full-domain source.\n"
+        "\n"
+        "Boundary-condition mode (pick one):\n"
+        "  -mode3BC        U -> resimValue (advective non-reflecting, gradU\n"
+        "                  reference gradient), p -> resimPressure (Robin);\n"
+        "                  requires -lInf\n"
+        "  -inletOutletBC  U -> resimInletOutlet (flux-based), scalars zeroGradient\n"
+        "  -preciseBC      HbyA-based U BC + resimPressure for p\n"
+        "\n"
+        "Replay onto a different-resolution window with -refineLevel/-coarsenLevel;\n"
+        "the resim BC interpolates the store onto the new patch at runtime.  See\n"
+        "tutorials/squareCylinderFace/testcases for worked mode-1/2/3 cases."
     );
 
     argList::addOption

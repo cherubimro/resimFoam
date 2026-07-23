@@ -1230,7 +1230,7 @@ int main(int argc, char *argv[])
         "Green-Gauss: the divergence of the reconstruction stays at machine\n"
         "zero for any mantissa depth.  Band p is NOT handled here: quantize\n"
         "it directly with resimQuantize (A12 + p8 production recipe).\n"
-        "See man resimPotential(1)."
+        "See also resimQuantize(1) and resimStatic(1)."
     );
 
     argList::noParallel();

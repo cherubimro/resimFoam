@@ -121,9 +121,24 @@ int main(int argc, char *argv[])
 {
     argList::addNote
     (
-        "Transient solver for incompressible, turbulent flow"
-        " of Newtonian fluids on a moving mesh."
-        " Registers HbyA (intermediate velocity) for function objects."
+        "Bit-exact (strict-0) PIMPLE solver for resimFoam window replay.\n"
+        "\n"
+        "Transient solver for incompressible, turbulent flow of Newtonian\n"
+        "fluids on a moving mesh; registers HbyA (intermediate velocity) so the\n"
+        "resimExtract function object can dump it.  The 'Precise' path replaces\n"
+        "PIMPLE's iterative linear solves with exact PETSc/MUMPS direct solves,\n"
+        "so a windowed subset reproduces the full-domain source bit-for-bit\n"
+        "(max|diff| = 0).\n"
+        "\n"
+        "Enabled per-run in the PIMPLE sub-dict of fvSolution:\n"
+        "  directSolver        replace iterative solves with PETSc/MUMPS direct\n"
+        "                      solves (the strict-0 path)\n"
+        "  directFactorReuse   reuse the MUMPS factor when the candidate matrix\n"
+        "                      is bitwise identical (fewer factorizations)\n"
+        "  directSolverCensus  print a per-call MUMPS factor/solve census (audit)\n"
+        "\n"
+        "Strict-0 at OMP_NUM_THREADS>1 needs a sequential-MUMPS PETSc build; see\n"
+        "TODO.md and tutorials/squareCylinderFace/testcases/mode1-strict0."
     );
 
     #include "postProcess.H"

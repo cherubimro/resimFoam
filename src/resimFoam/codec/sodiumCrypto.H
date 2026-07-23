@@ -33,15 +33,17 @@ Description
     - N bytes: sealed box ciphertext
 
     Workflow:
-    1. Generate keypair: spaceTimeWindowKeygen
-    2. Extraction: PUBLIC key in controlDict, BC data encrypted to .enc files
-    3. Init: spaceTimeWindowInitCase prompts for PRIVATE key (stdin, no echo)
-       and decrypts .enc files to plain format
+    1. Generate keypair: sodiumCrypto::generateKeypair (library method; there
+       is no standalone keygen tool)
+    2. Extraction: PUBLIC key in the resimExtract controlDict entry, BC data
+       encrypted to .enc files
+    3. Init: resimInit prompts for the PRIVATE key (stdin, no echo) and decrypts
+       .enc files to plain format
     4. Reconstruction: runs with decrypted data
 
-    Usage in controlDict (extraction):
+    Usage in controlDict (extraction, a resimExtract function object entry):
     \verbatim
-    spaceTimeWindowExtract1
+    resimExtract1
     {
         ...
         encrypt         true;
