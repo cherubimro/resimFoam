@@ -329,3 +329,130 @@ by window size, not threads.
 
 The sharper statement of the law: strict-0 needs same width **and** a sequential
 MUMPS factorization -- not same width alone, and not a BLAS choice.
+
+## Coverage gaps: shipped features the testcases never exercise
+
+Date raised: 2026-07-23.
+
+The three sqc testcases (`mode1-strict0`, `mode2-band`, `mode3-shell`) cover the
+**exact-store pipeline** end to end -- extract -> init -> solve -> compare -- on
+all three packaging stacks. They do **not** touch several shipped, compiled
+capabilities. This is a functional-coverage gap, not a build gap: everything
+below compiles on v2606 and lives in the tree; nothing drives it at runtime.
+
+Established by cross-referencing every compiled tool and every runtime-selectable
+(RTS) library type against what the three testcases actually invoke, plus reading
+the run logs for evidence of each code path firing.
+
+### What IS covered (for contrast)
+
+- **All 6 RTS-registered library types** are selected by at least one mode:
+  `resimExtract` (functionObject), `resimBandConstraint` (fvOption), and the four
+  BCs `resimTable` / `resimValue` / `resimPressure` / `resimInletOutlet`.
+- **Both solver paths**: iterative (`directSolver false`, mode-1 source dump) and
+  MUMPS direct (`directSolver true`, mode-1 subset + rerun); `directFactorReuse
+  true`; and the `g3*` / `krylov*` / `canonicalAssembly` / `perIterationGhost*`
+  strict-0 knobs.
+
+### What is NOT covered
+
+| item | kind | status | why untested |
+|---|---|---|---|
+| `resimPotential` | standalone tool | never invoked | mode-2 ghost-band vector-potential codec; lossy store layer |
+| `resimStatic` | standalone tool | never invoked | time-mean frame replacement; lossy store layer |
+| `resimQuantize` | standalone tool | never invoked | block-float quantization; lossy store layer |
+| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | gated off | `encrypt` defaults false and no testcase sets a `publicKey`; store is always plaintext |
+| `spatialInterpolation2D` (whole class) | code path in the table BCs | never constructed | see below -- needs a store<->patch resolution mismatch, which no testcase creates |
+| `directSolverCensus` | pimpleFoamPrecise switch | never enabled | default false; diagnostic-only census print |
+| `directFactorReuse false` | pimpleFoamPrecise switch | never set | only the default `true` (reuse) path runs in mode-1 |
+| ~half of `resimCompare`'s 8 options | CLI options | never passed | testcases use `-chain -source -window -dump` + default pair |
+
+The three lossy codec tools are one theme (the compression/reduction layer the
+exact-store testcases bypass), and `sodiumCrypto` is the single largest untested
+path **inside** otherwise-covered tools -- a shipped confidentiality/integrity
+feature with zero drive-through, which is the one with real publication weight.
+
+### spatialInterpolation2D is dead in all three modes, and is mode-3-only by design
+
+The interpolator is **lazily constructed**: the table BCs call
+`initSpatialInterpolation()` only inside the `data.size() != patch().size()`
+branch (`resimTableFvPatchField.C:128/131,158/161`). A same-mesh, same-resolution
+replay -- which all three testcases are -- has store-frame size == patch size, so
+the branch is never entered: the class is never even instantiated, the
+mode-decision never runs, and no interpolation code executes. Confirmed by the
+run logs: **0 interpolation lines** in mode-1/2/3 (the mode-print at
+`spatialInterpolation2D` construction and the unconditional exact-subset `Pout`
+are both absent).
+
+Cross-resolution replay is architecturally **mode-3 only**:
+
+| mode | how the store is applied | interpolation |
+|---|---|---|
+| mode-1 (strict-0) | boundary BCs (`resimInletOutlet`), but **identical mesh mandatory** | reachable but forbidden -- lossy interp would break exact 0.0 |
+| mode-2 (band) | **volumetric** `ResimBandConstraint` fvOption (cell band, not a patch) | not reachable -- the class interpolates onto patch face centres |
+| mode-3 (shell/rim) | boundary BCs `resimValue` (U) + `resimPressure` (p), the "mode-3 BC option" in `resimInit` with `-lInf` relaxation | the one place it is both reachable and permissible (tolerance-based) |
+
+To exercise it, a mode-3 variant must replay on a **different-resolution** shell
+than the extraction mesh, and gate on a tolerance (not exact 0.0):
+
+- finer replay patch (`refineMesh` the subset, or a finer `blockMeshDict`) ->
+  `nTgt > nSrc` -> BARYCENTRIC (2D Delaunay + barycentric).
+- coarser replay patch -> `nTgt < nSrc` -> AREA_WEIGHTED (radius-averaged).
+- same locations, reordered/subset (e.g. a different parallel decomposition) ->
+  exact-subset direct map (1:1, weight 1.0 -- stays bit-exact).
+
+Note `refineMesh` only refines; there is no `coarsenMesh` (OpenFOAM's only
+coarsening is `dynamicRefineFvMesh` unrefinement, which merely reverts prior
+refinement). A coarser replay therefore means a coarser `blockMesh`, or
+`refineMesh` applied to the extraction **source** so the store is finer than the
+replay. Constraints: the class handles axis-aligned box faces only (bins each
+point onto one of the 6 faces, interpolates per face in 2D) and needs the store's
+`points` file + `extractionMetadata` boundingBox.
+
+## Documentation gaps: two features are doxygen-only
+
+Date raised: 2026-07-23.
+
+Documentation exists at three layers, surveyed per feature:
+
+- **Doxygen** -- there is a `Doxyfile` and `doc/doxygen/`, and every component
+  (tools and library classes alike) carries an OpenFOAM `Description` header
+  block. API-layer doc coverage is uniform and complete, `sodiumCrypto` and
+  `spatialInterpolation2D` included.
+- **`-help` (the manpage-equivalent)** -- OpenFOAM ships no `man(1)` pages;
+  `<tool> -help` via `argList::addNote`/`addOption` is the equivalent, and every
+  tool has it (`resimInit` 16, `resimPotential` 14, `resimCompare` 9,
+  `resimQuantize` 6, `resimStatic` 4; `pimpleFoamPrecise` only 1 -- thin).
+- **Prose / README** -- uneven, and this is the actual gap.
+
+| feature | doxygen | `-help` | prose / README |
+|---|---|---|---|
+| `resimStatic` / `resimPotential` / `resimQuantize` | yes | yes | yes (README.md, doc-design.md, tools/) |
+| `sodiumCrypto` (encryption) | yes | n/a | **none** -- no worked example, no "how to enable", no dict keys |
+| `spatialInterpolation2D` (refine/coarsen replay) | yes | n/a | **none** -- no prose anywhere |
+
+The two features with **prose docs missing entirely** (encryption, interpolation)
+are exactly the two that are also untested -- so a reader has only the header
+Description to go on, and no case demonstrates either. The lossy codec tools are
+untested but *are* prose-documented. (Caveat: the `tools/` READMEs predate the
+retired-Python era -- the codec tools' own `-help` text calls themselves
+"bit-exact replacement for the retired tools/*.py" -- so check those READMEs are
+not stale before citing them.)
+
+### Suggested steps (roughly increasing effort)
+
+1. **Prose for the two doxygen-only features.** A short section each for
+   `sodiumCrypto` (enable with `encrypt true; publicKey ...`; private key via
+   stdin at init) and `spatialInterpolation2D` (when it triggers, the three
+   branches, box-face constraint). Cheapest, and closes the worst gap.
+2. **Encryption round-trip testcase.** Extract with a `publicKey`, init with the
+   matching private key, verify the decrypted store reproduces the plaintext one
+   (this can even be strict-0: encryption is a transport layer, not a numeric
+   one, so a decrypt->compare should be exact 0.0).
+3. **Codec-tool testcases.** `resimQuantize` / `resimStatic` / `resimPotential`
+   round-trips with a tolerance gate (lossy by design -- not strict-0).
+4. **mode-3 cross-resolution testcase.** Refine or re-block the shell subset so it
+   differs from the extraction mesh, gate on a tolerance, to light up the
+   BARYCENTRIC / AREA_WEIGHTED interpolation math.
+5. **Minor switch coverage.** `directSolverCensus true` (assert the census prints)
+   and `directFactorReuse false`, plus the unused `resimCompare` options.
