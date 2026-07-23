@@ -96,6 +96,12 @@ export OPENBLAS_NUM_THREADS=1   # pthreads OpenBLAS -- else it grabs every core
 inherited from a shell profile is the more likely failure, and points the
 checks at a PETSc that is not the one Spack just built.
 
+**Optional store encryption (`sodiumCrypto`).** It is compile-gated: to build
+it, install `libsodium` + its dev headers and set `FOAM_USE_SODIUM=1` before
+`./Allwmake` (the container recipes do this by default). Spack builds only PETSc,
+so this is set at the `Allwmake` step, not in `spack.yaml`. Without it the
+encryption compiles to no-ops (`tools/validate-crypto.sh` then SKIPs).
+
 `bootstrapPetsc.sh` is **not** used on this route; Spack builds PETSc instead.
 The two are alternatives, and they agree on what the build must contain — the
 flags in `bootstrapPetsc.sh` and the variants in `spack.yaml` express the same

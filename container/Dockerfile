@@ -27,7 +27,7 @@ FROM ubuntu:24.04
 RUN export DEBIAN_FRONTEND=noninteractive; \
     apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg gfortran git make python3 cmake patch bzip2 \
-        libopenmpi-dev; \
+        libopenmpi-dev libsodium-dev; \
     curl -s https://dl.openfoam.com/add-debian-repo.sh | bash; \
     apt-get update && apt-get install -y --no-install-recommends \
         openfoam2606-default openfoam2606-dev openfoam2606-tools; \
@@ -55,6 +55,7 @@ RUN set -e; \
     # openmpi multiarch subdir; point Make/options' PETSC_MPI_INC at the real
     # dir (it honours an exported value via ?=) so petscsys.h finds mpi.h.
     export PETSC_MPI_INC="$(dirname "$(find /usr -name mpi.h -path '*openmpi*' 2>/dev/null | head -1)")"; \
+    export FOAM_USE_SODIUM=1; \
     ./Allwmake; \
     cp -a "$FOAM_USER_APPBIN"/. "$FOAM_APPBIN"/; \
     cp -a "$FOAM_USER_LIBBIN"/. "$FOAM_LIBBIN"/; \
