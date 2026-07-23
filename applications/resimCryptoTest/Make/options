@@ -1,0 +1,12 @@
+EXE_INC = \
+    -I$(LIB_SRC)/OpenFOAM/lnInclude \
+    -I../../src/resimFoam/lnInclude
+
+EXE_LIBS = \
+    -L$(FOAM_USER_LIBBIN) \
+    -lresimFoam
+
+ifdef FOAM_USE_SODIUM
+    EXE_INC += -DFOAM_USE_SODIUM
+    EXE_LIBS += -lsodium
+endif

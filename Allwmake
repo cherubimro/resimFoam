@@ -27,6 +27,7 @@ wmake applications/resimInit/src || exit 1
 wmake applications/resimCompare/src || exit 1
 wmake applications/resimQuantize/src || exit 1
 wmake applications/resimStatic/src || exit 1
+wmake applications/resimCryptoTest || exit 1  # sodiumCrypto self-test (no-op build unless FOAM_USE_SODIUM=1)
 
 # pimpleFoamPrecise (mode-1 strict-0 congruent solver) needs PETSc+MUMPS.
 # Modes 1-functional/2/3 need only the library + resimInit built above.

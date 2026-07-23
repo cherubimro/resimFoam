@@ -10,3 +10,8 @@ EXE_LIBS = \
     -ldynamicMesh \
     -L$(FOAM_USER_LIBBIN) \
     -lresimFoam
+
+ifdef FOAM_USE_SODIUM
+    EXE_INC += -DFOAM_USE_SODIUM
+    EXE_LIBS += -lsodium
+endif
