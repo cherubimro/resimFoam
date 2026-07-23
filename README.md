@@ -98,7 +98,14 @@ excluded from window exchanges; CI must smoke at production-like rank counts.
 
 ## License
 
-GNU GPL v3 — see `COPYING`.
+resimFoam is free software under the **GNU GPL v3** — see [`COPYING`](COPYING).
+Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.
+
+It builds on **OpenFOAM** (GPLv3), and a few files in
+`applications/pimpleFoamPrecise/` derive from OpenFOAM's `pimpleFoam` and keep
+its copyright alongside ours. It links PETSc (BSD-2), MUMPS (CeCILL-C), OpenBLAS
+and ScaLAPACK (BSD), and optionally libsodium (ISC) — all GPLv3-compatible. See
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for the full acknowledgments.
 
 ## API reference (Doxygen)
 
