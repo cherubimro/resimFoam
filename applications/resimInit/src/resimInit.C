@@ -298,6 +298,17 @@ void writeControlDict
         metadata.getOrDefault<label>("timePrecision", 6)
     );
 
+    // ...and timeFormat, for the same reason.  The source writes time-dir names
+    // in "general" format (0.0202, trailing zeros dropped); hardcoding "fixed"
+    // here makes runTime.timeName() emit 0.020200, so a -refineLevel field
+    // re-write via field.write() lands in a SECOND start dir (0.020200)
+    // alongside the direct-written base (0.0202) -- an ambiguous duplicate that
+    // blocks the replay.  Match the source so both writes name the same dir.
+    word timeFormat = sourceControlDict.getOrDefault<word>(
+        "timeFormat",
+        metadata.getOrDefault<word>("timeFormat", word("general"))
+    );
+
     // Write time values as strings to match directory names exactly
     os.writeEntry("startFrom", word("startTime"));
     os  << "startTime       " << startTimeName << ";" << nl;
@@ -328,7 +339,7 @@ void writeControlDict
     os.writeEntry("writeCompression", word("off"));
     os << nl;
 
-    os.writeEntry("timeFormat", word("fixed"));
+    os.writeEntry("timeFormat", timeFormat);
     os.writeEntry("timePrecision", timePrecision);
     os << nl;
 

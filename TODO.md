@@ -362,7 +362,7 @@ the run logs for evidence of each code path firing.
 | `resimStatic` | standalone tool | ✅ TESTED (2026-07-23) | mode-3 static gradU/gradp: `validate-recipes.sh` gates every frame -> time-mean |
 | `resimQuantize` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 p8 + mode-3 U6/p3: `validate-recipes.sh` gates lossy + idempotent |
 | `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | **compiled out** | `#ifdef FOAM_USE_SODIUM`, and that env var is unset in every build (dev host / container / spack) so it compiles to no-ops; even when built, `encrypt` defaults false and no testcase sets a `publicKey` |
-| `spatialInterpolation2D` (whole class) | code path in the table BCs | never constructed | see below -- needs a store<->patch resolution mismatch, which no testcase creates |
+| `spatialInterpolation2D` (whole class) | code path in the table BCs | ✅ TESTED (2026-07-24) | `REFINE=1 ./Allrun` in `mode3-shell` (resimInit `-refineLevel 1`) fires BARYCENTRIC at runtime and the replay tracks the source; fixed the `-refineLevel` duplicate-start-dir bug that had blocked it |
 | `directSolverCensus` | pimpleFoamPrecise switch | never enabled | default false; diagnostic-only census print |
 | `directFactorReuse false` | pimpleFoamPrecise switch | never set | only the default `true` (reuse) path runs in mode-1 |
 | ~half of `resimCompare`'s 8 options | CLI options | never passed | testcases use `-chain -source -window -dump` + default pair |
@@ -483,8 +483,11 @@ not stale before citing them.)
    gates the winner recipes (A12 divergence lock, p8/U6/p3 lossy+idempotent,
    static gradU/gradp -> time-mean) on the mode-2/mode-3 stores, exit 0/1.
    REMAINING: wire it into `Alltest` after mode-2/mode-3 so it runs in CI.
-4. **mode-3 cross-resolution testcase.** Run `resimInit -refineLevel N` (or
-   `-coarsenLevel N`) so the shell subset differs from the extraction mesh, gate
-   on a tolerance, to light up the BARYCENTRIC / AREA_WEIGHTED interpolation math.
+4. **mode-3 cross-resolution testcase -- DONE (2026-07-24).** `REFINE=1 ./Allrun`
+   in `mode3-shell` runs `resimInit -refineLevel 1`, refining the rim so
+   `spatialInterpolation2D` interpolates the store onto the finer faces at
+   runtime -- log.replay shows "Mode: BARYCENTRIC (refinement)" and the testcase
+   passes (probes track the source).  REMAINING: an AREA_WEIGHTED (`-coarsenLevel`)
+   variant, and a tolerance gate specific to the interpolation error.
 5. **Minor switch coverage.** `directSolverCensus true` (assert the census prints)
    and `directFactorReuse false`, plus the unused `resimCompare` options.

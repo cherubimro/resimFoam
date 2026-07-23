@@ -56,8 +56,13 @@ cp -a extraction/store resimulation/subset
 alias_source_times extraction/source 0.02
 (
     cd resimulation/subset
+    # REFINE=<N> exercises the mode-3 cross-resolution path: resimInit
+    # -refineLevel <N> refines the rim patch, then spatialInterpolation2D
+    # interpolates the store onto the finer faces at runtime (BARYCENTRIC).
+    # Default (unset): same-resolution replay, no interpolation.
     run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
-        -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04
+        -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 \
+        ${REFINE:+-refineLevel "$REFINE"}
 )
 fix_subset_start_face resimulation/subset extraction/source
 # configuration evidence: the production rim BCs actually landed in the ICs
