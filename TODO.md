@@ -358,17 +358,20 @@ the run logs for evidence of each code path firing.
 
 | item | kind | status | why untested |
 |---|---|---|---|
-| `resimPotential` | standalone tool | never invoked | mode-2 ghost-band vector-potential codec; lossy store layer |
-| `resimStatic` | standalone tool | never invoked | time-mean frame replacement; lossy store layer |
-| `resimQuantize` | standalone tool | never invoked | block-float quantization; lossy store layer |
+| `resimPotential` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 A12 winner: `tools/validate-recipes.sh` gates the divergence lock (`div` machine-zero, `>>` direct float32) |
+| `resimStatic` | standalone tool | ✅ TESTED (2026-07-23) | mode-3 static gradU/gradp: `validate-recipes.sh` gates every frame -> time-mean |
+| `resimQuantize` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 p8 + mode-3 U6/p3: `validate-recipes.sh` gates lossy + idempotent |
 | `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | **compiled out** | `#ifdef FOAM_USE_SODIUM`, and that env var is unset in every build (dev host / container / spack) so it compiles to no-ops; even when built, `encrypt` defaults false and no testcase sets a `publicKey` |
 | `spatialInterpolation2D` (whole class) | code path in the table BCs | never constructed | see below -- needs a store<->patch resolution mismatch, which no testcase creates |
 | `directSolverCensus` | pimpleFoamPrecise switch | never enabled | default false; diagnostic-only census print |
 | `directFactorReuse false` | pimpleFoamPrecise switch | never set | only the default `true` (reuse) path runs in mode-1 |
 | ~half of `resimCompare`'s 8 options | CLI options | never passed | testcases use `-chain -source -window -dump` + default pair |
 
-The three lossy codec tools are one theme (the compression/reduction layer the
-exact-store testcases bypass). `sodiumCrypto` is a special case: not merely
+The three lossy codec tools (the compression/reduction layer the mode-1/2/3
+exact-store testcases bypass) are now covered by `tools/validate-recipes.sh`,
+which gates the **winner recipes only** (mode-2 A12+p8, mode-3 6/3/static/static
+-- the configs the precision plots selected), each on a deterministic property.
+`sodiumCrypto` is a special case: not merely
 untested but **compile-gated off** -- `FOAM_USE_SODIUM` is unset in every build,
 so the sealed-box encryption is absent from the shipped binaries entirely (built
 with `export FOAM_USE_SODIUM=1` before `wmake`, plus `-lsodium`). It is an
@@ -475,8 +478,10 @@ not stale before citing them.)
    matching private key, verify the decrypted store reproduces the plaintext one
    (this can even be strict-0: encryption is a transport layer, not a numeric
    one, so a decrypt->compare should be exact 0.0).
-3. **Codec-tool testcases.** `resimQuantize` / `resimStatic` / `resimPotential`
-   round-trips with a tolerance gate (lossy by design -- not strict-0).
+3. **Codec-tool testcases -- DONE (2026-07-23).** `tools/validate-recipes.sh`
+   gates the winner recipes (A12 divergence lock, p8/U6/p3 lossy+idempotent,
+   static gradU/gradp -> time-mean) on the mode-2/mode-3 stores, exit 0/1.
+   REMAINING: wire it into `Alltest` after mode-2/mode-3 so it runs in CI.
 4. **mode-3 cross-resolution testcase.** Run `resimInit -refineLevel N` (or
    `-coarsenLevel N`) so the shell subset differs from the extraction mesh, gate
    on a tolerance, to light up the BARYCENTRIC / AREA_WEIGHTED interpolation math.

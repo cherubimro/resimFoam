@@ -66,3 +66,28 @@ fail in precessing flows.
 Entropy coding on top of block-float buys ~2% (per-block scaling whitens the
 blocks) — not worth the pipeline. Stores are written `binary`; the two recipes
 above are the only validated compression paths.
+
+## Validating the winner recipes
+
+`tools/validate-recipes.sh` exercises the three codec tools on real testcase
+stores, gating each on a deterministic property of the **winner config only**
+(not a mantissa sweep):
+
+| tool / config | property gated |
+|---|---|
+| `resimPotential -mant 12` (A12) | `div(U)` of the reconstruction stays at machine zero (< 1e-9), and `>> ` better than direct float32 flux rounding — the divergence lock that makes A load-bearing |
+| `resimQuantize` p8 / U6 / p3 | block-float is a true projection: lossy (store changes) yet idempotent (re-quantize is byte-identical) |
+| `resimStatic` gradU / gradp | every frame becomes the one time-mean field (a second pass reports exactly zero fluctuation) |
+
+Run the mode-2 and mode-3 testcases first (they produce the ghost-band and rim
+stores), then:
+
+```sh
+sh tools/validate-recipes.sh          # exits 0 iff every gate passes
+```
+
+It is non-destructive (quantize/static run on scratch copies; potential uses the
+read-only `-report` path).  `resimStatic` is deliberately NOT full-file
+idempotent — a second pass shifts the mean by ~1 ULP (FP re-accumulation) and
+rewrites a per-frame header — so the gate is "every frame's data equals the
+time-mean", which is the property the recipe actually relies on.
