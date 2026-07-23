@@ -367,11 +367,12 @@ the run logs for evidence of each code path firing.
 | `directFactorReuse false` | pimpleFoamPrecise switch | never set | only the default `true` (reuse) path runs in mode-1 |
 | ~half of `resimCompare`'s 8 options | CLI options | never passed | testcases use `-chain -source -window -dump` + default pair |
 
-The three lossy codec tools (the compression/reduction layer the mode-1/2/3
-exact-store testcases bypass) are now covered by `tools/validate-recipes.sh`,
-which gates the **winner recipes only** (mode-2 A12+p8, mode-3 6/3/static/static
--- the configs the precision plots selected), each on a deterministic property.
-`sodiumCrypto` is a special case: not merely
+The three lossy codec tools apply to **mode-2 and mode-3 only** -- mode-1 is
+strict-0 (bit-exact) and forbids lossy compression by construction, so the codecs
+are irrelevant there, not a mode-1 gap.  They are now covered by
+`tools/validate-recipes.sh`, which gates the **winner recipes only** (mode-2
+A12+p8, mode-3 6/3/static/static -- the configs the precision plots selected),
+each on a deterministic property.  `sodiumCrypto` is a special case: not merely
 untested but **compile-gated off** -- `FOAM_USE_SODIUM` is unset in every build,
 so the sealed-box encryption is absent from the shipped binaries entirely (built
 with `export FOAM_USE_SODIUM=1` before `wmake`, plus `-lsodium`). It is an
