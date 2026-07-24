@@ -16,6 +16,7 @@
 #   NSTRIDE=50 mode-2 store cadence N (cubic time-interp over N-1 gaps)
 #   NPROCS=1   MPI ranks for the SOURCE run (replay is single-process by law)
 #   RSTOL=0.05 gate: max relative peak-Reynolds-stress error (source vs replay)
+#   PLOTTER=auto  matplotlib | xmgrace | gnuplot | auto (prefers matplotlib)
 #------------------------------------------------------------------------------
 set -euo pipefail
 cd "${0%/*}"
@@ -181,9 +182,19 @@ for leg in "extraction/source:src" "resimulation/subset:rep"; do
     [ -n "$f" ] && cp "$f" "$RUN/validation/wake-$tag.dat"
 done
 
-echo "[5/6] plots (gnuplot) + gate on peak Reynolds-stress error < $RSTOL"
-if command -v gnuplot >/dev/null 2>&1 && [ -f "$RUN/validation/wake-src.dat" ]; then
-    ( cd "$RUN/plots" && RUN="$RUN" gnuplot "$HERE/plots/reynolds-stress.gp" 2>/dev/null || true )
+echo "[5/6] plots (PLOTTER=${PLOTTER:-auto}: matplotlib | xmgrace | gnuplot) + gate < $RSTOL"
+PLOTTER=${PLOTTER:-auto}
+if [ -f "$RUN/validation/wake-src.dat" ]; then
+    have_mpl() { command -v python3 >/dev/null 2>&1 && python3 -c 'import numpy, matplotlib' 2>/dev/null; }
+    if { [ "$PLOTTER" = matplotlib ] || [ "$PLOTTER" = auto ]; } && have_mpl; then
+        RUN="$RUN" python3 "$HERE/plots/plot.py" "$RUN" && note "plots: matplotlib -> plots/*.{png,pdf}" || note "plots: matplotlib failed"
+    elif { [ "$PLOTTER" = xmgrace ] || [ "$PLOTTER" = auto ]; } && command -v xmgrace >/dev/null 2>&1; then
+        RUN="$RUN" bash "$HERE/plots/plot-xmgrace.sh" "$RUN" && note "plots: xmgrace -> plots/*.eps" || note "plots: xmgrace failed"
+    elif { [ "$PLOTTER" = gnuplot ] || [ "$PLOTTER" = auto ]; } && command -v gnuplot >/dev/null 2>&1; then
+        ( cd "$RUN/plots" && RUN="$RUN" gnuplot "$HERE/plots/reynolds-stress.gp" ) && note "plots: gnuplot -> plots/*.png" || note "plots: gnuplot failed"
+    else
+        note "plots: no usable plotter for PLOTTER=$PLOTTER -- .dat is in validation/ (matplotlib preferred for publication)"
+    fi
 fi
 # gate: peak RELATIVE error in <u'u'> (UPrime2Mean_xx = col 2) along the wake
 # centreline -- matches the documented %-tolerance.  paste puts src cols 1..10

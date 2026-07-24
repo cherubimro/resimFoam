@@ -76,9 +76,22 @@ Parameters (environment variables, all have defaults in `run-validation.sh`):
 ## Outputs (per run, under `runs/<MODE>-<SIZE>/`)
 
 - `report.txt` — the verdict + measured errors (the gate reads/writes this).
-- `plots/*.png` — source-vs-replay overlays: Reynolds-stress centreline, mean-U
-  profile, band divergence.
-- `validation/*.dat` — the sampled data behind the plots (gnuplot-ready).
+- `plots/` — source-vs-replay overlays: Reynolds-stress centreline, mean-U
+  profile, pointwise error.
+- `validation/*.dat` — the sampled data behind the plots.
+
+**Plotting.** `PLOTTER` (default `auto`) picks the backend; the numerical
+pipeline stays C++/shell, but plotting may use any of:
+
+| `PLOTTER` | tool | output | note |
+|---|---|---|---|
+| `matplotlib` | `plots/plot.py` (numpy+matplotlib) | PNG **+ PDF** | preferred — publication-quality; `auto` uses it if importable |
+| `xmgrace` | `plots/plot-xmgrace.sh` | EPS | Grace `.agr`/EPS for those who prefer it |
+| `gnuplot` | `plots/reynolds-stress.gp` | PNG | no-dependency fallback |
+
+`auto` tries matplotlib → xmgrace → gnuplot. All three read the same
+`validation/wake-{src,rep}.dat`, so you can re-plot after the run without
+re-simulating: `RUN=runs/mode2-VERBATIM PLOTTER=matplotlib python3 plots/plot.py runs/mode2-VERBATIM`.
 
 ## Important notes
 
