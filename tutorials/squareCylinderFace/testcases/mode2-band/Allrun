@@ -45,6 +45,24 @@ NF=$(count_or_zero '^0' <(ls extraction/store/constant/boundaryData/ghostCells/ 
 [ "$NF" -gt 90 ] || fail "extraction wrote only $NF ghost frames (expected ~101)"
 note "extraction: $NF ghost band frames in the store"
 
+# STRIDE=<N> subsamples the dense ghost store to every N-th frame, so the replay
+# band fvOption must CUBIC time-interpolate the (N-1)-step gaps -- exercises the
+# sparse-cadence reconstruction (the winning recipe stores 1 frame per N steps).
+# Default (unset): dense store, exact frame hits, no interpolation.  The window
+# must span >= 3*N steps for cubic (>=4 kept frames); the COARSE 0.02->0.03
+# window (100 steps) supports up to ~N=25 -- larger N needs the 12 s window.
+if [ -n "${STRIDE:-}" ]; then
+    echo "[STRIDE] subsampling the ghost store to every ${STRIDE}th frame (cubic time-interp)"
+    GC=extraction/store/constant/boundaryData/ghostCells
+    KEPT=0
+    for d in "$GC"/0.*; do
+        t=$(basename "$d")
+        if [ "$(awk -v t="$t" -v s="$STRIDE" 'BEGIN{n=int(t/0.0001+0.5); print (n%s==0)?1:0}')" = 1 ]
+        then KEPT=$((KEPT+1)); else rm -rf "$d"; fi
+    done
+    note "STRIDE=$STRIDE store: kept $KEPT frames (band reconstructed by cubic time-interp)"
+fi
+
 echo "[2/5] resimulation: subset build (resimInit -ghostCells -nGhostLayers 3)"
 rm -rf resimulation/subset
 mkdir -p resimulation validation

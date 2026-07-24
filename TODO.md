@@ -361,8 +361,9 @@ the run logs for evidence of each code path firing.
 | `resimPotential` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 A12 winner: `tools/validate-recipes.sh` gates the divergence lock (`div` machine-zero, `>>` direct float32) |
 | `resimStatic` | standalone tool | ✅ TESTED (2026-07-23) | mode-3 static gradU/gradp: `validate-recipes.sh` gates every frame -> time-mean |
 | `resimQuantize` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 p8 + mode-3 U6/p3: `validate-recipes.sh` gates lossy + idempotent |
-| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | **compiled out** | `#ifdef FOAM_USE_SODIUM`, and that env var is unset in every build (dev host / container / spack) so it compiles to no-ops; even when built, `encrypt` defaults false and no testcase sets a `publicKey` |
+| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | ✅ TESTED (2026-07-24) | `tools/validate-crypto.sh` (`applications/resimCryptoTest`): round-trip byte-exact + wrong-key refused. Needs a `FOAM_USE_SODIUM=1` build (still compiled out by default; now wired into the container recipes) |
 | `spatialInterpolation2D` (whole class) | code path in the table BCs | ✅ TESTED (2026-07-24) | `REFINE=1 ./Allrun` in `mode3-shell` (resimInit `-refineLevel 1`) fires BARYCENTRIC at runtime and the replay tracks the source; fixed the `-refineLevel` duplicate-start-dir bug that had blocked it |
+| cubic **time** interpolation (`ResimBandConstraint`) | mode-2 band replay | ✅ TESTED (2026-07-24) | `STRIDE=25 ./Allrun` in `mode2-band` subsamples the dense store so the band fvOption cubic-interpolates the gaps; probes track the source (~1%). Literal N=50 needs the 12 s window -- the COARSE 100-step window caps cubic at ~N=25 |
 | `directSolverCensus` | pimpleFoamPrecise switch | never enabled | default false; diagnostic-only census print |
 | `directFactorReuse false` | pimpleFoamPrecise switch | never set | only the default `true` (reuse) path runs in mode-1 |
 | ~half of `resimCompare`'s 8 options | CLI options | never passed | testcases use `-chain -source -window -dump` + default pair |
