@@ -468,13 +468,13 @@ not stale before citing them.)
 
 ### Suggested steps (roughly increasing effort)
 
-0. **Man pages -- DONE (2026-07-23).** `foamCreateManpage` generated all six into
-   `doc/man1/*.1`, and the two thin `addNote` sources were enriched
-   (`pimpleFoamPrecise` now describes the strict-0 direct-solver path; `resimInit`
-   its BC modes) plus a `resimPotential` self-reference fixed. REMAINING: wire the
-   `foamCreateManpage` pass into `Allwmake`/the image and install to a `MANPATH`
-   dir so `man resimInit` works without a manual step (today the pages exist in
-   `doc/man1/` but are not in the `man` database).
+0. **Man pages -- DONE (2026-07-23; installed by Allwmake 2026-07-24).**
+   `foamCreateManpage` generates all seven (incl. `resimCryptoTest`) into
+   `doc/man1/*.1`, rebranded resimFoam/GPLv3/author by `doc/make-manpages.sh`;
+   the thin `addNote` sources were enriched. **`Allwmake` now installs them** to
+   `$HOME/.local/share/man/man1` (override `RESIM_MANDIR`) so `man resimInit`
+   works out of the box -- verified, non-fatal, MANPATH-aware. The container
+   recipes run `Allwmake`, so the images get it too.
 1. **Prose for the two doxygen-only features -- PARTIAL (2026-07-23).** The doxygen
    `Description` blocks were enriched: `spatialInterpolation2D` now documents when
    it triggers (the `resimInit -refineLevel/-coarsenLevel` path), the three

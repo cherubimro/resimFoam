@@ -21,11 +21,15 @@ set -e
 
 tools="pimpleFoamPrecise resimPotential resimStatic resimQuantize resimCompare resimInit resimCryptoTest"
 here=$(cd "$(dirname "$0")" && pwd)
-out="$here/man1"
+# $1 = output dir (optional).  Default: the repo's doc/man1 (the committed copy).
+# Allwmake passes a MANPATH dir (e.g. $HOME/.local/share/man/man1) to install so
+# `man resimInit` works.
+out="${1:-$here/man1}"
 gen="$WM_PROJECT_DIR/bin/tools/foamCreateManpage"
 
 [ -n "$FOAM_USER_APPBIN" ] || { echo "$0: source an OpenFOAM environment first" >&2; exit 1; }
 [ -x "$gen" ] || { echo "$0: foamCreateManpage not found at $gen" >&2; exit 1; }
+mkdir -p "$out"
 
 "$gen" -dir="$FOAM_USER_APPBIN" -output="$out" $tools
 

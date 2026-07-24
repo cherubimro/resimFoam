@@ -216,4 +216,23 @@ else
     echo "           library -- OpenFOAM here uses ${WM_MPLIB:-(unset)}${MPI_ARCH_PATH:+ at $MPI_ARCH_PATH},"
     echo "           so configure PETSc with --with-mpi-dir=\$MPI_ARCH_PATH. Then rerun."
 fi
+# --- man pages: generate from the just-built tools and install to a MANPATH dir
+# so `man resimInit` (etc.) works.  doc/make-manpages.sh (foamCreateManpage +
+# rebrand to resimFoam/GPLv3/author) does the work; RESIM_MANDIR overrides the
+# target.  Non-fatal: a docs hiccup must never fail a build.
+if [ -x "$WM_PROJECT_DIR/bin/tools/foamCreateManpage" ]
+then
+    manDir="${RESIM_MANDIR:-$HOME/.local/share/man/man1}"
+    if sh doc/make-manpages.sh "$manDir" >/dev/null 2>&1
+    then
+        echo "resimFoam: man pages installed to $manDir  (try: man resimInit)"
+        case ":$(manpath 2>/dev/null):" in
+            *":${manDir%/man1}:"*) : ;;
+            *) echo "resimFoam: NOTE -- ${manDir%/man1} is not on MANPATH; add it with:" 1>&2
+               echo "           export MANPATH=\"${manDir%/man1}:\$MANPATH\"" 1>&2 ;;
+        esac
+    else
+        echo "resimFoam: NOTE -- man page install skipped (see doc/make-manpages.sh); build unaffected" 1>&2
+    fi
+fi
 echo "resimFoam: build complete"
