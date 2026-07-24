@@ -57,6 +57,27 @@ substituted by the same `#eval` blockMeshDict sed that `../Alltest` uses (the
 1.36−0.4 ULP decimal-rounding guard lives inside `blockMeshDict` and is not
 touched).
 
+## Extra validation toggles + the tier-2 validators
+
+The base `./Allrun` is the mechanism gate. Two env toggles exercise the
+interpolation subsystems (see `../../../TODO.md` coverage table):
+
+```
+STRIDE=25 ./Allrun    # mode2-band: thin the store to every 25th frame so the band
+                      #   fvOption CUBIC time-interpolates the gaps (probes must track)
+REFINE=1  ./Allrun    # mode3-shell: resimInit -refineLevel 1 refines the rim so
+                      #   spatialInterpolation2D BARYCENTRIC-interpolates the store
+```
+
+Beyond the three modes, the winner **recipes** and the optional features have
+their own gates (run from the repo root):
+
+| script | validates |
+|---|---|
+| `tools/validate-recipes.sh` | the codec winner recipes (A12 div-lock, p8/U6/p3 idempotent, static→mean) on the mode-2/3 stores |
+| `tools/validate-crypto.sh` | the sodiumCrypto sealed-box round-trip (needs a `FOAM_USE_SODIUM=1` build) |
+| `../validation-12s/` | **tier-2**: the winner recipe reproduces converged Reynolds stresses over a 12 s window (HPC; not CI) |
+
 ## Runtime (measured coarse, estimated verbatim)
 
 | testcase | coarse (COARSE=1, serial, measured) | verbatim (dx=0.001, serial, estimated) |

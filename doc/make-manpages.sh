@@ -19,7 +19,7 @@
 #------------------------------------------------------------------------------
 set -e
 
-tools="pimpleFoamPrecise resimPotential resimStatic resimQuantize resimCompare resimInit"
+tools="pimpleFoamPrecise resimPotential resimStatic resimQuantize resimCompare resimInit resimCryptoTest"
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/man1"
 gen="$WM_PROJECT_DIR/bin/tools/foamCreateManpage"

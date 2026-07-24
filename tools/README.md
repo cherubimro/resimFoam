@@ -91,3 +91,23 @@ read-only `-report` path).  `resimStatic` is deliberately NOT full-file
 idempotent — a second pass shifts the mean by ~1 ULP (FP re-accumulation) and
 rewrites a per-frame header — so the gate is "every frame's data equals the
 time-mean", which is the property the recipe actually relies on.
+
+## Validating the store encryption
+
+`tools/validate-crypto.sh` exercises the optional `sodiumCrypto` sealed-box store
+encryption (`applications/resimCryptoTest`). It needs a **`FOAM_USE_SODIUM=1`**
+build (libsodium-dev); without it `resimCryptoTest` exits 2 and the wrapper SKIPs
+(the encryption is compiled to no-ops). Gates:
+
+| gate | check |
+|---|---|
+| round-trip | keygen + base64 + encrypt + decrypt recover the plaintext **byte-for-byte** |
+| confidentiality | decrypt with the WRONG key is refused (hard-abort; run as a `-wrongkey` subprocess whose non-zero exit is the pass) |
+
+```sh
+export FOAM_USE_SODIUM=1 && ./Allwmake     # build with libsodium
+sh tools/validate-crypto.sh                # exits 0 iff both gates pass
+```
+
+The container recipes (`container/`) build with `FOAM_USE_SODIUM=1` by default;
+Spack sets it at the `Allwmake` step (see `spack/README.md`).

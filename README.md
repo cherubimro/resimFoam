@@ -32,10 +32,13 @@ The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 | `resimCompare` | application | strict-0 verdict and statistics comparator for G3 chains |
 | `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver (needs PETSc with MUMPS) |
 | `resimPotential` | application | mode-2 ghost-band vector-potential codec (needs PETSc) |
-| `tools/` | shell + recipes | g3-parallel campaign helpers and validated quantization / vector-potential recipes |
+| `resimCryptoTest` | application | round-trip self-test for the optional sodiumCrypto store encryption (built only with `FOAM_USE_SODIUM=1`) |
+| `tools/` | shell + recipes | g3-parallel helpers, the validated quantization / vector-potential recipes, and the validators `validate-recipes.sh` (codec winners) + `validate-crypto.sh` (encryption) |
 
 `resimQuantize` and `resimStatic` are bit-exact replacements for the retired
-Python reference scripts; see `tools/README.md`. The repository ships no Python.
+Python reference scripts; see `tools/README.md`. The numerical/store pipeline is
+C++/shell (no Python); plotting may use matplotlib or xmgrace (see
+`tutorials/squareCylinderFace/validation-12s/`).
 
 ## Build
 
