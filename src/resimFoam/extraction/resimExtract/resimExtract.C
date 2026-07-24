@@ -30,6 +30,7 @@ License
 #include "processorPolyPatch.H"
 #include "processorCyclicPolyPatch.H"
 #include "wallPolyPatch.H"
+#include "wallDist.H"
 #include "Tuple2.H"
 #include "globalIndex.H"
 #include "ListOps.H"
@@ -1742,6 +1743,13 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
                 os.writeEntry("nGhostCells", totalGhostCells);
             }
 
+            // Frozen wall-distance store: yWall is the START-of-extraction
+            // wall distance of the SOURCE mesh at all window cells
+            // (ROI + band) - exact for static-mesh sources; on a moving
+            // mesh it is a snapshot only.  Consumed by the replay member
+            // via the pimpleFoamPrecise PIMPLE flag sourceWallDist.
+            os.writeEntry("extractWallDist", extractWallDist_);
+
             Info<< "    Written extraction metadata:" << nl
                 << "        openfoamVersion = " << foamVersion::version << nl
                 << "        openfoamApi = " << foamVersion::api << nl
@@ -2774,6 +2782,162 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
 }
 
 
+void Foam::functionObjects::resimExtract::writeWallDistData()
+{
+    // FROZEN WALL-DISTANCE store (strict-0 remedy for wall-distance
+    // shadowing): dump the SOURCE mesh wallDist y at every window cell
+    // (ROI + ghost band) ONCE per store.  A window replay's own meshWave
+    // cannot see walls OUTSIDE the window; band cells shadowed by such
+    // walls get a different y, and SST-family F1/F2(y) leaks the
+    // difference into the shared interior-band face diffusivities.  The
+    // replay member loads these files (PIMPLE flag sourceWallDist) and
+    // overwrites its wallDist y before the turbulence model's first use.
+    //
+    // y is taken from wallDist::New(mesh_) - the SAME MeshObject the
+    // source solver's turbulence model uses (already computed; on a
+    // solver without wall distance this constructs it once).  On a static
+    // mesh y is never recomputed, so the once-only dump is exact for the
+    // whole store; on a moving mesh it is a start-of-extraction snapshot.
+
+    if (wallDistWritten_)
+    {
+        return;
+    }
+
+    fileName ghostDir =
+        outputDir_ / "constant" / "boundaryData" / "ghostCells";
+
+    // Once-only decision must be COLLECTIVE (same NFS-divergence trap as
+    // the ghostInteriorFaceCentres gate): only the master consults the
+    // filesystem, the verdict is broadcast.
+    bool needWrite = false;
+    if (Pstream::master())
+    {
+        needWrite = !isFile(ghostDir / "yWall");
+    }
+    Pstream::broadcast(needWrite);
+
+    if (!needWrite)
+    {
+        wallDistWritten_ = true;
+        return;
+    }
+
+    // The ROI cell list lives in the fvMeshSubset, which the AMI guard in
+    // initializeSubset() skips on parallel runs with empty initialFields.
+    // Strict-0 dumps run serial (where the subset always exists); in the
+    // guarded parallel configuration skip the store with a warning rather
+    // than disturb the AMI lazy state.
+    if (!meshSubsetPtr_)
+    {
+        WarningInFunction
+            << "extractWallDist: no fvMeshSubset available (parallel run "
+            << "with empty initialFields - AMI guard); skipping the "
+            << "frozen wall-distance store.  Strict-0 dumps run serial."
+            << endl;
+        wallDistWritten_ = true;
+        return;
+    }
+
+    const volScalarField& y = wallDist::New(mesh_).y();
+
+    // Local window cells: ROI (subset cellMap) + ghost band.  Disjoint by
+    // construction (ghost cells lie outside the extraction region).
+    const labelList& roiCells = meshSubsetPtr_->cellMap();
+
+    labelList windowCells(roiCells.size() + uniqueGhostCells_.size());
+    {
+        label n = 0;
+        forAll(roiCells, i)
+        {
+            windowCells[n++] = roiCells[i];
+        }
+        forAll(uniqueGhostCells_, i)
+        {
+            windowCells[n++] = uniqueGhostCells_[i];
+        }
+    }
+
+    scalarField yValues(windowCells.size());
+    forAll(windowCells, i)
+    {
+        yValues[i] = y[windowCells[i]];
+    }
+
+    // Translate to source-mesh (undecomposed) labels in parallel
+    if (Pstream::parRun())
+    {
+        labelIOList cellProcAddr
+        (
+            IOobject
+            (
+                "cellProcAddressing",
+                mesh_.facesInstance(),
+                polyMesh::meshSubDir,
+                mesh_,
+                IOobject::MUST_READ,
+                IOobject::NO_WRITE
+            )
+        );
+
+        forAll(windowCells, i)
+        {
+            windowCells[i] = cellProcAddr[windowCells[i]];
+        }
+    }
+
+    // Gather to master (rank-concatenation order), then sort by source
+    // cell label: canonical, decomposition-invariant store order.
+    // NOTE (parallel): the y VALUES themselves are the decomposed-mesh
+    // meshWave result; serial-vs-decomposed meshWave identity is not
+    // guaranteed at the ULP level.  Strict-0 dumps run serial.
+    const labelField windowCellsField(windowCells);
+    tmp<Field<label>> tallCells = gatherFieldToMaster(windowCellsField);
+    tmp<scalarField> tallValues = gatherFieldToMaster(yValues);
+
+    if (Pstream::master())
+    {
+        const Field<label>& allCells = tallCells();
+        const scalarField& allValues = tallValues();
+
+        const labelList order(sortedOrder(allCells));
+
+        labelList sortedCells(order.size());
+        scalarField sortedValues(order.size());
+        forAll(order, i)
+        {
+            sortedCells[i] = allCells[order[i]];
+            sortedValues[i] = allValues[order[i]];
+        }
+
+        mkDir(ghostDir);
+
+        // Source cell labels (sorted ascending; NO comment line - the
+        // binary reader must see the size token right after the header)
+        {
+            OFstream os
+            (
+                ghostDir / "yWallCells",
+                IOstreamOption(writeFormat_)
+            );
+            writeFoamFileHeader(os, "labelList", "yWallCells", writeFormat_);
+            os << sortedCells;
+        }
+
+        // Wall-distance values in the same order
+        writeField(ghostDir, "yWall", sortedValues);
+
+        Info<< type() << " " << name()
+            << ": Written frozen wall-distance store ("
+            << sortedCells.size() << " window cells: yWall "
+            << fileSize(ghostDir / "yWall") << " B + yWallCells "
+            << fileSize(ghostDir / "yWallCells") << " B)" << endl;
+    }
+
+    wallDistWritten_ = true;
+}
+
+
 void Foam::functionObjects::resimExtract::updateMetadataTimesteps()
 {
     // Append timestep list to the metadata file
@@ -3050,8 +3214,10 @@ Foam::functionObjects::resimExtract::resimExtract
     timestepCount_(0),
     extractGhostCells_(false),
     nGhostLayers_(1),
+    extractWallDist_(false),
     uniqueGhostCells_(),
-    ghostCellsWritten_(false)
+    ghostCellsWritten_(false),
+    wallDistWritten_(false)
 {
     read(dict);
 }
@@ -3151,6 +3317,26 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
         Info<< type() << " " << name()
             << ": Ghost cell extraction enabled, "
             << nGhostLayers_ << " layer(s)" << endl;
+    }
+
+    // FROZEN WALL-DISTANCE store (strict-0 remedy for wall-distance
+    // shadowing on transported-turbulence sources).  Default: follows
+    // extractGhostCells (the store is a band+ROI construct).
+    extractWallDist_ =
+        dict.getOrDefault<bool>("extractWallDist", extractGhostCells_);
+    if (extractWallDist_ && !extractGhostCells_)
+    {
+        WarningInFunction
+            << "extractWallDist requested without extractGhostCells: "
+            << "the wall-distance store needs the ghost band machinery; "
+            << "disabling" << endl;
+        extractWallDist_ = false;
+    }
+    if (extractWallDist_)
+    {
+        Info<< type() << " " << name()
+            << ": Frozen wall-distance extraction enabled "
+            << "(one-time yWall/yWallCells store)" << endl;
     }
 
     // Read gradient extraction options (for pressure-coupled BC)
@@ -3364,6 +3550,12 @@ bool Foam::functionObjects::resimExtract::execute()
     if (extractGhostCells_)
     {
         writeGhostCellData();
+
+        // Frozen wall-distance store (once-only; see writeWallDistData)
+        if (extractWallDist_)
+        {
+            writeWallDistData();
+        }
     }
 
     // Increment timestep counter

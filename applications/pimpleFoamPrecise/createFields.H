@@ -39,6 +39,11 @@ mesh.setFluxRequired(p.name());
 
 singlePhaseTransportModel laminarTransport(U, phi);
 
+// FROZEN SOURCE WALL-DISTANCE (strict-0 wall-distance-shadowing remedy).
+// Must run BEFORE turbulenceModel::New: the SST-family constructor already
+// evaluates F2(y) through correctNut().
+#include "sourceWallDist.H"
+
 autoPtr<incompressible::turbulenceModel> turbulence
 (
     incompressible::turbulenceModel::New(U, phi, laminarTransport)
