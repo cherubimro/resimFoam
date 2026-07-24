@@ -156,7 +156,13 @@ control that, but recording it is what makes a violation detectable at all.
 
 ## Validation gap: the testcases prove mechanism, not statistics
 
-Date raised: 2026-07-20.
+Date raised: 2026-07-20.  **Scaffolding built 2026-07-24** (not yet run):
+`tutorials/squareCylinderFace/validation-12s/` -- a self-contained, HPC-ready
+run (`run-validation.sh` + `submit.slurm` + gnuplot + a relative-Reynolds-stress
+gate) that drives the winner recipe (mode-2 A12+p8 @ N=50 / mode-3
+6/3/static/static) over a 12 s window and checks the resimulation reproduces the
+source's converged `UPrime2Mean`/`UMean` within `RSTOL`.  Runs on the cluster; see
+that dir's README.  This section stays open until it has actually been run.
 
 All three sqc testcases pass at COARSE (dx=0.003, ~115k cells) on this machine:
 

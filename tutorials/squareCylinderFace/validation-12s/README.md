@@ -1,0 +1,93 @@
+# 12 s statistical validation (tier-2, HPC)
+
+Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>. Part of resimFoam
+(GPLv3, see [`../../../COPYING`](../../../COPYING)), built on OpenFOAM.
+
+This is the **statistical** validation the fast property-gate tests are a proxy
+for. The `testcases/mode{1,2,3}` cases and `tools/validate-recipes.sh` prove each
+tool is *correct* on tiny (~0.03 s) windows; they cannot prove a **winner recipe**
+holds *converged turbulence statistics*, because that is a claim about Reynolds
+stresses over many shedding cycles — order **12 s** of simulated time. This
+directory builds that run end to end. It is **HPC-scale and is not run in CI**:
+
+| mesh | cells | ~steps for 12 s | rough wall-clock |
+|---|---|---|---|
+| `COARSE` (dx=0.003) | ~115k | 60,000 @ deltaT 2e-4 | ~1 day, 1 node |
+| `VERBATIM` (dx=0.001) | ~3.3M | 60,000 | days–weeks, multi-node |
+
+## What it validates
+
+**Only the solver-validated winner recipe** (not a sweep — see `../../../tools/README.md`):
+
+- **mode-2 band: `A12 + p8` at N=50** — vector-potential band (`resimPotential
+  -roundtrip -mant 12`), band `p` 8-bit (`resimQuantize`), store thinned to every
+  50th frame so the band is reconstructed by **cubic time interpolation**.
+- **mode-3 rim: `6/3/static/static`** — `U` 6-bit, `p` 3-bit (`resimQuantize`),
+  `gradU`/`gradp` time-mean (`resimStatic`).
+
+The claim under test: **the compressed-store resimulation reproduces the source
+run's converged second-order statistics** (Reynolds stresses `UPrime2Mean`, mean
+field `UMean`) over the window, within the documented tolerance
+(+0.1 / +0.7 / -3.5 % peak Reynolds-stress error for the mode-3 winner).
+
+## Pipeline (what `run-validation.sh` does)
+
+```
+1  source run 0 -> TEND with fieldAverage (UMean/UPrime2Mean/pMean/pPrime2Mean)
+                 + station probes,  resimExtract the window [WIN_START, WIN_END]
+2  apply the MODE winner recipe to the store (compression)
+3  resimInit + pimpleFoamPrecise replay of the window, same fieldAverage + probes
+4  resimCompare the *statistics* fields (source vs replay) through sourceCellMap
+   + postProcess -func sample along the wake centreline  -> .dat
+5  gnuplot overlays (source vs replay) + the tolerance GATE on peak Reynolds
+   stress error  -> exit 0/1, report.txt
+```
+
+Nothing here is exact-0.0: mode-2/3 are lossy and statistical by construction.
+
+## Running it on your cluster
+
+```sh
+# 1. source the SAME OpenFOAM + PETSc env the images/Allwmake used, build resimFoam
+source /path/to/openfoam2606/etc/bashrc
+export PETSC_DIR=... PETSC_ARCH=...          # or use the Apptainer/Spack build
+( cd ../../.. && ./Allwmake )
+
+# 2a. interactive / single node:
+MODE=2 SIZE=COARSE ./run-validation.sh       # then MODE=3, then SIZE=VERBATIM
+
+# 2b. SLURM: edit the placeholders in submit.slurm (account, partition, nodes,
+#     the env-source line, MODE/SIZE) then
+sbatch submit.slurm
+```
+
+Parameters (environment variables, all have defaults in `run-validation.sh`):
+
+| var | default | meaning |
+|---|---|---|
+| `MODE` | `2` | winner recipe: `2` (A12+p8) or `3` (6/3/static/static) |
+| `SIZE` | `VERBATIM` | mesh: `COARSE` (dx=0.003) or `VERBATIM` (dx=0.001) |
+| `TEND` | `12` | source end time (s); statistics converge over the last several s |
+| `WIN_START` `WIN_END` | `6` `12` | extraction / resimulation window (the converged tail) |
+| `NSTRIDE` | `50` | mode-2 store cadence N (cubic time interp over N-1 gaps) |
+| `NPROCS` | `1` | MPI ranks for the SOURCE run (replay is single-process by law) |
+| `RSTOL` | `0.05` | gate: max allowed relative peak-Reynolds-stress error |
+
+## Outputs (per run, under `runs/<MODE>-<SIZE>/`)
+
+- `report.txt` — the verdict + measured errors (the gate reads/writes this).
+- `plots/*.png` — source-vs-replay overlays: Reynolds-stress centreline, mean-U
+  profile, band divergence.
+- `validation/*.dat` — the sampled data behind the plots (gnuplot-ready).
+
+## Important notes
+
+- **MPI / strict-0.** The 12 s *source* is multi-rank (NPROCS) for wall-clock.
+  The *replay* is single-process by the strict-0 law — it stays serial even here;
+  only the statistical tolerance, not exact-0.0, is gated for mode-2/3.
+- **BLAS/compiler provenance.** Per PORT-PLAN, record which BLAS/toolchain the
+  source store was produced under; do not compare a store across a BLAS change.
+  Running source + replay in the *same* image/build (Apptainer/Spack) makes this
+  true by construction — the recommended way to run this on the cluster.
+- **Spin-up.** Discard the initial transient: statistics are accumulated only
+  over `[WIN_START, WIN_END]` via `fieldAverage timeStart`.
