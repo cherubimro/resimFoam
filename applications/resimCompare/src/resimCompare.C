@@ -732,10 +732,16 @@ static FieldData readInternalField(const fileName& path)
 struct CmpStats
 {
     double maxAbs = 0.0;        // max |a-b| over finite differences
+    double sumSq = 0.0;         // sum of (a-b)^2 over finite differences
     uint64_t nDiffVals = 0;     // scalar values with !(a == b)
     uint64_t nDiffWords = 0;    // raw 64-bit words differing
     uint64_t nVals = 0;         // scalar values compared
     uint64_t nNaN = 0;          // comparisons with non-finite difference
+
+    double rms() const
+    {
+        return nVals ? std::sqrt(sumSq/double(nVals)) : 0.0;
+    }
 
     bool strictZero() const
     {
@@ -823,9 +829,13 @@ static CmpStats compareThroughMap
             {
                 ++st.nNaN;
             }
-            else if (d > st.maxAbs)
+            else
             {
-                st.maxAbs = d;
+                st.sumSq += d*d;
+                if (d > st.maxAbs)
+                {
+                    st.maxAbs = d;
+                }
             }
         }
     }
@@ -1118,6 +1128,8 @@ static bool pairCompareAt
 
         Info<< "  " << fld.c_str() << ": max|diff| = "
             << fullPrec(st.maxAbs).c_str()
+            << "   rms|diff| = "
+            << fullPrec(st.rms()).c_str()
             << "   differing "
             << vfmt
                (
@@ -1152,6 +1164,8 @@ static bool pairCompareAt
             Info<< "      band     ("
                 << label(z.band.size()) << " cells): max|diff| = "
                 << fullPrec(bs.maxAbs).c_str()
+                << "   rms|diff| = "
+                << fullPrec(bs.rms()).c_str()
                 << vfmt
                    (
                        "   differing %llu/%llu",
@@ -1162,6 +1176,8 @@ static bool pairCompareAt
                 << "      interior ("
                 << label(z.interior.size()) << " cells): max|diff| = "
                 << fullPrec(is.maxAbs).c_str()
+                << "   rms|diff| = "
+                << fullPrec(is.rms()).c_str()
                 << vfmt
                    (
                        "   differing %llu/%llu",

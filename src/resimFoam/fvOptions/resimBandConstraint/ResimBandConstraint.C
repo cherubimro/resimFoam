@@ -44,7 +44,8 @@ Foam::fv::ResimBandConstraint<Type>::ResimBandConstraint
     spongeProfile_("cubicHermite"),
     spongeMinWeight_(0.0),
     singleLayerSponge_(false),
-    spongeWeight_()
+    spongeWeight_(),
+    unitDiagDirichlet_(false)
 {
     read(dict);
 }
@@ -91,6 +92,18 @@ bool Foam::fv::ResimBandConstraint<Type>::read(const dictionary& dict)
         singleLayerSponge_ = coeffs_.getOrDefault<bool>(
             "singleLayerSponge", false
         );
+
+        // Strict-0 Dirichlet-row normalization (see header). Only
+        // meaningful with the hard-Dirichlet (sponge off) constraint.
+        unitDiagDirichlet_ = coeffs_.getOrDefault<bool>(
+            "unitDiagDirichlet", false
+        );
+        if (unitDiagDirichlet_)
+        {
+            Info<< "    ResimBandConstraint: unitDiagDirichlet ENABLED "
+                << "(strict-0 row normalization: diag=1, source=value)"
+                << endl;
+        }
 
         if (sponge_)
         {
@@ -658,6 +671,21 @@ void Foam::fv::ResimBandConstraint<Type>::constrain
         }
 
         eqn.setValues(cells_, cellValues);
+
+        // Strict-0: normalize the Dirichlet rows so the solve returns the
+        // pinned value exactly ((diag*v)/diag costs 1 ULP through a diag
+        // that differs between congruent-pair members). setValues has
+        // already zeroed the rows' off-diagonals and boundary coeffs.
+        if (unitDiagDirichlet_ && !sponge_)
+        {
+            scalarField& D = eqn.diag();
+            Field<Type>& S = eqn.source();
+            forAll(cells_, i)
+            {
+                D[cells_[i]] = 1.0;
+                S[cells_[i]] = cellValues[i];
+            }
+        }
     }
     else
     {
@@ -681,6 +709,18 @@ void Foam::fv::ResimBandConstraint<Type>::constrain
         }
 
         eqn.setValues(cells_, cellValues);
+
+        // Strict-0 Dirichlet-row normalization (see above).
+        if (unitDiagDirichlet_ && !sponge_)
+        {
+            scalarField& D = eqn.diag();
+            Field<Type>& S = eqn.source();
+            forAll(cells_, i)
+            {
+                D[cells_[i]] = 1.0;
+                S[cells_[i]] = cellValues[i];
+            }
+        }
     }
 }
 

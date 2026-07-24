@@ -1604,6 +1604,33 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
 
             Info<< "    Written subset mesh with "
                 << subMesh.nCells() << " cells" << endl;
+
+            // Write sourceCellMap for the serial store mesh (subset cell ->
+            // source cell, fvMeshSubset order). resimInit rewrites this map
+            // when it recreates the mesh (ghost mode); for cases that REUSE
+            // the stored mesh as written (mode 3: resimInit -mode3BC on a
+            // serial store) this is the only map, and resimCompare needs it
+            // to compare window fields against the source.
+            {
+                fileName ghostDir =
+                    outputDir_ / "constant" / "boundaryData" / "ghostCells";
+                mkDir(ghostDir);
+
+                OFstream os
+                (
+                    ghostDir / "sourceCellMap",
+                    IOstreamOption(writeFormat_)
+                );
+                writeFoamFileHeader
+                (
+                    os, "labelList", "sourceCellMap", writeFormat_
+                );
+                os << meshSubsetPtr_->cellMap();
+
+                Info<< "    Written sourceCellMap ("
+                    << meshSubsetPtr_->cellMap().size()
+                    << " entries) to " << ghostDir << endl;
+            }
         }
         // Note: In parallel mode, extractionBox is written by gatherAndWriteSubsetMesh()
 
