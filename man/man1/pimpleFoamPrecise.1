@@ -112,6 +112,21 @@ subdirectories, one per PIMPLE outer iteration, instead of the
 end\-of\-step state.
 .RB ( perIterationGhostInterval
 selects every N\-th iteration; default 1.)
+.TP
+.B sourceWallDist
+Frozen source wall\-distance (transported\-turbulence strict\-0
+remedy, default false): before the turbulence model is constructed,
+load the SOURCE mesh wall distance from the store
+(constant/boundaryData/ghostCells/yWall + yWallCells, written once by
+the resimExtract key
+.BR extractWallDist ,
+default on with extractGhostCells) and overwrite wallDist y at every
+stored window cell, then refresh the boundary values (the zeroGradient
+rim patches pick up the imposed band\-cell values). A window member
+maps through the store's sourceCellMap; a full\-mesh member (no
+sourceCellMap) maps by identity. On a static mesh y is never
+recomputed, so the one\-time overwrite holds for the whole run. See
+WALL\-DISTANCE SHADOWING below.
 .PP
 Related tuning flags accepted in the same dictionary:
 krylovGhostExtract, krylovGhostInject, krylovDIC, krylovDILU,
@@ -188,6 +203,46 @@ and
 on BOTH members (or on neither). An asymmetric step\-1 state injects a
 decaying pressure impulse (measured: 8.1e\-3 at step 1, 1e\-5 plateau)
 while the pinned band stays exactly zero. Euler\-ddt cases are immune.
+.SH WALL\-DISTANCE SHADOWING (TRANSPORTED TURBULENCE)
+SST\-family models evaluate their blending functions F1/F2 on the
+wall distance y, and the window's own meshWave cannot see walls
+OUTSIDE the window: band cells whose nearest wall lies outside are
+SHADOWED and get a different y than the source (measured on the TSG
+cylinder window: 6278 of 36639 band cells, y off by up to 3.0 mm,
+interior y bit\-identical). F1/F2(y) at those band cells enters the
+SHARED interior\-band face diffusivities DkEff/DomegaEff, so even a
+perfectly pinned band leaks a ~1e\-11\-relative interior k/omega
+residual that the omega equation amplifies over the window
+(3.1e\-7 \-> 9.2e\-7 abs over 3 steps; U/p follow at 1e\-13/1e\-12).
+Algebraic\-LES sources are immune (no y in the closure).
+.PP
+Remedy: dump the source's y once per store
+.RB ( "resimExtract extractWallDist" ,
+12 B per window cell \(em 8 B y + 4 B label \(em ~6.3 MB one\-time at
+522k cells) and set
+.B sourceWallDist true;
+on the subset member. The congruent full\-mesh re\-run needs no flag:
+its native meshWave y IS the stored y (same mesh, deterministic
+meshWave \(em verify once with resimCompare on a dumped yWallDist
+field; if it ever differs, set the flag on BOTH members \(em
+both\-or\-neither). The band k/omega Dirichlet rows additionally need
+.B unitDiagDirichlet true;
+on the scalarResimBandConstraint fvOptions of BOTH members: without
+it the (diag*v)/diag round trip through member\-different diagonals
+costs 1 ULP at the band. Both measures together close the first
+SST\-SAS strict\-0 pair to exact 0.0 (TSG mode\-1 testcase, fresh
+end\-to\-end gate 2026\-07\-25: all five fields 0.0 at every step plus
+final\-step 64\-bit word identity).
+.PP
+BINARY\-IMAGE CONGRUENCE LAW (measured on that testcase): strict\-0
+pair congruence is a property of the COMPILED solver image. A
+flag\-gated, never\-executed diagnostic write added to the solver
+changed the compiled numerics of the g3Congruent (re\-run\-only) code
+path by ~1 ULP globally while leaving the subset path bit\-identical,
+failing the pair at worst omega 1.3e\-10 until reverted. Any source
+change to this solver \(em even dead code \(em requires re\-running
+the pair gate; keep diagnostic\-only code in standalone tools, never
+in the solver.
 .SH STRICT\-0 RECIPE (SUMMARY)
 1. Dump run (source case, iterative solvers): PIMPLE flags
 g3OnlyDump true; ghostPerIterationDir "../<subset>/constant/boundaryData/ghostCells";
