@@ -1,21 +1,40 @@
 # Container images
 
-`resimFoam.def` — Apptainer definition freezing OpenFOAM v2512, PETSc 3.22.4
-(**sequential** MUMPS, **pthreads** OpenBLAS) and resimFoam into one image.
+`resimFoam.def` — Apptainer definition freezing OpenFOAM v2606 (apt packages
+from openfoam.com on Ubuntu 24.04), PETSc 3.25.3 (**sequential** MUMPS,
+**pthreads** OpenBLAS) and resimFoam into one image.
 
 ## Status: built and validated
 
-Built and run on Ubuntu 24.04 / gcc 13.3 (base `opencfd/openfoam-dev:2512`).
-mode-1 strict-0 passes **inside the image** at both OMP=1 and OMP=4 (exact 0.0),
-and modes 2/3 pass too. The 781 MB `.sif` is a build artifact (gitignored); the
-repo tracks only this recipe.
+First validated as a v2512/PETSc-3.22.4 image (781 MB, base
+`opencfd/openfoam-dev:2512`): mode-1 strict-0 exact 0.0 at OMP=1 and OMP=4,
+modes 2/3 pass. Revalidated 2026-07-26 as the current v2606/PETSc-3.25.3 image
+(807 MB, ~19 min build): sqc mode-1 strict-0 exact 0.0; TSG modes 2/3 pass,
+statistically indistinguishable from v2512 (deltas at the 12th-17th
+significant digit); TSG mode-1 strict-0 exact 0.0 at **OMP=1**. The `.sif` is
+a build artifact (gitignored); the repo tracks only this recipe.
+
+**Provenance note (RC2).** The openfoam.com apt repository currently resolves
+the `openfoam2606` metapackages to `2606.0~rc2-1` — a v2606
+**release-candidate** build (build string `_481094f-20260618`). The definition
+pins only the metapackage names, so the image follows whatever the repository
+ships; cite the exact build string from the solver log header in any store
+provenance that matters.
+
+**v2606 threading caveat (SST-SAS strict-0).** On the v2606 stack the
+transported-turbulence (k-omega SST-SAS) strict-0 pair is exact 0.0 at
+`OMP_NUM_THREADS=1` but differs by 1 ULP at 2 cells at OMP=4 — a v2606
+k-equation code path partitions its OpenMP loops differently for the
+window-mesh and source-mesh sizes. Run TSG-class strict-0 replays at OMP=1 on
+this stack; algebraic-LES strict-0 (sqc) and modes 2/3 are width-independent.
 
 Notes carried over from bringing it up (each was a real fix):
 
 1. **Build from the repository root**, not `container/` — `%files` source is
    relative to the build working directory (see Build below).
 2. **OpenFOAM path** inside the base image is
-   `/usr/lib/openfoam/openfoam2512/etc/bashrc` (confirmed for this base).
+   `/usr/lib/openfoam/openfoam2606/etc/bashrc` (apt packages; the older
+   `opencfd/openfoam-dev:2512` base used `.../openfoam2512/etc/bashrc`).
 3. **Package manager** is `apt-get` (Debian base). An RPM base needs
    `zypper`/`dnf` instead, and the PETSc deps installed in `%post`
    (`gfortran cmake python3 patch bzip2`) named accordingly.
