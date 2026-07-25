@@ -155,6 +155,19 @@ class ResimBandConstraint
         //  w=1 ⇒ full source (legacy bit-exact); w=0 ⇒ subset retained.
         scalarField spongeWeight_;
 
+        //- Strict-0 Dirichlet-row normalization (2026-07, TSG SST-SAS
+        //  campaign). fvMatrix::setValues keeps the row diagonal, so the
+        //  solve recovers the pinned value as (diag*v)/diag — a 1-ULP
+        //  round trip through a diagonal that legitimately DIFFERS between
+        //  the members of a congruent pair (subset rim assembly vs full-
+        //  mesh assembly at the band rows). That ULP noise is amplified by
+        //  the omega equation and breaks bit-exact SST-SAS replay. When
+        //  true (and sponge is off), the constrained rows are normalized
+        //  after setValues: diag = 1, source = v — the value survives the
+        //  solve exactly on both members. Default false ⇒ mode-2 behaviour
+        //  byte-for-byte unchanged.
+        bool unitDiagDirichlet_;
+
 
     // Private Member Functions
 

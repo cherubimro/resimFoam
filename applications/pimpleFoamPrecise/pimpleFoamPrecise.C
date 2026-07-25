@@ -99,6 +99,7 @@ Note
 #include "fvOptions.H"
 #include "localEulerDdtScheme.H"
 #include "fvcSmooth.H"
+#include "wallDist.H"
 #include "IFstream.H"
 #include "OFstream.H"
 #include "labelIOList.H"

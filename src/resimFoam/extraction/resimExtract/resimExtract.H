@@ -239,6 +239,26 @@ protected:
         //- Number of ghost cell layers outside the extraction box
         label nGhostLayers_;
 
+        //- FROZEN WALL-DISTANCE remedy (strict-0, transported-turbulence
+        //  sources): dump the SOURCE mesh wall-distance y at every window
+        //  cell (ROI + ghost band) ONCE per store, as
+        //      constant/boundaryData/ghostCells/yWallCells  (source cell
+        //          labels, sorted ascending, decomposition-invariant)
+        //      constant/boundaryData/ghostCells/yWall       (y values in
+        //          the same order)
+        //  A window replay cannot see walls OUTSIDE the window: its own
+        //  meshWave assigns band cells near such walls a different y, and
+        //  SST-family blending functions F1/F2(y) leak the difference into
+        //  the shared interior-band face diffusivities (measured ~1e-11
+        //  relative on the TSG cylinder window).  The replay member loads
+        //  this store via the PIMPLE flag sourceWallDist
+        //  (pimpleFoamPrecise) and overwrites wallDist y before the
+        //  turbulence model's first use.  y is the START-of-extraction
+        //  wall distance: exact for static-mesh (e.g. frozen-rotor)
+        //  sources; on a moving mesh it is a snapshot only.
+        //  Default: follows extractGhostCells.
+        bool extractWallDist_;
+
         //- Sorted unique ghost cell indices (original mesh, local processor)
         labelList uniqueGhostCells_;
 
@@ -247,6 +267,10 @@ protected:
 
         //- Whether ghost cell centres have been written
         bool ghostCellsWritten_;
+
+        //- Whether the frozen wall-distance store has been written
+        //  (once-only; see extractWallDist_)
+        bool wallDistWritten_;
 
         //- Sort permutation: reorders gathered ghost data from per-processor
         //  concatenation order to globally-sorted cell index order (parallel)
@@ -328,6 +352,12 @@ protected:
 
         //- Write ghost cell data for current time
         void writeGhostCellData();
+
+        //- Write the frozen wall-distance store (once per store):
+        //  yWallCells (sorted source cell labels of ROI + ghost band) and
+        //  yWall (wallDist y values in the same order).  See
+        //  extractWallDist_.
+        void writeWallDistData();
 
         //- Update metadata with timestep list (called at end)
         void updateMetadataTimesteps();

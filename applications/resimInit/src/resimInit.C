@@ -3981,15 +3981,19 @@ int main(int argc, char *argv[])
             std::size_t bfBraceStart = content.find('{', boundaryPos);
             if (bfBraceStart != std::string::npos)
             {
-                // Find the matching closing brace of boundaryField
-                int braceCount = 1;
-                std::size_t bfBraceEnd = bfBraceStart + 1;
-                while (bfBraceEnd < content.size() && braceCount > 0)
-                {
-                    if (content[bfBraceEnd] == '{') braceCount++;
-                    else if (content[bfBraceEnd] == '}') braceCount--;
-                    bfBraceEnd++;
-                }
+                // Find the closing brace of boundaryField. NEVER walk the
+                // brace count through the section: binary `value nonuniform`
+                // blobs inside patch entries (FO-written subset ICs) contain
+                // arbitrary 0x7B/0x7D bytes that unbalance the walk and make
+                // the surgery corrupt the file. The boundaryField section is
+                // the last dictionary in a field file, so its closing brace
+                // is the LAST '}' byte in the file (any trailing footer
+                // comment contains no braces) - locate it from the end.
+                std::size_t bfLastBrace = content.rfind('}');
+                std::size_t bfBraceEnd =
+                    (bfLastBrace == std::string::npos || bfLastBrace < bfBraceStart)
+                  ? content.size()
+                  : bfLastBrace + 1;
 
                 // Read source field BCs.  Try sources in order:
                 //   1. source's actual IC time dir (matches subset's IC)
@@ -4693,14 +4697,14 @@ int main(int argc, char *argv[])
                 std::size_t bfBraceStart = content.find('{', boundaryPos);
                 if (bfBraceStart != std::string::npos)
                 {
-                    int braceCount = 1;
-                    std::size_t bfBraceEnd = bfBraceStart + 1;
-                    while (bfBraceEnd < content.size() && braceCount > 0)
-                    {
-                        if (content[bfBraceEnd] == '{') braceCount++;
-                        else if (content[bfBraceEnd] == '}') braceCount--;
-                        bfBraceEnd++;
-                    }
+                    // Binary-safe close-brace location (see the field-update
+                    // step above): the last '}' in the file closes
+                    // boundaryField; never brace-walk across binary blobs.
+                    std::size_t bfLastBrace = content.rfind('}');
+                    std::size_t bfBraceEnd =
+                        (bfLastBrace == std::string::npos || bfLastBrace < bfBraceStart)
+                      ? content.size()
+                      : bfLastBrace + 1;
 
                     // Read source field BCs from the ASCII 0.orig file
                     std::map<std::string, std::string> origPatchBCs2;
