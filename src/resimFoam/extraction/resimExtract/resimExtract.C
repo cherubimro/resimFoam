@@ -2823,6 +2823,28 @@ void Foam::functionObjects::resimExtract::writeWallDistData()
         return;
     }
 
+    // Wall-distance availability guard: algebraic-LES sources (e.g. the
+    // sqc sigma case) carry NO fvSchemes wallDist { method ...; } entry
+    // and never construct wallDist - calling wallDist::New there is a
+    // FATAL IO error ('method' not found). Such sources do not need the
+    // frozen-y store either (no y in the closure), so skip with a note.
+    {
+        const bool haveWallDist =
+            mesh_.thisDb().foundObject<wallDist>(wallDist::typeName)
+         || static_cast<const fvSchemes&>(mesh_).subOrEmptyDict("wallDist")
+                .found("method");
+
+        if (!haveWallDist)
+        {
+            Info<< type() << " " << name()
+                << ": extractWallDist skipped - no fvSchemes wallDist "
+                << "method and no wallDist in the registry "
+                << "(algebraic-LES source: frozen y not needed)" << endl;
+            wallDistWritten_ = true;
+            return;
+        }
+    }
+
     // The ROI cell list lives in the fvMeshSubset, which the AMI guard in
     // initializeSubset() skips on parallel runs with empty initialFields.
     // Strict-0 dumps run serial (where the subset always exists); in the
