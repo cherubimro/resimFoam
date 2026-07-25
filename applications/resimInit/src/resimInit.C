@@ -88,6 +88,7 @@ Usage
 #include <fstream>
 #include <sstream>
 #include <iomanip>
+#include "resimMetadataString.H"
 
 using namespace Foam;
 
@@ -1298,8 +1299,8 @@ int main(int argc, char *argv[])
     dictionary metadata(metaIs);
 
     Info<< "Extraction metadata:" << nl
-        << "    openfoamVersion = " << metadata.getOrDefault<word>("openfoamVersion", "unknown") << nl
-        << "    solver = " << metadata.getOrDefault<word>("solver", "unknown") << nl
+        << "    openfoamVersion = " << resimMetadataString(metadata, "openfoamVersion") << nl
+        << "    solver = " << resimMetadataString(metadata, "solver") << nl
         << "    deltaT = " << metadata.get<scalar>("deltaT") << nl
         << "    adjustTimeStep = " << metadata.get<bool>("adjustTimeStep") << nl
         << "    extractionStartTime = " << metadata.get<scalar>("extractionStartTime") << nl

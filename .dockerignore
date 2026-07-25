@@ -1,0 +1,19 @@
+# Keep the Docker build context small and the image clean.
+# (Mirrors .gitignore's build/run artifacts + the multi-GB .sif.)
+.git/
+**/lnInclude/
+**/Make/linux*/
+*.dep
+*.sif
+container/*.sif
+*.sandbox/
+
+# Testcase run output (Allrun-generated; regenerated on demand)
+tutorials/*/testcases/*/extraction/source/
+tutorials/*/testcases/*/extraction/store/
+tutorials/*/testcases/*/extraction/dump/
+tutorials/*/testcases/*/resimulation/subset/
+tutorials/*/testcases/*/validation/rerun/
+tutorials/*/testcases/*/validation/report.*
+tutorials/*/testcases/*/validation/log.*
+tutorials/*/Alltest-run/

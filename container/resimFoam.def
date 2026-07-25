@@ -1,0 +1,187 @@
+#------------------------------------------------------------------------------
+# resimFoam Apptainer image: OpenFOAM v2512 + PETSc/MUMPS/OpenBLAS + resimFoam
+#
+# Freezes the whole numerical stack into one image.  That is not packaging
+# convenience here: PORT-PLAN.md states the strict-0 law as "dump on one rank
+# only; replay single process, same OpenMP thread count, same OpenMP/OpenBLAS
+# library".  An image makes "same OpenBLAS" true by construction instead of by
+# convention -- which matters, because that library changed under this repo on
+# 2026-07-20 and nothing would have flagged a comparison spanning the change.
+#
+# Build FROM THE REPOSITORY ROOT (needs ~25 GB scratch and root or --fakeroot):
+#     cd <repo root>
+#     apptainer build --fakeroot container/resimFoam.sif container/resimFoam.def
+#
+# The build directory matters: %files source paths are resolved relative to the
+# working directory apptainer build runs in, NOT to this file's location.  The
+# "." in %files must therefore see the repository root -- building from inside
+# container/ copies only container/ and the build fails at bootstrapPetsc.sh.
+#
+# Run:
+#     apptainer exec resimFoam.sif pimpleFoamPrecise -help
+#     apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif ./Allrun
+#
+# MPI note.  Strict-0 replay is single-process by construction, so it needs no
+# host-MPI binding at all -- the usual hard part of HPC containers does not
+# apply to the mode that most needs reproducibility.  Multi-rank *source* runs
+# do need the container MPI to match the host fabric; see %help.
+#------------------------------------------------------------------------------
+
+Bootstrap: docker
+From: opencfd/openfoam-dev:2512
+
+%files
+    # Source "." is the directory apptainer build runs in -- it MUST be the
+    # repository root (see the Build note in the header).  Copies the working
+    # tree rather than cloning: built from exactly what was tested, and no
+    # credentials needed for a private remote.  To build from the remote
+    # instead, drop this section and clone in %post.
+    #
+    # NOTE this copies the tree VERBATIM, gitignored files included.  A tree
+    # that has run the testcases carries ~1.4 GB of extraction stores and
+    # replay output.  %post deletes it below -- Apptainer squashes the final
+    # sandbox, so removing there really does keep it out of the .sif, unlike
+    # Docker layers -- but a clean tree copies faster.  From the repo root:
+    #     for m in tutorials/squareCylinderFace/testcases/*/; do (cd "$m" && ./Allclean); done
+    . /opt/resimFoam
+
+%post
+    set -e
+
+    # --- discard host build/run artifacts ------------------------------------
+    # Testcase output, wmake objects and lnInclude symlinks pointing at host
+    # paths.  The symlinks in particular must go: they are absolute to the
+    # build machine and wmake regenerates them below.
+    rm -rf /opt/resimFoam/tutorials/*/testcases/*/extraction/source \
+           /opt/resimFoam/tutorials/*/testcases/*/extraction/store \
+           /opt/resimFoam/tutorials/*/testcases/*/extraction/dump \
+           /opt/resimFoam/tutorials/*/testcases/*/resimulation/subset \
+           /opt/resimFoam/tutorials/*/testcases/*/validation/rerun \
+           /opt/resimFoam/tutorials/*/Alltest-run
+    find /opt/resimFoam -type d -name 'linux*' -path '*/Make/*' -prune -exec rm -rf {} +
+    find /opt/resimFoam -type d -name lnInclude -prune -exec rm -rf {} +
+
+    # --- toolchain -----------------------------------------------------------
+    # gfortran is required twice over: MUMPS is Fortran, and OpenBLAS ships the
+    # Fortran LAPACK layer.  The OpenFOAM images are Debian-based; adjust for
+    # an RPM base.
+    apt-get update
+    # PETSc build dependencies the OpenFOAM image lacks:
+    #   python3  configure is a Python script (#!/usr/bin/env python3)
+    #   cmake    PETSc builds --download-scalapack with CMake
+    #   git      --download-openblas clones OpenBLAS
+    #   gfortran MUMPS, and OpenBLAS's Fortran LAPACK layer
+    #   patch    PETSc patches MUMPS during its build
+    #   bzip2    insurance for any .tar.bz2 package tarball
+    apt-get install -y --no-install-recommends \
+        gfortran git ca-certificates make python3 cmake patch bzip2
+    rm -rf /var/lib/apt/lists/*
+
+    # OpenFOAM's etc/bashrc is not written to be sourced under `set -e` or
+    # `set -u`: it references variables before defining them and runs probe
+    # commands that return non-zero at top level.  Either flag aborts the source
+    # (the -u form fails loudly, the -e form silently), so relax both across it
+    # and restore -e for the build steps, where a failure should stop the build.
+    set +e
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc
+    set -e
+
+    # --- PETSc ---------------------------------------------------------------
+    # Pinned, not "release".  resimFoam carries no PETSC_VERSION guards and is
+    # verified against 3.22; a newer minor release can move an API and fail as
+    # an undeclared symbol in directSolve.H.  Allwmake reports the mismatch,
+    # but pinning avoids it.
+    git clone --depth 1 --branch v3.22.4 \
+        https://gitlab.com/petsc/petsc.git /opt/petsc
+
+    export PETSC_DIR=/opt/petsc
+    export PETSC_ARCH=arch-linux-c-opt
+
+    # bootstrapPetsc.sh carries the flags and the reasoning; it also verifies
+    # its own output (MUMPS present, OpenMP present, no bundled MPI).
+    cd /opt/resimFoam
+    ./bootstrapPetsc.sh "$PETSC_ARCH"
+
+    # --- resimFoam -----------------------------------------------------------
+    ./Allwmake
+
+    # wmake installs the utilities and libresimFoam into FOAM_USER_APPBIN /
+    # FOAM_USER_LIBBIN, which OpenFOAM derives from $HOME and $USER.  In %post
+    # that is /root/... (fakeroot), but at run time apptainer sets $HOME to the
+    # invoking user, so that path is absent from the image and the binaries
+    # cannot be found -- which is exactly what %test caught.  Relocate them into
+    # the system FOAM_APPBIN / FOAM_LIBBIN, which the bashrc puts on PATH and
+    # LD_LIBRARY_PATH for every user regardless of $HOME.
+    cp -a "$FOAM_USER_APPBIN"/. "$FOAM_APPBIN"/
+    cp -a "$FOAM_USER_LIBBIN"/. "$FOAM_LIBBIN"/
+
+    # Verify the SYSTEM copies exist directly.  Checking $FOAM_APPBIN/<name>
+    # rather than `command -v` is deliberate: PATH still carries the build-time
+    # FOAM_USER_APPBIN entry, so command -v would resolve there and hide whether
+    # the relocate actually happened.
+    for _app in pimpleFoamPrecise resimPotential resimInit resimCompare
+    do
+        [ -x "$FOAM_APPBIN/$_app" ] \
+            || { echo "resimFoam.def: $_app not in system FOAM_APPBIN after relocate" 1>&2; exit 1; }
+    done
+    [ -e "$FOAM_LIBBIN/libresimFoam.so" ] \
+        || { echo "resimFoam.def: libresimFoam.so not in system FOAM_LIBBIN after relocate" 1>&2; exit 1; }
+
+%environment
+    export PETSC_DIR=/opt/petsc
+    export PETSC_ARCH=arch-linux-c-opt
+    # Sequential-MUMPS build: two threading knobs, both default to 1 (the
+    # strict-0 baseline).  MUMPS is sequential regardless, so mode-1 strict-0
+    # holds at any values -- these defaults just avoid a silent parallel run.
+    #   OMP_NUM_THREADS      solver's -fopenmp loops
+    #   OPENBLAS_NUM_THREADS pthreads OpenBLAS -- unset, it grabs every core
+    export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+    export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
+
+%runscript
+    # `|| true`: see %post -- the bashrc is not safe under a caller's set -e,
+    # and Apptainer may run these sections with it enabled.
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc || true
+    exec "$@"
+
+%test
+    . /usr/lib/openfoam/openfoam2512/etc/bashrc || true
+    pimpleFoamPrecise -help >/dev/null || exit 1
+    resimPotential   -help >/dev/null || exit 1
+    resimInit        -help >/dev/null || exit 1
+    grep -q PETSC_HAVE_MUMPS /opt/petsc/arch-linux-c-opt/include/petscconf.h || exit 1
+    # MUST be sequential MUMPS (no OpenMP) for strict-0 at any thread width.
+    # \b so this does not match PETSC_HAVE_OPENMPI (the MPI).
+    grep -qE "PETSC_HAVE_OPENMP\b" /opt/petsc/arch-linux-c-opt/include/petscconf.h && exit 1
+    echo "resimFoam image: solvers present, MUMPS present and SEQUENTIAL (strict-0 safe)"
+
+%labels
+    Description resimFoam 4D window: OpenFOAM v2512 + PETSc 3.22.4 (sequential MUMPS, pthreads OpenBLAS)
+    OpenFOAM    v2512 (ESI / openfoam.com line -- NOT openfoam.org, NOT foam-extend)
+    PETSc       3.22.4 (MUMPS built WITHOUT OpenMP -> strict-0 at any thread width)
+
+%help
+    resimFoam: extraction / resimulation / validation for a 4D simulation
+    window.  See /opt/resimFoam/README.md.
+
+    Threading -- TWO knobs (MUMPS is sequential, so strict-0 holds at any values)
+        OMP_NUM_THREADS       the solver's own -fopenmp loops.  Default 1.
+        OPENBLAS_NUM_THREADS  the pthreads OpenBLAS.  Default 1; SET IT -- unset,
+                              pthreads OpenBLAS grabs every core.
+        mode-1 strict-0 is byte-exact at any combination: MUMPS runs on one
+        thread regardless, which is the requirement.  Threading the solver loops
+        and BLAS does not break it.
+
+    MPI
+        Strict-0 replay is single-process and needs no host MPI.
+        Multi-rank source runs need the container's OpenMPI to be ABI-
+        compatible with the host launcher; bind the host MPI or build the
+        image against the site's MPI.  Multi-rank sources are out of strict-0
+        scope by construction regardless.
+
+    Verifying an image
+        apptainer test resimFoam.sif
+        apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+            bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 \
+                     && COARSE=1 ./Allrun'
+        The mode-1 testcase is the real check: it gates on exact 0.0.

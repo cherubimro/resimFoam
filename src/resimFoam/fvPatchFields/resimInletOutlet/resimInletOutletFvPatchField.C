@@ -36,6 +36,7 @@ License
 #include "volFields.H"
 #include "surfaceFields.H"
 #include "boundBox.H"
+#include "resimMetadataString.H"
 #include <type_traits>
 
 // * * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * //
@@ -402,7 +403,7 @@ void Foam::resimInletOutletFvPatchField<Type>::validateMetadata() const
 
     if (metadata.found("openfoamVersion"))
     {
-        Info<< "    openfoamVersion = " << metadata.get<word>("openfoamVersion") << nl;
+        Info<< "    openfoamVersion = " << resimMetadataString(metadata, "openfoamVersion") << nl;
     }
     Info<< "    deltaT = " << runTime.deltaTValue() << endl;
 

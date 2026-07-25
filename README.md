@@ -27,15 +27,30 @@ The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 | `resimTable`, `resimInletOutlet` | fvPatchFields | plain table / inlet-outlet variants (used by `resimInit`-generated cases) |
 | `resimBandConstraint` | fvOption (scalar+vector) | band mode: distance-based sponge constraint over the ghost-cell zone |
 | `resimInit` | application | builds the window (subset) case from the source mesh + store |
-| `tools/` | python | block-float quantizers with validated presets, static-field maker, store subsampler, validation harness |
+| `resimQuantize` | application | block-float quantization of a stored extraction table, in place |
+| `resimStatic` | application | replace a stored table's frames by their time mean, in place |
+| `resimCompare` | application | strict-0 verdict and statistics comparator for G3 chains |
+| `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver (needs PETSc with MUMPS) |
+| `resimPotential` | application | mode-2 ghost-band vector-potential codec (needs PETSc) |
+| `tools/` | shell + recipes | g3-parallel campaign helpers and validated quantization / vector-potential recipes |
+
+`resimQuantize` and `resimStatic` are bit-exact replacements for the retired
+Python reference scripts; see `tools/README.md`. The repository ships no Python.
 
 ## Build
 
 ```bash
 source <OpenFOAM-v2512>/etc/bashrc
-cd src/resimFoam && wmake libso
-cd ../../applications/resimInit/src && wmake
+./Allwmake
 ```
+
+`Allwmake` builds the library and every utility above, and checks its
+preconditions first — compilers, the OpenFOAM environment, and, when
+`PETSC_DIR` is set, that PETSc actually carries what the solvers need. It
+reports what is missing instead of letting the compiler fail obscurely later.
+
+Without `PETSC_DIR` it builds everything except `pimpleFoamPrecise` and
+`resimPotential`, and says so. That is enough for modes 1-functional/2/3.
 
 Solver linkage (recommended): add `-lresimFoam` (+ `-L$(FOAM_USER_LIBBIN)`) to your
 solver's `Make/options` and rebuild — this loads the library on every MPI rank at
@@ -108,9 +123,69 @@ cd resimFoam && ./Allwmake
 cd tutorials/squareCylinderFace && ./Alltest
 ```
 
+### PETSc, for mode-1 strict-0
+
+`pimpleFoamPrecise` and `resimPotential` need PETSc; only the former needs
+MUMPS. `bootstrapPetsc.sh` builds a suitable one (~40 min):
+
+```sh
+git clone -b release https://gitlab.com/petsc/petsc ~/petsc
+export PETSC_DIR=~/petsc
+./bootstrapPetsc.sh                     # takes PETSC_ARCH, default arch-linux-c-opt
+export PETSC_ARCH=arch-linux-c-opt      # add both exports to your shell profile
+./Allwmake
+```
+
+Re-running it is safe: an arch that already has what is needed is left alone.
+
+If you configure PETSc by hand instead, the flags are not optional:
+
+```sh
+./configure PETSC_ARCH=arch-linux-c-opt --with-debugging=0 \
+    --with-mpi-dir=$MPI_ARCH_PATH \
+    --download-openblas --download-openblas-use-pthreads \
+    --download-mumps --download-scalapack
+```
+
+**No `--with-openmp` — this is the key choice.** mode-1 strict-0 (the gold
+law) is byte-exact only when MUMPS runs single-threaded; `--with-openmp` builds
+MUMPS threaded, which silently breaks strict-0 at `OMP_NUM_THREADS>1` (~1e-14).
+MUMPS is used only for strict-0 here, so threaded MUMPS has no upside. Omitting
+`--with-openmp` makes it sequential, and strict-0 then holds at **any** thread
+count.
+
+`--with-mpi-dir` must be OpenFOAM's own MPI, otherwise PETSc downloads its own
+and you get two MPI implementations in one binary — undefined in parallel, and
+nothing reports it. That flag assumes a unified MPI prefix (SUSE HPC, Spack,
+most clusters); on Debian/Ubuntu's split OpenMPI it fails at `mpi_init() could
+not be located`, so replace it with `--with-cc=mpicc --with-cxx=mpicxx
+--with-fc=mpif90`. `bootstrapPetsc.sh` detects the layout automatically.
+
+`--download-openblas-use-pthreads` threads OpenBLAS on its own
+`OPENBLAS_NUM_THREADS` knob (separate from `OMP_NUM_THREADS`), speeding MUMPS's
+dense kernels without breaking strict-0. **Two knobs:** `OMP_NUM_THREADS`
+(solver loops) and `OPENBLAS_NUM_THREADS` (BLAS) — set the latter explicitly or
+pthreads OpenBLAS grabs every core. `Allwmake` checks all of this and explains
+what it finds. Verified against PETSc 3.22.
+
 RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
 dl.openfoam.com. macOS / Windows: use the official Docker images
 (`docker run -it opencfd/openfoam-dev:2512`) or WSL2 + the Ubuntu steps.
-Mode-1 strict-0 additionally needs PETSc built with MUMPS
-(`--download-mumps --download-scalapack`), then rerun ./Allwmake with
-PETSC_DIR/PETSC_ARCH set.
+Mode-1 strict-0 additionally needs PETSc — see the PETSc section above.
+
+### Clusters
+
+Two routes:
+
+* `container/` — Apptainer image, **built and validated** (mode-1 strict-0
+  passes inside it at OMP=1 and OMP=4). Freezes the whole stack into one `.sif`;
+  strict-0 replay is single-process, so it needs no host-MPI binding.
+* `spack/` — Spack environment for **PETSc** (build C: sequential MUMPS,
+  pthreads OpenBLAS). The PETSc spec is verified to concretize; OpenFOAM v2512
+  is an **external** because spack 0.23.1 has no 2512 package. `unify: true`
+  keeps PETSc and the external OpenFOAM on one openmpi. `./Allwmake` still
+  builds resimFoam.
+
+They compose — Spack can build the PETSc that goes into an image. Whichever you
+use, `Allwmake`'s checks and the mode-1 testcase (`COARSE=1 ./Allrun`, gating on
+exact 0.0) are what tell you the result is sound.
