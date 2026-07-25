@@ -21,12 +21,18 @@ pins only the metapackage names, so the image follows whatever the repository
 ships; cite the exact build string from the solver log header in any store
 provenance that matters.
 
-**v2606 threading caveat (SST-SAS strict-0).** On the v2606 stack the
+**v2606-image threading caveat (SST-SAS strict-0).** On this image the
 transported-turbulence (k-omega SST-SAS) strict-0 pair is exact 0.0 at
-`OMP_NUM_THREADS=1` but differs by 1 ULP at 2 cells at OMP=4 — a v2606
-k-equation code path partitions its OpenMP loops differently for the
-window-mesh and source-mesh sizes. Run TSG-class strict-0 replays at OMP=1 on
-this stack; algebraic-LES strict-0 (sqc) and modes 2/3 are width-independent.
+`OMP_NUM_THREADS=1` but differs by 1 ULP at 2 band-adjacent cells (k/nut,
+step 3) at OMP=4; the same pair is exact at both widths on the native v2512
+build. OpenFOAM itself contains no OpenMP in any equation path (verified by
+inspection of both trees) — the mechanism is still under investigation; the
+active suspects are the compiler's code generation for resimFoam's own
+element-wise OpenMP regions (vector-body/scalar-remainder boundaries move
+with the chunk partition) and OpenBLAS thread gating inside the image.
+Operational rule until settled: run TSG-class strict-0 replays at OMP=1 on
+this stack; algebraic-LES strict-0 (sqc) and modes 2/3 are measured
+width-independent.
 
 Notes carried over from bringing it up (each was a real fix):
 
