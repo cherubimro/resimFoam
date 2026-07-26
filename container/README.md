@@ -30,9 +30,16 @@ inspection of both trees) — the mechanism is still under investigation; the
 active suspects are the compiler's code generation for resimFoam's own
 element-wise OpenMP regions (vector-body/scalar-remainder boundaries move
 with the chunk partition) and OpenBLAS thread gating inside the image.
-Operational rule until settled: run TSG-class strict-0 replays at OMP=1 on
-this stack; algebraic-LES strict-0 (sqc) and modes 2/3 are measured
-width-independent.
+Measured width map on this image (same binaries, freshness-guarded pairs):
+OMP=1 and OMP=2 exact 0.0 (OpenBLAS serial); OMP=4 shows the 1-ULP
+divergence; **OMP=1 + OPENBLAS_NUM_THREADS=4 is exact 0.0 AND the fastest
+configuration measured** (pair legs ~2x faster than all-serial; end-to-end
+1505 s vs 1585 s for the native-v2512 OMP=4 reference — all of the speed
+lives in threaded OpenBLAS under sequential MUMPS, none in the solver-loop
+threads). Recommended operating point for TSG-class strict-0 on this image:
+`OMP_NUM_THREADS=1` + `OPENBLAS_NUM_THREADS=4` on BOTH pair members. Avoid
+`OMP_NUM_THREADS>=4` until the partition-boundary mechanism is closed;
+algebraic-LES strict-0 (sqc) and modes 2/3 are measured width-independent.
 
 Notes carried over from bringing it up (each was a real fix):
 
