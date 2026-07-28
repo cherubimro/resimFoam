@@ -152,6 +152,14 @@ add_probes_functions "$RUN/extraction/source/system/controlDict" "$PROBES_FRAG"
     cp -r 0.orig 0
     run_logged log.blockMesh blockMesh
     if [ "$NPROCS" -gt 1 ]; then
+        # the repo ships no decomposeParDict; generate it from NPROCS
+        # (scotch: store canonicalization makes the extraction
+        # decomposition-independent, so the partition needs no pinning)
+        cat > system/decomposeParDict <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $NPROCS;
+method scotch;
+EOF2
         run_logged log.decompose decomposePar -force
         run_logged log.source mpirun -np "$NPROCS" pimpleFoam -parallel
         run_logged log.reconstruct reconstructPar -latestTime
