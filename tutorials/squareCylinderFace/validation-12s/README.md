@@ -93,6 +93,47 @@ pipeline stays C++/shell, but plotting may use any of:
 `validation/wake-{src,rep}.dat`, so you can re-plot after the run without
 re-simulating: `RUN=runs/mode2-VERBATIM PLOTTER=matplotlib python3 plots/plot.py runs/mode2-VERBATIM`.
 
+## Shared source: ONE extraction for all three modes
+
+By default each `MODE` invocation runs its own 12 s source. Three knobs make a
+single source run serve modes 1, 2 AND 3 (at VERBATIM that saves ~2 days and
+~half the peak disk):
+
+```sh
+# 1. ONE source run, BOTH extraction writers, mode-1 slice secured before
+#    compression.  M1_SLICE bounds are absolute times inside the window;
+#    t0 must sit on a kept checkpoint — writes land on multiples of
+#    WIN_START (writeInterval = WIN_START/DELTAT steps, purgeWrite 2),
+#    so start the slice AT the window start:
+EXTRACT=both M1_SLICE="6.0 6.4" MODE=2 NPROCS=96 ./run-validation.sh
+
+# 2. mode 3 reuses that source+store — no second source run; only the rim
+#    frames are copied, the reused store is never modified:
+SOURCE_REUSE=runs/mode2-VERBATIM MODE=3 ./run-validation.sh
+
+# 3. mode 1 (strict-0 baseline; NOT a 12 s replay — a short-window pair):
+#    point tutorials/squareCylinderFace/testcases/mode1-strict0 at the
+#    every-step full-precision band slice in runs/mode2-VERBATIM/m1-slice.
+```
+
+Rules the knobs encode (and that a manual setup must respect):
+
+- **The mode-1 slice must be secured BEFORE compression.** Stage 2 prunes the
+  band to `NSTRIDE` and applies the lossy winner recipe in place; strict-0
+  forbids lossy codecs on its input, so `M1_SLICE` copies the every-step
+  frames aside first. Order matters — there is no undo after stage 2.
+- **`SOURCE_REUSE` copies selectively.** Mode 2 copies band frames at the
+  N-stride cadence straight from the reused store (the every-step band is
+  never duplicated on disk); mode 3 copies every rim frame. Frames the
+  replay never consumes (the other mode's) are excluded from the
+  store→subset copy for the same reason.
+- **The reused source gains hardlink time aliases** (`alias_source_times`,
+  idempotent) but is otherwise read-only to the reusing run.
+- Disk projection at VERBATIM, 12 s, NSTRIDE=50: pristine store (band
+  every-step + rim) ≈ 100-130 GB peak during stage 1-2 of the first run,
+  dropping to ~45 GB after the stride prune; the reuse run adds only the rim
+  subset copy. Check `df` against your filesystem before launching.
+
 ## Important notes
 
 - **MPI / strict-0.** The 12 s *source* is multi-rank (NPROCS) for wall-clock.

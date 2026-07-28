@@ -141,16 +141,27 @@ make_source_case()
     apply_size "$1"
 }
 
-# alias_source_times <caseDir> <t0>
+# alias_source_times <caseDir> <t0> [deltaT]
 # resimInit derives the window start near the first stored frame and reads the
 # source initial fields from a source time directory with that exact name
 # (e.g. 0.0199/0.0201/0.0202 around a 0.02 window start).  Hard-link aliases
 # of the written <t0> directory cover every candidate (Alltest technique).
+# With the optional deltaT the candidates are COMPUTED for the actual window:
+# t0-dt (ghost mode start), t0+dt, t0+2dt (face-mode cubic-safe start), named
+# in the source's timeFormat-general spelling (%.6g, e.g. 0.1998 for a 0.2
+# window at dt=2e-4).  Without it the historic 0.02-window list is kept.
 alias_source_times()
 {
-    local c=$1 t0=$2 t
-    for t in 0.0199 0.0201 0.0202
+    local c=$1 t0=$2 dt=${3:-} t list
+    if [ -n "$dt" ]; then
+        list=$(awk -v t0="$t0" -v dt="$dt" \
+            'BEGIN{printf "%.6g %.6g %.6g", t0-dt, t0+dt, t0+2*dt}')
+    else
+        list="0.0199 0.0201 0.0202"
+    fi
+    for t in $list
     do
+        [ "$t" = "$t0" ] && continue
         [ -d "$c/$t" ] || cp -al "$c/$t0" "$c/$t" 2>/dev/null || cp -a "$c/$t0" "$c/$t"
     done
 }
@@ -164,11 +175,43 @@ alias_source_times()
 # man pimpleFoamPrecise, PAIR STATE LAW).
 fix_subset_start()
 {
-    local sub=$1 src=$2 t0=$3 d
-    for d in "$sub"/0.0199*
-    do
-        [ -d "$d" ] && mv "$d" "$sub/$t0"
-    done
+    # optional 4th arg: numeric tolerance -- rename ANY start dir within
+    # |t - t0| <= tol to t0 (resimInit derives its start from the first
+    # store frame, which can land a few deltaT off the window start for
+    # arbitrary windows; without the arg, the historic 0.02-window
+    # behaviour is preserved)
+    local sub=$1 src=$2 t0=$3 tol=${4:-} d b
+    if [ -n "$tol" ]; then
+        # resimInit can leave SEVERAL near-t0 dirs holding fields for
+        # DIFFERENT meshes (e.g. interior-only vs interior+ghost band) --
+        # never merge them.  The authoritative one is recorded by
+        # resimInit itself: the startTime it wrote into the subset
+        # controlDict.  Take that dir, drop every other near-t0 leftover.
+        local tstart
+        tstart=$(sed -n 's/^startTime[[:space:]]*\([0-9.eE+-]*\);.*/\1/p' \
+                 "$sub/system/controlDict" | head -1)
+        if [ -n "$tstart" ] && [ "$tstart" != "$t0" ] && [ -d "$sub/$tstart" ]
+        then
+            rm -rf "$sub/$t0"
+            mv "$sub/$tstart" "$sub/$t0"
+        fi
+        for d in "$sub"/[0-9]*
+        do
+            [ -d "$d" ] || continue
+            b=$(basename "$d")
+            [ "$b" = "$t0" ] && continue
+            if [ "$(awk -v a="$b" -v c="$t0" -v e="$tol" \
+                    'BEGIN{x=a-c; if(x<0)x=-x; print (x<=e)?1:0}')" = 1 ]
+            then rm -rf "$d"; fi
+        done
+        ls "$sub/$t0" 2>/dev/null | grep -qv '^uniform$' \
+            || fail "start dir $t0 holds no fields after resimInit (controlDict startTime=$tstart; have: $(ls -d "$sub"/0* 2>/dev/null | tr '\n' ' '))"
+    else
+        for d in "$sub"/0.0199*
+        do
+            [ -d "$d" ] && mv "$d" "$sub/$t0"
+        done
+    fi
     [ -d "$sub/$t0" ] || fail "subset start dir $t0 missing after resimInit (have: $(ls -d "$sub"/0* 2>/dev/null | tr '\n' ' '))"
     sed -i -e "s/^startTime.*/startTime       $t0;/" \
            -e 's/^timeFormat.*/timeFormat      general;/' "$sub/system/controlDict"

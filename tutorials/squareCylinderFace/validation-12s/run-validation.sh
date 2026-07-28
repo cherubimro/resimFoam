@@ -15,6 +15,13 @@
 #   TEND=12    source end time (s);  WIN_START=6 WIN_END=12  converged window
 #   NSTRIDE=50 mode-2 store cadence N (cubic time-interp over N-1 gaps)
 #   NPROCS=1   MPI ranks for the SOURCE run (replay is single-process by law)
+#   EXTRACT=mode|both   both = the ONE source run writes band AND rim stores
+#              (single extraction serves modes 1+2+3; see README "Shared source")
+#   SOURCE_REUSE=<runDir>  consume a prior run's source+store instead of running
+#              the source again (skips stage 1; copies only this mode's frames)
+#   M1_SLICE="t0 t1"  before compression, save the every-step full-precision
+#              band frames in [t0,t1] to <run>/m1-slice (mode-1 strict-0 input;
+#              lossy codecs are FORBIDDEN on this slice)
 #   RSTOL=0.05 gate: max relative peak-Reynolds-stress error (source vs replay)
 #   PLOTTER=auto  matplotlib | xmgrace | gnuplot | auto (prefers matplotlib)
 #------------------------------------------------------------------------------
@@ -33,12 +40,26 @@ NSTRIDE=${NSTRIDE:-50}
 NPROCS=${NPROCS:-1}
 RSTOL=${RSTOL:-0.05}
 DELTAT=${DELTAT:-2e-04}
+EXTRACT=${EXTRACT:-mode}
+SOURCE_REUSE=${SOURCE_REUSE:-}
+M1_SLICE=${M1_SLICE:-}
 [ "$SIZE" = COARSE ] && export COARSE=1
 RUN="$HERE/runs/mode${MODE}-${SIZE}"
 STATS='UMean UPrime2Mean pMean pPrime2Mean'
+# probes fragment, picked explicitly (the old `call || fallback` pattern could
+# never fall back: fail() inside the helper exits the whole script)
+PROBES_FRAG="$TUT/testcases/mode${MODE}-band/extraction/probes.dict"
+[ -f "$PROBES_FRAG" ] || PROBES_FRAG="$TUT/testcases/mode3-shell/extraction/probes.dict"
+# checkpoints must land exactly on WIN_START and WIN_END (writeControl
+# timeStep fires on ABSOLUTE time index): writeInterval = WIN_START/DELTAT
+# steps aligns writes for BOTH the source and the replay
+WSTEPS=$(awk -v w="$WIN_START" -v dt="$DELTAT" 'BEGIN{printf "%d", w/dt+0.5}')
+[ "$WSTEPS" -ge 1 ] || WSTEPS=5000
 
 echo "[0/6] 12 s statistical validation  MODE=$MODE SIZE=$SIZE window=[$WIN_START,$WIN_END] NSTRIDE=$NSTRIDE"
-require_tools blockMesh pimpleFoam pimpleFoamPrecise resimInit resimCompare resimExtract
+# resimExtract is a function object inside libresimFoam.so (checked by
+# require_tools' library probe), not a standalone binary
+require_tools blockMesh pimpleFoam pimpleFoamPrecise resimInit resimCompare
 [ "$MODE" = 2 ] && require_tools resimPotential resimQuantize
 [ "$MODE" = 3 ] && require_tools resimQuantize resimStatic
 command -v gnuplot >/dev/null 2>&1 || echo "  WARN: gnuplot not found -- .dat written, plots skipped"
@@ -48,8 +69,11 @@ select_size "12 s source: ~day (COARSE) to weeks (VERBATIM)" "tens of GB"
 # --- controlDict for the SOURCE run: 12 s, fieldAverage over the window, probes,
 #     resimExtract the ghost band (mode 2) or the rim (mode 3) -------------------
 mk_source_controlDict() {
+    local wsteps=$WSTEPS
     local patchArgs=""
-    if [ "$MODE" = 2 ]; then patchArgs='extractGhostCells true; nGhostLayers 3;'
+    if [ "$EXTRACT" = both ]; then
+        patchArgs='extractGhostCells true; nGhostLayers 3; extractGradients true; gradientFields (p); extractVectorGradients true; vectorGradientFields (U);'
+    elif [ "$MODE" = 2 ]; then patchArgs='extractGhostCells true; nGhostLayers 3;'
     else patchArgs='extractGradients true; gradientFields (p); extractVectorGradients true; vectorGradientFields (U);'; fi
     cat > "$1" <<EOF
 FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
@@ -57,7 +81,7 @@ application     pimpleFoam;
 startFrom       startTime;   startTime 0;
 stopAt          endTime;     endTime   $TEND;
 deltaT          $DELTAT;
-writeControl    timeStep;    writeInterval 5000;   purgeWrite 2;
+writeControl    timeStep;    writeInterval $wsteps;   purgeWrite 2;
 writeFormat     binary;      writePrecision 12;    writeCompression off;
 timeFormat      general;     timePrecision  6;     runTimeModifiable true;
 functions
@@ -83,12 +107,46 @@ functions
 EOF
 }
 
+if [ -n "$SOURCE_REUSE" ]; then
+    echo "[1/6] SOURCE_REUSE: consuming source+store from $SOURCE_REUSE (no source run)"
+    SRC_RUN=$(cd "$SOURCE_REUSE" && pwd)
+    assert_grep "$SRC_RUN/extraction/source/log.source" '^End$' "reused source reached End"
+    SRC_STORE="$SRC_RUN/extraction/store"
+    [ -d "$SRC_STORE/constant/boundaryData" ] || fail "no boundaryData in reused store"
+    mkdir -p "$RUN/extraction"
+    ln -s "$SRC_RUN/extraction/source" "$RUN/extraction/source"
+    # Selective copy: store skeleton + geometry/maps, WITHOUT any per-time
+    # frame dirs -- then repopulate only this mode's frames.  Mode 2 copies
+    # the band at the N-stride cadence directly (the prune expressed at copy
+    # time, so the every-step band is never duplicated on disk); mode 3
+    # needs every rim frame.  The reused store itself is never modified.
+    # skeleton + geometry/maps + EVERY oldInternalFaces frame (both modes
+    # need the rim: window ICs + rim BCs); band frames handled per mode below
+    ( cd "$SRC_STORE" && find . \
+        -path './constant/boundaryData/ghostCells/[0-9]*' -prune \
+        -o -print ) | while read -r p; do
+        if [ -d "$SRC_STORE/$p" ]; then mkdir -p "$RUN/extraction/store/$p"
+        else cp -a "$SRC_STORE/$p" "$RUN/extraction/store/$p"; fi
+    done
+    if [ "$MODE" = 2 ]; then
+        GCs="$SRC_STORE/constant/boundaryData/ghostCells"
+        GCd="$RUN/extraction/store/constant/boundaryData/ghostCells"
+        [ -d "$GCs" ] || fail "reused store has no ghostCells (was it extracted with EXTRACT=both or MODE=2?)"
+        n=0
+        for d in "$GCs"/[0-9]*; do t=$(basename "$d")
+            [ "$(awk -v t="$t" -v s="$NSTRIDE" 'BEGIN{n=int(t/'"$DELTAT"'+0.5); print (n%s==0)?1:0}')" = 1 ] \
+                && { cp -a "$d" "$GCd/$t"; n=$((n+1)); }
+        done
+        note "SOURCE_REUSE: copied $n band frames at N=$NSTRIDE cadence + every rim frame"
+    else
+        note "SOURCE_REUSE: copied every rim frame ($(ls "$RUN/extraction/store/constant/boundaryData/oldInternalFaces" 2>/dev/null | grep -c '^[0-9]') frames), band frames skipped"
+    fi
+else
 echo "[1/6] source run 0 -> $TEND s (fieldAverage over [$WIN_START,$WIN_END] + resimExtract window)"
 make_source_case "$RUN/extraction/source"
 rm -rf "$RUN/extraction/store"
 mk_source_controlDict "$RUN/extraction/source/system/controlDict"
-add_probes_functions "$RUN/extraction/source/system/controlDict" "$TUT/testcases/mode${MODE}-band/extraction/probes.dict" 2>/dev/null \
-  || add_probes_functions "$RUN/extraction/source/system/controlDict" "$TUT/testcases/mode3-shell/extraction/probes.dict"
+add_probes_functions "$RUN/extraction/source/system/controlDict" "$PROBES_FRAG"
 (
     cd "$RUN/extraction/source"
     cp -r 0.orig 0
@@ -102,18 +160,46 @@ add_probes_functions "$RUN/extraction/source/system/controlDict" "$TUT/testcases
     fi
 )
 assert_grep "$RUN/extraction/source/log.source" '^End$' "source run reached End"
+fi
+
+# --- mode-1 slice: BEFORE any compression, secure the every-step full-precision
+#     band frames in [t0,t1] (strict-0 forbids lossy codecs on its input) -------
+if [ -n "$M1_SLICE" ]; then
+    read -r T0 T1 <<< "$M1_SLICE"
+    GC1="$RUN/extraction/store/constant/boundaryData/ghostCells"
+    [ -d "$GC1" ] || fail "M1_SLICE: store has no ghostCells subtree"
+    rm -rf "$RUN/m1-slice"; mkdir -p "$RUN/m1-slice"
+    n=0
+    for d in "$GC1"/[0-9]*; do t=$(basename "$d")
+        [ "$(awk -v t="$t" -v a="$T0" -v b="$T1" 'BEGIN{print (t+0>=a+0 && t+0<=b+0)?1:0}')" = 1 ] \
+            && { cp -a "$d" "$RUN/m1-slice/$t"; n=$((n+1)); }
+    done
+    [ "$n" -gt 0 ] || fail "M1_SLICE [$T0,$T1] matched no frames"
+    note "m1-slice: $n every-step full-precision band frames in [$T0,$T1] -> $RUN/m1-slice"
+fi
 
 echo "[2/6] apply the MODE=$MODE winner recipe to the store (compression)"
+# the codec utilities run with -case <store>: give the store the minimal case
+# skeleton they need (the extraction store carries no system/)
+mkdir -p "$RUN/extraction/store/system"
+[ -f "$RUN/extraction/store/system/controlDict" ] || cat > "$RUN/extraction/store/system/controlDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application none; startFrom startTime; startTime 0; stopAt endTime; endTime 1;
+deltaT 1; writeControl timeStep; writeInterval 1;
+EOF
 STORE="$RUN/extraction/store/constant/boundaryData"
 if [ "$MODE" = 2 ]; then
     GC="$STORE/ghostCells"
     # N=$NSTRIDE cadence: keep every Nth frame (cubic time interp fills the gaps)
-    for d in "$GC"/0.*; do t=$(basename "$d")
+    # ([0-9]*, not 0.*: frames past t=1 s must be pruned too -- windows like
+    #  [6,12] would otherwise silently keep every step)
+    for d in "$GC"/[0-9]*; do t=$(basename "$d")
         [ "$(awk -v t="$t" -v s="$NSTRIDE" 'BEGIN{n=int(t/'"$DELTAT"'+0.5); print (n%s==0)?1:0}')" = 1 ] || rm -rf "$d"; done
-    note "N=$NSTRIDE store: $(ls "$GC" | grep -cE '^0') band frames kept"
-    ( cd "$RUN/extraction/store" && run_logged ../../a12.log resimPotential -zone ghostCells -roundtrip -mant 12 )
-    resimQuantize -case "$RUN/extraction/store" -patch ghostCells -field p -ncomp 1 -mant 8
-    note "winner: A12 (resimPotential -mant 12) + p8 (resimQuantize)"
+    note "N=$NSTRIDE store: $(ls "$GC" | grep -cE '^[0-9]') band frames kept"
+    # A12+p8 needs the ghostCells cellZone, which only resimInit creates --
+    # the codecs are applied to the SUBSET in stage 3 (the extraction store
+    # itself stays pristine, which SOURCE_REUSE also relies on)
+    note "winner A12+p8 deferred to stage 3 (needs the resimInit ghostCells zone)"
 else
     C="$RUN/extraction/store"
     resimQuantize -case "$C" -patch oldInternalFaces -field U -ncomp 3 -mant 6
@@ -125,27 +211,46 @@ fi
 
 echo "[3/6] resimInit + replay of [$WIN_START,$WIN_END] (same fieldAverage + probes)"
 rm -rf "$RUN/resimulation/subset"; mkdir -p "$RUN/resimulation"
-cp -a "$RUN/extraction/store" "$RUN/resimulation/subset"
-alias_source_times "$RUN/extraction/source" "$WIN_START"
+if [ "$MODE" = 3 ] && { [ "$EXTRACT" = both ] || [ -n "$SOURCE_REUSE" ]; }; then
+    # mode 3 never consumes the band frames -- exclude them from the subset
+    # copy (at 12 s VERBATIM they are tens of GB).  Mode 2 copies EVERYTHING:
+    # resimInit needs the oldInternalFaces frames too (window ICs + rim BCs).
+    ( cd "$RUN/extraction/store" && find . -path './constant/boundaryData/ghostCells/[0-9]*' -prune -o -print ) \
+    | while read -r p; do
+        if [ -d "$RUN/extraction/store/$p" ]; then mkdir -p "$RUN/resimulation/subset/$p"
+        else cp -a "$RUN/extraction/store/$p" "$RUN/resimulation/subset/$p"; fi
+    done
+else
+    cp -a "$RUN/extraction/store" "$RUN/resimulation/subset"
+fi
+# pass DELTAT so the alias candidates are computed for THIS window (resimInit
+# reads source initial fields at WIN_START-deltaT in ghost mode, e.g. 0.1998)
+alias_source_times "$RUN/extraction/source" "$WIN_START" "$DELTAT"
 (
     cd "$RUN/resimulation/subset"
     if [ "$MODE" = 2 ]; then
         run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
             -ghostCells -nGhostLayers 3 -initialFields "(U p nut)" -overwrite
         cp "$TUT/resim/mode2-band/fvOptions-snippet.txt" system/fvOptions
+        # winner A12+p8, applied HERE where the ghostCells cellZone exists
+        run_logged ../../a12.log resimPotential -zone ghostCells -roundtrip -mant 12
+        run_logged ../../p8.log resimQuantize -patch ghostCells -field p -ncomp 1 -mant 8
+        note "winner: A12 (resimPotential -mant 12) + p8 (resimQuantize) applied to the subset"
     else
         run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
             -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04
     fi
 )
-fix_subset_start "$RUN/resimulation/subset" "$RUN/extraction/source" "$WIN_START"
+fix_subset_start "$RUN/resimulation/subset" "$RUN/extraction/source" "$WIN_START" \
+    "$(awk -v dt="$DELTAT" 'BEGIN{print 3*dt}')"
 # replay controlDict: same window, fieldAverage over it, probes
 mk_replay_controlDict() {
     cat > "$1" <<EOF
 FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
 application pimpleFoamPrecise;
+libs (resimFoam);   // resim BC types on the rim patches need the library
 startFrom startTime; startTime $WIN_START; stopAt endTime; endTime $WIN_END;
-deltaT $DELTAT; writeControl timeStep; writeInterval 5000; purgeWrite 2;
+deltaT $DELTAT; writeControl timeStep; writeInterval $WSTEPS; purgeWrite 2;
 writeFormat binary; writePrecision 12; timeFormat general; timePrecision 6;
 runTimeModifiable true;
 functions
@@ -158,8 +263,7 @@ functions
 EOF
 }
 mk_replay_controlDict "$RUN/resimulation/subset/system/controlDict"
-add_probes_functions "$RUN/resimulation/subset/system/controlDict" "$TUT/testcases/mode${MODE}-band/extraction/probes.dict" 2>/dev/null \
-  || add_probes_functions "$RUN/resimulation/subset/system/controlDict" "$TUT/testcases/mode3-shell/extraction/probes.dict"
+add_probes_functions "$RUN/resimulation/subset/system/controlDict" "$PROBES_FRAG"
 ( cd "$RUN/resimulation/subset" && run_logged log.replay pimpleFoamPrecise )
 assert_grep "$RUN/resimulation/subset/log.replay" '^End$' "replay reached End"
 
@@ -177,9 +281,14 @@ sets ( wakeLine { type uniform; axis x; start (0.11 0 0.195); end (0.44 0 0.195)
 EOF
 for leg in "extraction/source:src" "resimulation/subset:rep"; do
     d="$RUN/${leg%%:*}"; tag="${leg##*:}"
-    ( cd "$d" && postProcess -func "sets" -dict "$RUN/sampleDict" -latestTime >/dev/null 2>&1 || true )
-    f=$(find "$d/postProcessing/sets" -name 'wakeLine_*' 2>/dev/null | sort | tail -1)
-    [ -n "$f" ] && cp "$f" "$RUN/validation/wake-$tag.dat"
+    # postProcess -dict replaces the CONTROLDICT (it would just re-run the
+    # case's own functions); install the sampler as a system/ function file
+    # and invoke it by name instead
+    cp "$RUN/sampleDict" "$d/system/wakeSample"
+    ( cd "$d" && postProcess -func wakeSample -latestTime >/dev/null 2>&1 || true )
+    f=$(find "$d/postProcessing" -name 'wakeLine_*' 2>/dev/null | sort | tail -1)
+    if [ -n "$f" ]; then cp "$f" "$RUN/validation/wake-$tag.dat"
+    else note "sampling produced no wakeLine output for $tag (see $d)"; fi
 done
 
 echo "[5/6] plots (PLOTTER=${PLOTTER:-auto}: matplotlib | xmgrace | gnuplot) + gate < $RSTOL"
