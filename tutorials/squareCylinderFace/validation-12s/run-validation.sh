@@ -162,7 +162,9 @@ method scotch;
 EOF2
         run_logged log.decompose decomposePar -force
         run_logged log.source mpirun -np "$NPROCS" pimpleFoam -parallel
-        run_logged log.reconstruct reconstructPar -latestTime
+        # reconstruct BOTH kept checkpoints: stage 3 needs WIN_START (the
+        # replay's initial state), -latestTime alone only yields TEND
+        run_logged log.reconstruct reconstructPar -time "$WIN_START,$TEND"
     else
         run_logged log.source pimpleFoam
     fi
