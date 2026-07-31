@@ -71,7 +71,7 @@ Parameters (environment variables, all have defaults in `run-validation.sh`):
 | `WIN_START` `WIN_END` | `6` `12` | extraction / resimulation window (the converged tail) |
 | `NSTRIDE` | `50` | mode-2 store cadence N (cubic time interp over N-1 gaps) |
 | `NPROCS` | `1` | MPI ranks for the SOURCE run |
-| `RPROCS` | `1` | MPI ranks for the REPLAY; `1` keeps the strict-0 law (MODE=1). Raise it for mode-2/3 — the serial VERBATIM replay costs ~26 h |
+| `RPROCS` | physical cores (MODE=2/3), `1` (MODE=1) | MPI ranks for the REPLAY. Modes 2/3 run the subset in parallel by default; MODE=1 stays serial for the strict-0 law. Set explicitly to share a contended node |
 | `RSTOL` | `0.05` | gate: max allowed relative peak-Reynolds-stress error |
 
 ## Outputs (per run, under `runs/<MODE>-<SIZE>/`)
@@ -138,12 +138,17 @@ Rules the knobs encode (and that a manual setup must respect):
 ## Important notes
 
 - **MPI / strict-0.** The 12 s *source* is multi-rank (`NPROCS`) for wall-clock.
-  The *replay* rank count is `RPROCS`, and it defaults to 1 because the strict-0
-  law needs a serial replay: decomposition reorders floating-point summation and
-  breaks bit-exactness. **That law binds MODE=1 only.** Mode-2/3 gate a
-  statistical tolerance (`RSTOL`), never exact-0.0, so run them with `RPROCS`>1
-  — the serial VERBATIM replay costs ~26 h per mode, which the serial law used
-  to impose on the whole campaign for no benefit. The band/rim forcing is
+  The *replay* rank count is `RPROCS`. **Modes 2 and 3 run the subset in
+  parallel by default** — `RPROCS` resolves to the node's *physical* core count
+  (not `nproc`: SMT nodes report double, and oversubscription is forbidden).
+  MODE=1 defaults to 1 because the strict-0 law needs a serial replay:
+  decomposition reorders floating-point summation and breaks bit-exactness.
+  **That law binds MODE=1 only** — mode-2/3 gate a statistical tolerance
+  (`RSTOL`), never exact-0.0, and the serial replay cost ~26 h per mode against
+  ~4.5 h on 24 ranks. Measured on the VERBATIM subset (701k cells): 5.8x at 24
+  ranks, which is 79% of the 7.3x Amdahl ceiling for this mesh; efficiency is
+  40% at 12 ranks, 33% at 16, 24% at 24, so 12-16 is the sweet spot on a shared
+  node and going past 24 buys almost nothing. The band/rim forcing is
   rank-count independent: `ResimBandConstraint` guards on `Pstream::parRun()`,
   gathers and broadcasts the global OIF face centres so every rank sees the same
   sponge geometry, and reduces the distance range and layer census; the solver

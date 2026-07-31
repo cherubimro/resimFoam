@@ -15,11 +15,14 @@
 #   TEND=12    source end time (s);  WIN_START=6 WIN_END=12  converged window
 #   NSTRIDE=50 mode-2 store cadence N (cubic time-interp over N-1 gaps)
 #   NPROCS=1   MPI ranks for the SOURCE run
-#   RPROCS=1   MPI ranks for the REPLAY.  Default 1 keeps the strict-0 law
-#              (decomposition reorders FP summation and breaks bit-exactness).
-#              That law binds MODE=1 only -- mode-2/3 gate a statistical
-#              tolerance, never exact-0.0 -- so set RPROCS>1 there for
-#              wall-clock: the serial VERBATIM replay costs ~26 h.
+#   RPROCS     MPI ranks for the REPLAY.  Defaults to the node's PHYSICAL core
+#              count for MODE=2|3, and to 1 for MODE=1 -- the strict-0 law
+#              (decomposition reorders FP summation and breaks bit-exactness)
+#              binds MODE=1 only; 2/3 gate a statistical tolerance, never
+#              exact-0.0.  Serial VERBATIM replay costs ~26 h vs ~4.5 h on 24
+#              ranks.  Set explicitly to share a contended node: measured
+#              efficiency is 40% at 12 ranks, 33% at 16, 24% at 24 (the
+#              subset is mesh-size bound, ~29k cells/rank at 24).
 #   EXTRACT=mode|both   both = the ONE source run writes band AND rim stores
 #              (single extraction serves modes 1+2+3; see README "Shared source")
 #   SOURCE_REUSE=<runDir>  consume a prior run's source+store instead of running
@@ -43,7 +46,20 @@ WIN_START=${WIN_START:-6}
 WIN_END=${WIN_END:-12}
 NSTRIDE=${NSTRIDE:-50}
 NPROCS=${NPROCS:-1}
-RPROCS=${RPROCS:-1}
+# Replay rank count.  PHYSICAL cores, not logical: the c1-class nodes are
+# 2x12 with SMT, so nproc/_NPROCESSORS_ONLN report 48 and using them would
+# oversubscribe 2x, which this project forbids.  MODE=1 stays serial (strict-0).
+physical_cores() {
+    local n
+    n=$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -u | wc -l)
+    case "$n" in ''|0|*[!0-9]*) n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) ;; esac
+    echo "$n"
+}
+if [ "$MODE" = 1 ]; then
+    RPROCS=${RPROCS:-1}
+else
+    RPROCS=${RPROCS:-$(physical_cores)}
+fi
 RSTOL=${RSTOL:-0.05}
 DELTAT=${DELTAT:-2e-04}
 EXTRACT=${EXTRACT:-mode}
