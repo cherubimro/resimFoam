@@ -45,7 +45,31 @@ field `UMean`) over the window, within the documented tolerance
 
 Nothing here is exact-0.0: mode-2/3 are lossy and statistical by construction.
 
-## Running it on your cluster
+## The whole campaign, one command, no configuration
+
+```sh
+source /path/to/openfoam2606/etc/bashrc      # the SAME env Allwmake used
+( cd ../../.. && ./Allwmake )
+./Allrun-campaign                            # that is all
+```
+
+`Allrun-campaign` runs the source **once** with `EXTRACT=both`, so the single
+extraction feeds modes 1, 2 and 3, then validates mode 2 and mode 3 against it
+and collects both verdicts under `results/`. Every rank count derives itself
+from the machine — source and both replays take the node's physical cores, and
+MODE=1 stays serial because the strict-0 law requires it. Nothing is edited.
+
+`SIZE` defaults to `VERBATIM` (~3.3 M cells), which is the real campaign and
+takes **days**. For a functional pass in minutes use `COARSE=1
+./Allrun-campaign`. On a multi-node cluster give the source its ranks and let
+the rest derive: `NPROCS=96 ./Allrun-campaign`.
+
+Mode 1 (strict-0, bit-exact) is deliberately not part of it — a congruent
+two-run pair is a different pipeline from a statistical gate. It consumes the
+`m1-slice` this campaign writes; see `../resim/mode1-ghost/strict0-recipe.md`
+and the runnable `../testcases/mode1-strict0/Allrun`.
+
+## Running a single mode by hand
 
 ```sh
 # 1. source the SAME OpenFOAM + PETSc env the images/Allwmake used, build resimFoam
@@ -70,7 +94,8 @@ Parameters (environment variables, all have defaults in `run-validation.sh`):
 | `TEND` | `12` | source end time (s); statistics converge over the last several s |
 | `WIN_START` `WIN_END` | `6` `12` | extraction / resimulation window (the converged tail) |
 | `NSTRIDE` | `50` | mode-2 store cadence N (cubic time interp over N-1 gaps) |
-| `NPROCS` | `1` | MPI ranks for the SOURCE run |
+| `NPROCS` | physical cores | MPI ranks for the SOURCE run. Derived from the machine so a clean clone runs unconfigured; pass explicitly on a multi-node cluster (this campaign used 96 across four nodes) |
+| `RIM_NSTRIDE` | `NSTRIDE` (MODE=3), `1` (else) | rim store cadence. Mode 2 needs every rim frame (window ICs), so it is never strided there. At >1 the first two frames after `WIN_START` are kept dense (cubic needs two lookback knots) and `nut` is omitted from the rim — see the script header |
 | `RPROCS` | physical cores (MODE=2/3), `1` (MODE=1) | MPI ranks for the REPLAY. Modes 2/3 run the subset in parallel by default; MODE=1 stays serial for the strict-0 law. Set explicitly to share a contended node |
 | `RSTOL` | `0.05` | gate: max allowed relative peak-Reynolds-stress error |
 

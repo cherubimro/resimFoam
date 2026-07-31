@@ -1,0 +1,101 @@
+#!/bin/bash
+#
+# Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+#------------------------------------------------------------------------------
+# The whole 12 s validation campaign, in one command, with NO configuration:
+#
+#     git clone <repo> && cd resimFoam && ./Allwmake
+#     cd tutorials/squareCylinderFace/validation-12s && ./Allrun-campaign
+#
+# It runs the SOURCE ONCE (EXTRACT=both, so the single extraction feeds modes
+# 1, 2 and 3 -- see README "Shared source"), then validates mode 2 against it,
+# then mode 3, reusing that same source. Every rank count is derived from the
+# machine: source and both replays use the node's PHYSICAL cores, and MODE=1
+# stays serial because the strict-0 law needs it. Nothing has to be edited.
+#
+# SIZE defaults to VERBATIM (dx=0.001, ~3.3M cells) -- that is the real
+# campaign and it is measured in DAYS. For a functional pass in minutes:
+#
+#     COARSE=1 ./Allrun-campaign
+#
+# On a multi-node cluster, give the source its ranks explicitly; everything
+# else still derives itself:
+#
+#     NPROCS=96 ./Allrun-campaign
+#
+# Mode 1 (strict-0, bit-exact) is deliberately NOT run here. It is a different
+# pipeline -- a congruent two-run pair, not a statistical gate -- and it
+# consumes the m1-slice this campaign writes. See:
+#     ../resim/mode1-ghost/strict0-recipe.md      (the recipe)
+#     ../testcases/mode1-strict0/Allrun           (the runnable testcase)
+#
+# Like the per-mode script, this proceeds on SCIENTIFIC completion, not on exit
+# status: a statistical FAIL with clean numbers is a result worth collecting,
+# so mode 3 still runs and the artifacts are still gathered.
+#------------------------------------------------------------------------------
+set -uo pipefail
+cd "${0%/*}"
+HERE=$(pwd)
+
+SIZE=${SIZE:-VERBATIM}
+[ "${COARSE:-0}" = 1 ] && SIZE=COARSE
+RESULTS=${RESULTS:-$HERE/results}
+M1_SLICE=${M1_SLICE:-6.0 6.4}
+
+say() { echo "[campaign $(date +%F_%T)] $*"; }
+
+say "modes 2 and 3, shared source, SIZE=$SIZE"
+say "results -> $RESULTS"
+
+#--- STEP 1: source + extraction (once) + the mode-2 validation ---------------
+say "STEP 1/2: source run + shared extraction + MODE=2"
+MODE=2 SIZE="$SIZE" EXTRACT=both M1_SLICE="$M1_SLICE" ./run-validation.sh
+E2=$?
+say "STEP 1 finished (exit $E2)"
+
+SRC="$HERE/runs/mode2-${SIZE}"
+if ! grep -qE '^End$' "$SRC/extraction/source/log.source" 2>/dev/null; then
+    say "ABORT: the source never reached End -- not starting mode 3"
+    exit 1
+fi
+
+#--- STEP 2: mode 3, reusing that source ---------------------------------------
+say "STEP 2/2: MODE=3 reusing the source from $SRC"
+MODE=3 SIZE="$SIZE" SOURCE_REUSE="$SRC" ./run-validation.sh
+E3=$?
+say "STEP 2 finished (exit $E3)"
+
+#--- collect -------------------------------------------------------------------
+for m in 2 3; do
+    R="$HERE/runs/mode${m}-${SIZE}"
+    D="$RESULTS/mode${m}"
+    [ -d "$R" ] || continue
+    mkdir -p "$D"
+    for f in report.txt sampleDict profilesDict; do
+        [ -f "$R/$f" ] && cp -a "$R/$f" "$D/"
+    done
+    for d in validation plots m1-slice; do
+        [ -d "$R/$d" ] && cp -a "$R/$d" "$D/"
+    done
+    for l in log.source log.blockMesh log.decompose log.reconstruct; do
+        [ -f "$R/extraction/source/$l" ] && cp -a "$R/extraction/source/$l" "$D/"
+    done
+    for l in log.replay log.resimInit log.decomposeReplay log.reconstructReplay; do
+        [ -f "$R/resimulation/subset/$l" ] && cp -a "$R/resimulation/subset/$l" "$D/"
+    done
+    du -sh "$R/extraction/store" > "$D/store-size.txt" 2>&1
+done
+say "artifacts collected under $RESULTS"
+
+echo
+echo "================= CAMPAIGN SUMMARY ================="
+for m in 2 3; do
+    r="$RESULTS/mode${m}/report.txt"
+    if [ -f "$r" ]; then sed 's/^/  /' "$r"; else echo "  mode $m: no report.txt"; fi
+    echo
+done
+echo "===================================================="
+# non-zero only if a mode failed to PRODUCE a verdict; a FAIL verdict is a result
+[ -f "$RESULTS/mode2/report.txt" ] && [ -f "$RESULTS/mode3/report.txt" ]

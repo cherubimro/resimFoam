@@ -13,8 +13,30 @@
 #   MODE=2|3   winner recipe: 2 = A12+p8 (band) | 3 = 6/3/static/static (rim)
 #   SIZE=COARSE|VERBATIM   mesh dx (0.003 | 0.001)
 #   TEND=12    source end time (s);  WIN_START=6 WIN_END=12  converged window
-#   NSTRIDE=50 mode-2 store cadence N (cubic time-interp over N-1 gaps)
-#   NPROCS=1   MPI ranks for the SOURCE run
+#   NSTRIDE=50 mode-2 BAND store cadence N (cubic time-interp over N-1 gaps)
+#   RIM_NSTRIDE  mode-3 RIM store cadence.  Defaults to NSTRIDE for MODE=3 and
+#              to 1 otherwise -- mode 2 needs every rim frame (window ICs), so
+#              never stride the rim there.  Two things make a strided rim work,
+#              and both are automatic:
+#                * the first two frames after WIN_START are kept DENSE, because
+#                  cubic Catmull-Rom needs two knots of lookback; without them
+#                  resimInit reports "Usable startTime: <t0+N*deltaT>" and the
+#                  replay loses the head of the window -- and its start dir
+#                  comes out EMPTY, since the source retains only WIN_START and
+#                  TEND and has no fields at that later time.
+#                * `nut` is NOT written to the strided rim frames.  Mode 3
+#                  drives resimValue(U+gradU) and resimPressure(p+gradp) only,
+#                  and with the algebraic sigma LES model nut is recomputed
+#                  locally; it is on the rim purely because resimExtract has a
+#                  single fields() list feeding both writers.  Left in place it
+#                  is worse than dead weight: resimInit gives it a store-reading
+#                  BC WITHOUT allowTimeInterpolation, which is fatal on any
+#                  non-dense store.  Absent, resimInit falls back to
+#                  zeroGradient.  The BAND keeps nut -- it is what allows
+#                  nGhostLayers 3 instead of 4 in modes 1 and 2.
+#   NPROCS     MPI ranks for the SOURCE run.  Defaults to the node's physical
+#              cores so a clean clone runs unconfigured; pass it explicitly on a
+#              multi-node cluster (this campaign used 96 across four nodes).
 #   RPROCS     MPI ranks for the REPLAY.  Defaults to the node's PHYSICAL core
 #              count for MODE=2|3, and to 1 for MODE=1 -- the strict-0 law
 #              (decomposition reorders FP summation and breaks bit-exactness)
@@ -45,7 +67,10 @@ TEND=${TEND:-12}
 WIN_START=${WIN_START:-6}
 WIN_END=${WIN_END:-12}
 NSTRIDE=${NSTRIDE:-50}
-NPROCS=${NPROCS:-1}
+# rim cadence: strided for mode 3, dense everywhere else (see header)
+if [ "${MODE:-2}" = 3 ]; then RIM_NSTRIDE=${RIM_NSTRIDE:-$NSTRIDE}
+else RIM_NSTRIDE=${RIM_NSTRIDE:-1}; fi
+# NPROCS default is resolved below, once physical_cores() is defined.
 # Replay rank count.  PHYSICAL cores, not logical: the c1-class nodes are
 # 2x12 with SMT, so nproc/_NPROCESSORS_ONLN report 48 and using them would
 # oversubscribe 2x, which this project forbids.  MODE=1 stays serial (strict-0).
@@ -60,6 +85,10 @@ if [ "$MODE" = 1 ]; then
 else
     RPROCS=${RPROCS:-$(physical_cores)}
 fi
+# Source ranks: default to the node's physical cores so a clean clone runs
+# without being told anything.  On a multi-node cluster pass NPROCS explicitly
+# (this campaign used 96 across four nodes).
+NPROCS=${NPROCS:-$(physical_cores)}
 RSTOL=${RSTOL:-0.05}
 DELTAT=${DELTAT:-2e-04}
 EXTRACT=${EXTRACT:-mode}
@@ -129,6 +158,32 @@ functions
 EOF
 }
 
+# Populate the rim frames at RIM_NSTRIDE cadence.  $1 = source rim dir,
+# $2 = destination rim dir; echoes the number of frames written.
+# At RIM_NSTRIDE=1 this is a plain copy of everything, nut included, i.e.
+# byte-for-byte the historic behaviour.  Above 1 it keeps every Nth frame PLUS
+# the two dense lookback knots after WIN_START, and omits nut (see header).
+populate_rim() {
+    local src=$1 dst=$2 t keep kept=0 f
+    mkdir -p "$dst"
+    for d in "$src"/[0-9]*; do
+        [ -d "$d" ] || continue
+        t=$(basename "$d")
+        keep=$(awk -v t="$t" -v s="$RIM_NSTRIDE" -v dt="$DELTAT" -v w="$WIN_START" 'BEGIN{
+            i=int(t/dt+0.5); w0=int(w/dt+0.5);
+            print (i%s==0 || i==w0+1 || i==w0+2) ? 1 : 0 }')
+        [ "$keep" = 1 ] || continue
+        mkdir -p "$dst/$t"
+        for f in "$d"/*; do
+            [ -e "$f" ] || continue
+            if [ "$RIM_NSTRIDE" -gt 1 ] && [ "$(basename "$f")" = nut ]; then continue; fi
+            cp -a "$f" "$dst/$t/"
+        done
+        kept=$((kept+1))
+    done
+    echo "$kept"
+}
+
 if [ -n "$SOURCE_REUSE" ]; then
     echo "[1/6] SOURCE_REUSE: consuming source+store from $SOURCE_REUSE (no source run)"
     SRC_RUN=$(cd "$SOURCE_REUSE" && pwd)
@@ -146,10 +201,15 @@ if [ -n "$SOURCE_REUSE" ]; then
     # need the rim: window ICs + rim BCs); band frames handled per mode below
     ( cd "$SRC_STORE" && find . \
         -path './constant/boundaryData/ghostCells/[0-9]*' -prune \
+        -o -path './constant/boundaryData/oldInternalFaces/[0-9]*' -prune \
         -o -print ) | while read -r p; do
         if [ -d "$SRC_STORE/$p" ]; then mkdir -p "$RUN/extraction/store/$p"
         else cp -a "$SRC_STORE/$p" "$RUN/extraction/store/$p"; fi
     done
+    # rim frames are repopulated at the mode's cadence (RIM_NSTRIDE=1 for
+    # mode 2 reproduces the previous every-frame copy exactly)
+    nrim=$(populate_rim "$SRC_STORE/constant/boundaryData/oldInternalFaces" \
+                        "$RUN/extraction/store/constant/boundaryData/oldInternalFaces")
     if [ "$MODE" = 2 ]; then
         GCs="$SRC_STORE/constant/boundaryData/ghostCells"
         GCd="$RUN/extraction/store/constant/boundaryData/ghostCells"
@@ -159,9 +219,9 @@ if [ -n "$SOURCE_REUSE" ]; then
             [ "$(awk -v t="$t" -v s="$NSTRIDE" 'BEGIN{n=int(t/'"$DELTAT"'+0.5); print (n%s==0)?1:0}')" = 1 ] \
                 && { cp -a "$d" "$GCd/$t"; n=$((n+1)); }
         done
-        note "SOURCE_REUSE: copied $n band frames at N=$NSTRIDE cadence + every rim frame"
+        note "SOURCE_REUSE: copied $n band frames at N=$NSTRIDE cadence + $nrim rim frames (N=$RIM_NSTRIDE)"
     else
-        note "SOURCE_REUSE: copied every rim frame ($(ls "$RUN/extraction/store/constant/boundaryData/oldInternalFaces" 2>/dev/null | grep -c '^[0-9]') frames), band frames skipped"
+        note "SOURCE_REUSE: copied $nrim rim frames at N=$RIM_NSTRIDE cadence$([ "$RIM_NSTRIDE" -gt 1 ] && echo ' (+2 dense lookback knots, nut omitted)'), band frames skipped"
     fi
 else
 echo "[1/6] source run 0 -> $TEND s (fieldAverage over [$WIN_START,$WIN_END] + resimExtract window)"
@@ -234,11 +294,24 @@ if [ "$MODE" = 2 ]; then
     note "winner A12+p8 deferred to stage 3 (needs the resimInit ghostCells zone)"
 else
     C="$RUN/extraction/store"
+    # Thin the rim BEFORE the codecs: quantizing frames that are about to be
+    # discarded is pure waste (7501 -> 153 here).  No-op at RIM_NSTRIDE=1.
+    if [ "$RIM_NSTRIDE" -gt 1 ] && [ -z "$SOURCE_REUSE" ]; then
+        OIF="$C/constant/boundaryData/oldInternalFaces"
+        for d in "$OIF"/[0-9]*; do t=$(basename "$d")
+            [ "$(awk -v t="$t" -v s="$RIM_NSTRIDE" -v dt="$DELTAT" -v w="$WIN_START" 'BEGIN{
+                  i=int(t/dt+0.5); w0=int(w/dt+0.5);
+                  print (i%s==0 || i==w0+1 || i==w0+2) ? 1 : 0 }')" = 1 ] \
+                || { rm -rf "$d"; continue; }
+            rm -f "$d/nut"   # see header: mode 3 never reads it, and its BC is
+        done                 # written without allowTimeInterpolation
+        note "N=$RIM_NSTRIDE rim store: $(ls "$OIF" | grep -cE '^[0-9]') frames kept (incl. 2 dense lookback knots), nut dropped"
+    fi
     resimQuantize -case "$C" -patch oldInternalFaces -field U -ncomp 3 -mant 6
     resimQuantize -case "$C" -patch oldInternalFaces -field p -ncomp 1 -mant 3
     resimStatic   -case "$C" -patch oldInternalFaces -field gradU -ncomp 3
     resimStatic   -case "$C" -patch oldInternalFaces -field gradp -ncomp 1
-    note "winner: 6/3/static/static (resimQuantize U6/p3 + resimStatic gradU/gradp)"
+    note "winner: 6/3/static/static (resimQuantize U6/p3 + resimStatic gradU/gradp) @ rim N=$RIM_NSTRIDE"
 fi
 
 echo "[3/6] resimInit + replay of [$WIN_START,$WIN_END] (same fieldAverage + probes)"
