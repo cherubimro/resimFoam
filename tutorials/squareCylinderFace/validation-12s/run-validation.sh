@@ -14,7 +14,12 @@
 #   SIZE=COARSE|VERBATIM   mesh dx (0.003 | 0.001)
 #   TEND=12    source end time (s);  WIN_START=6 WIN_END=12  converged window
 #   NSTRIDE=50 mode-2 store cadence N (cubic time-interp over N-1 gaps)
-#   NPROCS=1   MPI ranks for the SOURCE run (replay is single-process by law)
+#   NPROCS=1   MPI ranks for the SOURCE run
+#   RPROCS=1   MPI ranks for the REPLAY.  Default 1 keeps the strict-0 law
+#              (decomposition reorders FP summation and breaks bit-exactness).
+#              That law binds MODE=1 only -- mode-2/3 gate a statistical
+#              tolerance, never exact-0.0 -- so set RPROCS>1 there for
+#              wall-clock: the serial VERBATIM replay costs ~26 h.
 #   EXTRACT=mode|both   both = the ONE source run writes band AND rim stores
 #              (single extraction serves modes 1+2+3; see README "Shared source")
 #   SOURCE_REUSE=<runDir>  consume a prior run's source+store instead of running
@@ -38,6 +43,7 @@ WIN_START=${WIN_START:-6}
 WIN_END=${WIN_END:-12}
 NSTRIDE=${NSTRIDE:-50}
 NPROCS=${NPROCS:-1}
+RPROCS=${RPROCS:-1}
 RSTOL=${RSTOL:-0.05}
 DELTAT=${DELTAT:-2e-04}
 EXTRACT=${EXTRACT:-mode}
@@ -274,7 +280,31 @@ EOF
 }
 mk_replay_controlDict "$RUN/resimulation/subset/system/controlDict"
 add_probes_functions "$RUN/resimulation/subset/system/controlDict" "$PROBES_FRAG"
-( cd "$RUN/resimulation/subset" && run_logged log.replay pimpleFoamPrecise )
+(
+    cd "$RUN/resimulation/subset"
+    if [ "$RPROCS" -gt 1 ]; then
+        # Parallel replay is safe for mode-2/3: ResimBandConstraint is
+        # parallel by construction (Pstream::parRun guard; gatherList +
+        # broadcastList of the global OIF face centres so every rank sees the
+        # same sponge geometry; reduce() on the distance range and the layer
+        # census), and pimpleFoamPrecise calls correctBoundaryConditions
+        # collectively on all ranks.  Only bit-exactness is lost, and
+        # mode-2/3 never gate on it.  MODE=1 must leave RPROCS at 1.
+        # The subset inherits the SOURCE decomposeParDict (NPROCS subdomains)
+        # from resimInit, so it must be rewritten for the replay rank count.
+        cat > system/decomposeParDict <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $RPROCS;
+method scotch;
+EOF2
+        run_logged log.decomposeReplay decomposePar -force
+        run_logged log.replay mpirun -np "$RPROCS" pimpleFoamPrecise -parallel
+        # stage 4 samples and compares the reconstructed WIN_END fields
+        run_logged log.reconstructReplay reconstructPar -latestTime
+    else
+        run_logged log.replay pimpleFoamPrecise
+    fi
+)
 assert_grep "$RUN/resimulation/subset/log.replay" '^End$' "replay reached End"
 
 echo "[4/6] compare the STATISTICS fields (source vs replay) + sample the wake centreline"

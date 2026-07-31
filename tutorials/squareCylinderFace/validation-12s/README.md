@@ -70,7 +70,8 @@ Parameters (environment variables, all have defaults in `run-validation.sh`):
 | `TEND` | `12` | source end time (s); statistics converge over the last several s |
 | `WIN_START` `WIN_END` | `6` `12` | extraction / resimulation window (the converged tail) |
 | `NSTRIDE` | `50` | mode-2 store cadence N (cubic time interp over N-1 gaps) |
-| `NPROCS` | `1` | MPI ranks for the SOURCE run (replay is single-process by law) |
+| `NPROCS` | `1` | MPI ranks for the SOURCE run |
+| `RPROCS` | `1` | MPI ranks for the REPLAY; `1` keeps the strict-0 law (MODE=1). Raise it for mode-2/3 — the serial VERBATIM replay costs ~26 h |
 | `RSTOL` | `0.05` | gate: max allowed relative peak-Reynolds-stress error |
 
 ## Outputs (per run, under `runs/<MODE>-<SIZE>/`)
@@ -136,9 +137,17 @@ Rules the knobs encode (and that a manual setup must respect):
 
 ## Important notes
 
-- **MPI / strict-0.** The 12 s *source* is multi-rank (NPROCS) for wall-clock.
-  The *replay* is single-process by the strict-0 law — it stays serial even here;
-  only the statistical tolerance, not exact-0.0, is gated for mode-2/3.
+- **MPI / strict-0.** The 12 s *source* is multi-rank (`NPROCS`) for wall-clock.
+  The *replay* rank count is `RPROCS`, and it defaults to 1 because the strict-0
+  law needs a serial replay: decomposition reorders floating-point summation and
+  breaks bit-exactness. **That law binds MODE=1 only.** Mode-2/3 gate a
+  statistical tolerance (`RSTOL`), never exact-0.0, so run them with `RPROCS`>1
+  — the serial VERBATIM replay costs ~26 h per mode, which the serial law used
+  to impose on the whole campaign for no benefit. The band/rim forcing is
+  rank-count independent: `ResimBandConstraint` guards on `Pstream::parRun()`,
+  gathers and broadcasts the global OIF face centres so every rank sees the same
+  sponge geometry, and reduces the distance range and layer census; the solver
+  calls `correctBoundaryConditions` collectively on all ranks.
 - **BLAS/compiler provenance.** Per PORT-PLAN, record which BLAS/toolchain the
   source store was produced under; do not compare a store across a BLAS change.
   Running source + replay in the *same* image/build (Apptainer/Spack) makes this
