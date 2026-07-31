@@ -24,9 +24,13 @@ FROM ubuntu:24.04
 #   libopenmpi-dev  the OpenMPI HEADERS (mpi.h) -- openfoam2606 pulls the MPI
 #   runtime but not the dev headers resimFoam needs to compile (petscsys.h
 #   includes mpi.h); the prebuilt opencfd image bundled them, a plain base does not.
+#   python3-numpy python3-matplotlib  the validation plotters.  PLOTTER defaults
+#   to `auto`, and gnuplot/xmgrace are absent from this image, so without these
+#   the campaign silently writes .dat only and produces NO figures at all.
 RUN export DEBIAN_FRONTEND=noninteractive; \
     apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg gfortran git make python3 cmake patch bzip2 \
+        python3-numpy python3-matplotlib \
         libopenmpi-dev libsodium-dev; \
     curl -s https://dl.openfoam.com/add-debian-repo.sh | bash; \
     apt-get update && apt-get install -y --no-install-recommends \

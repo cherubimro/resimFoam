@@ -347,12 +347,45 @@ for leg in "extraction/source:src" "resimulation/subset:rep"; do
     else note "sampling produced no wakeLine output for $tag (see $d)"; fi
 done
 
+# y-profile stations for plots/plot-profiles.py (ERCOFTAC UFR2-02 layout: the
+# five stations of the reference figure, plus 2.0 and 6.0 used by the
+# replay-comparison and phase-averaged figures).  Sampled on BOTH legs.  A
+# station outside the resimulation box yields an EMPTY file on the replay leg --
+# that is expected, and plot-profiles.py renders such a column with the source
+# and references only rather than failing.
+cat > "$RUN/profilesDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object profilesDict; }
+type sets; libs (sampling); interpolationScheme cellPoint; setFormat raw;
+fields (UMean UPrime2Mean);
+sets
+(
+    xH_0.25  { type uniform; axis y; start (0.010 -0.17 0.195); end (0.010 0.17 0.195); nPoints 200; }
+    xH_1.0   { type uniform; axis y; start (0.040 -0.17 0.195); end (0.040 0.17 0.195); nPoints 200; }
+    xH_1.375 { type uniform; axis y; start (0.055 -0.17 0.195); end (0.055 0.17 0.195); nPoints 200; }
+    xH_2.0   { type uniform; axis y; start (0.080 -0.17 0.195); end (0.080 0.17 0.195); nPoints 200; }
+    xH_2.5   { type uniform; axis y; start (0.100 -0.17 0.195); end (0.100 0.17 0.195); nPoints 200; }
+    xH_4.0   { type uniform; axis y; start (0.160 -0.17 0.195); end (0.160 0.17 0.195); nPoints 200; }
+    xH_6.0   { type uniform; axis y; start (0.240 -0.17 0.195); end (0.240 0.17 0.195); nPoints 200; }
+);
+EOF
+for leg in "extraction/source" "resimulation/subset"; do
+    d="$RUN/$leg"
+    cp "$RUN/profilesDict" "$d/system/profiles"
+    ( cd "$d" && postProcess -func profiles -latestTime >/dev/null 2>&1 || true )
+done
+
 echo "[5/6] plots (PLOTTER=${PLOTTER:-auto}: matplotlib | xmgrace | gnuplot) + gate < $RSTOL"
 PLOTTER=${PLOTTER:-auto}
 if [ -f "$RUN/validation/wake-src.dat" ]; then
     have_mpl() { command -v python3 >/dev/null 2>&1 && python3 -c 'import numpy, matplotlib' 2>/dev/null; }
     if { [ "$PLOTTER" = matplotlib ] || [ "$PLOTTER" = auto ]; } && have_mpl; then
         RUN="$RUN" python3 "$HERE/plots/plot.py" "$RUN" && note "plots: matplotlib -> plots/*.{png,pdf}" || note "plots: matplotlib failed"
+        # y-profile comparison against Lyn/Trias.  The references are optional
+        # (see ../reference-data/README.md); without them the CFD curves are
+        # still drawn, so this is never a hard failure.
+        RUN="$RUN" python3 "$HERE/plots/plot-profiles.py" "$RUN" \
+            && note "plots: profiles -> plots/profiles.{png,pdf}" \
+            || note "plots: plot-profiles.py failed (references are optional; see reference-data/README.md)"
     elif { [ "$PLOTTER" = xmgrace ] || [ "$PLOTTER" = auto ]; } && command -v xmgrace >/dev/null 2>&1; then
         RUN="$RUN" bash "$HERE/plots/plot-xmgrace.sh" "$RUN" && note "plots: xmgrace -> plots/*.eps" || note "plots: xmgrace failed"
     elif { [ "$PLOTTER" = gnuplot ] || [ "$PLOTTER" = auto ]; } && command -v gnuplot >/dev/null 2>&1; then

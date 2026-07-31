@@ -41,6 +41,15 @@ spack:
     #            no upside and breaks bit-exactness at OMP>1.
     - petsc@3.25.3 +mumps ~openmp ~debug ^mumps~openmp
 
+    # The validation plotters.  `PLOTTER` defaults to `auto`, and this
+    # environment ships neither gnuplot nor xmgrace, so without matplotlib the
+    # campaign silently falls through to writing .dat only and produces NO
+    # figures -- the gate still runs, but nothing is plottable.  Needed by
+    # plots/plot.py (wake centreline) and plots/plot-profiles.py (the y-profile
+    # comparison against Lyn and Trias).
+    - py-numpy
+    - py-matplotlib
+
   packages:
     # pthreads OpenBLAS: threads the dense kernels inside MUMPS's serial
     # factorization via OPENBLAS_NUM_THREADS (proven not to break strict-0),
