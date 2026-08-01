@@ -90,9 +90,24 @@ fi
 # (this campaign used 96 across four nodes).
 NPROCS=${NPROCS:-$(physical_cores)}
 RSTOL=${RSTOL:-0.05}
-DELTAT=${DELTAT:-2e-04}
 EXTRACT=${EXTRACT:-mode}
 SOURCE_REUSE=${SOURCE_REUSE:-}
+# DELTAT must match the cadence the store was written at.  When reusing a
+# source, INHERIT it from that run instead of falling back to the default:
+# consuming a store built at one deltaT with a replay at another is silently
+# accepted by the BCs (they interpolate) and produces a result that cannot be
+# compared with the run that made the store.  Measured the hard way -- a reuse
+# of an 8e-04 store replayed at the 2e-04 default ran 30000 steps instead of
+# 7500 and was uninterpretable.
+if [ -z "${DELTAT:-}" ] && [ -n "$SOURCE_REUSE" ]; then
+    _srcdict="$SOURCE_REUSE/resimulation/subset/system/controlDict"
+    [ -f "$_srcdict" ] || _srcdict="$SOURCE_REUSE/extraction/source/system/controlDict"
+    DELTAT=$(grep -oE '(^|[^a-zA-Z])deltaT[[:space:]]+[0-9.eE+-]+' "$_srcdict" 2>/dev/null \
+             | head -1 | grep -oE '[0-9.eE+-]+$')
+    [ -n "$DELTAT" ] && echo "      DELTAT=$DELTAT inherited from the reused source" \
+                     || fail "SOURCE_REUSE set but deltaT could not be read from $_srcdict -- pass DELTAT explicitly"
+fi
+DELTAT=${DELTAT:-2e-04}
 M1_SLICE=${M1_SLICE:-}
 [ "$SIZE" = COARSE ] && export COARSE=1
 RUN="$HERE/runs/mode${MODE}-${SIZE}"
