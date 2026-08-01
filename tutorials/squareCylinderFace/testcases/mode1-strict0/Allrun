@@ -25,6 +25,22 @@
 #
 # Sizes: default VERBATIM dx=0.001 (3.3M cells);  COARSE=1 ./Allrun selects
 # dx=0.003 (~115k cells, minutes).  Identical dicts except dx.
+#
+# TEND (default 0.01 = 100 steps at deltaT 1e-04) shortens the window WITHOUT
+# touching the mesh.  Use it to get a strict-0 verdict at full VERBATIM
+# resolution in a fraction of the time:
+#
+#     TEND=0.001 ./Allrun          # 10 steps at dx=0.001, ~1-2 h
+#
+# This is sound because strict-0 is a CONGRUENCE property, not a statistical
+# one: the pair is either bit-identical or it is not, and the chain gate
+# already compares EVERY step, not just the endpoint. A short window exercises
+# the same mesh, the same MUMPS factorizations, the same sourceCellMap and the
+# same binary image; it only sees less physics. COARSE=1 trades the opposite
+# way -- it keeps the full window but changes the mesh, so it cannot tell you
+# whether bit-exactness survives at production resolution. Measured on a
+# 3,328,308-cell mesh: the dump costs ~94 s/step, so the default 100-step
+# window spends ~2.6 h before the pair even starts.
 #------------------------------------------------------------------------------
 cd "${0%/*}" || exit 1
 set -euo pipefail
@@ -32,10 +48,17 @@ MODE=sqc-mode1-strict0
 TUT=$(cd ../.. && pwd)
 source ../common/testcase-functions.sh
 
+# window length: TEND seconds at the shipped deltaT of 1e-04
+DT=1e-04
+TEND=${TEND:-0.01}
+NSTEPS=$(awk -v t="$TEND" -v d="$DT" 'BEGIN{printf "%d", t/d+0.5}')
+[ "$NSTEPS" -ge 3 ] || { echo "TEND=$TEND is only $NSTEPS steps; the backward ddt scheme needs at least 3"; exit 1; }
+
 echo "[0/7] environment"
 require_tools blockMesh pimpleFoamPrecise resimInit resimCompare
 select_size "~4 h dump + direct-solve pair (MUMPS on a ~100-200k-cell window: hours, tens of GB RAM; one member per node if RAM-bound)  =>  ~8-24 h" \
             "~10-30 GB under this directory"
+note "window: 0 -> $TEND s = $NSTEPS steps at deltaT $DT$([ "$TEND" != 0.01 ] && echo '  (shortened via TEND)')"
 
 echo "[1/7] assemble the DUMP member (source case + FO + dump PIMPLE flags)"
 make_source_case extraction/dump
@@ -44,14 +67,14 @@ mkdir -p resimulation validation
 cp "$TUT/windows/controlDict.Alltest" extraction/dump/system/controlDict
 sed -i \
     -e 's/^application     pimpleFoam;/application     pimpleFoamPrecise;/' \
-    -e 's/^endTime         0.03;/endTime         0.01;/' \
-    -e 's/^writeInterval   100;/writeInterval   10;/' \
+    -e "s/^endTime         0.03;/endTime         $TEND;/" \
+    -e "s/^writeInterval   100;/writeInterval   $NSTEPS;/" \
     -e 's/timeStart       0.02;/timeStart       0;/' \
-    -e 's/timeEnd         0.03;/timeEnd         0.01;/' \
+    -e "s/timeEnd         0.03;/timeEnd         $TEND;/" \
     -e 's|box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));|box             ((0.15 -0.075 0.12) (0.30 0.075 0.27));|' \
     -e 's|outputDir       "../store";|outputDir       "../../resimulation/subset";|' \
     extraction/dump/system/controlDict
-assert_grep extraction/dump/system/controlDict '^endTime         0.01;' "endTime sed"
+assert_grep extraction/dump/system/controlDict "^endTime         $TEND;" "endTime sed"
 assert_grep extraction/dump/system/controlDict '(0.15 -0.075 0.12) (0.30 0.075 0.27)' "window box sed"
 assert_grep extraction/dump/system/controlDict 'resimulation/subset' "outputDir sed"
 assert_grep extraction/dump/system/controlDict '^timeFormat *general;' "timeFormat general"
@@ -78,7 +101,7 @@ rm -rf resimulation/subset/constant/boundaryData/oldInternalFaces/0*
 rm -f  resimulation/subset/constant/boundaryData/oldInternalFaces/extractionMetadata
 note "store seeded: $(basename "$SGC") + band geometry present before the dump"
 
-echo "[3/7] DUMP member run 0 -> 0.01 (iterative + per-step G3 band dump)"
+echo "[3/7] DUMP member run 0 -> $TEND (iterative + per-step G3 band dump)"
 (
     cd extraction/dump
     run_logged log.dump pimpleFoamPrecise
@@ -88,7 +111,7 @@ assert_grep "$DLOG" '^End$' "dump reached End"
 assert_grep "$DLOG" 'Read sourceGhostCells' "dump wired to the store (sourceGhostCells read at startup)"
 assert_grep "$DLOG" 'G3-only ghost dump' "g3OnlyDump active"
 NF=$(count_or_zero '^0' <(ls resimulation/subset/constant/boundaryData/ghostCells/ 2>/dev/null))
-[ "$NF" -ge 99 ] || fail "dump wrote only $NF band frames (expected 100)"
+[ "$NF" -ge $((NSTEPS - 1)) ] || fail "dump wrote only $NF band frames (expected $NSTEPS)"
 W_DUMP=$(grep -m1 'OpenMP width' "$DLOG" || true)
 note "dump: $NF band frames; $W_DUMP"
 
@@ -153,7 +176,7 @@ ACP=$(count_or_zero 'MUMPS LU, g3-congruent) pressure' "$RLOG")
 W_RERUN=$(grep -m1 'OpenMP width' "$RLOG" || true)
 note "re-run: g3-congruent momentum lines=$ACG pressure lines=$ACP; $W_RERUN"
 
-echo "[6/7] SUBSET member replay 0 -> 0.01 (exact MUMPS direct solves)"
+echo "[6/7] SUBSET member replay 0 -> $TEND (exact MUMPS direct solves)"
 (
     cd resimulation/subset
     run_logged log.subset pimpleFoamPrecise
@@ -170,8 +193,8 @@ note "subset: MUMPS pressure solves=$ADS; $W_SUB"
     || fail "OpenMP width differs across the pair ('$W_RERUN' vs '$W_SUB')"
 
 echo "[7/7] verdict: strict-0 comparison through sourceCellMap"
-[ -d validation/rerun/0.01 ] || fail "re-run endpoint dir 0.01 missing"
-[ -d resimulation/subset/0.01 ] || fail "subset endpoint dir 0.01 missing"
+[ -d "validation/rerun/$TEND" ]      || fail "re-run endpoint dir $TEND missing"
+[ -d "resimulation/subset/$TEND" ]   || fail "subset endpoint dir $TEND missing"
 set +e
 resimCompare -source validation/rerun -window resimulation/subset \
     -time latestTime -fields "(U p nut)" -zones > validation/report.pair.txt 2>&1
