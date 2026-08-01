@@ -72,17 +72,36 @@ exactly; it is the DNS that is approximated.
 ## Populating the directory
 
 ```bash
-LYN_SRC=<url|archive|dir>   ./fetch-reference-data.sh
-TRIAS_SRC=<url|archive|dir> ./fetch-reference-data.sh
-./fetch-reference-data.sh          # verify only
+./fetch-reference-data.sh
 ```
 
-A source may be a URL, a `.tar.gz`/`.tgz`/`.zip`/`.tar` archive, or a directory
-holding a previously downloaded copy; files are flattened into the layout above
-and then verified by name. **The download URLs are intentionally not hard-coded**
-— both collections are distributed through pages whose file paths change, and a
-stale link that silently fetches the wrong thing is worse than no link. Take the
-URL from the citation above and pass it in.
+That is all — it downloads both collections from their publishers, extracts only
+the profile files, lays them out as above and verifies them by name. Re-running
+is a no-op once the files are present.
+
+| | size | source |
+|---|---|---|
+| Lyn 1995 | 275 KB | `http://cfd.mace.manchester.ac.uk/ercoftac/lib/exe/fetch.php?media=cdata:case043:vssc-allfiles.tar.gz` |
+| Trias 2015 | 389 MB | `https://www.cttc.upc.edu/downloads/SqCyl22K/Cyl22K.tar.gz` |
+
+The ERCOFTAC archive holds `phase_av/t_dNNNN_avg.dat` (42 stations); the CTTC
+archive holds `profiles/Cyl22K_XNNN` (31 stations) plus `dynamics/` and a
+schema, of which only `profiles/` is extracted.
+
+**The downloaded data is git-ignored** (`lyn/`, `trias/`). It belongs to its
+authors; this repository records where to get it and never redistributes it.
+
+### If a download fails
+
+* **TLS.** `www.cttc.upc.edu` is signed by a CA (GEANT / Hellenic Academic and
+  Research Institutions) that some trust stores do not carry, so the transfer
+  fails *verification* rather than being refused. Update `ca-certificates`, or
+  re-run with `TLS_INSECURE=1` if you accept the trade-off. It is not the
+  default: silently skipping certificate checks is not a fetch script's
+  decision to make.
+* **Moved files.** Pass `LYN_URL=` / `TRIAS_URL=`, or download by hand and
+  point `LYN_SRC=` / `TRIAS_SRC=` at the archive or directory. Both accept a
+  URL, a `.tar.gz`/`.tgz`/`.zip`/`.tar`, or an unpacked directory.
 
 ## What breaks without this data
 

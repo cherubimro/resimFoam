@@ -1,0 +1,5 @@
+# Third-party reference data, fetched by fetch-reference-data.sh.
+# Never commit it: both collections belong to their authors and this repo
+# documents where to get them rather than redistributing them.
+lyn/
+trias/
