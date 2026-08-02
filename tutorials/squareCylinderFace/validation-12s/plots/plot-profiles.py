@@ -130,6 +130,7 @@ def main():
     n = len(STATIONS)
     fig, axes = plt.subplots(3, n, figsize=(2.9 * n, 10), squeeze=False)
     drew_replay = False
+    drew_exp = drew_dns = False
 
     for col, st in enumerate(STATIONS):
         exp = load_lyn(st)
@@ -139,6 +140,10 @@ def main():
         cfd = {name: load_cfd(sub, st) for name, sub, _c, _l, _w in LEGS}
         if cfd.get('resimulation (subset)') is not None:
             drew_replay = True
+        if exp is not None:
+            drew_exp = True
+        if dns is not None:
+            drew_dns = True
 
         for row, key in enumerate(('Um', 'up', 'uv')):
             ax = axes[row][col]
@@ -183,17 +188,23 @@ def main():
 
     # Explicit proxies: building the legend from a host panel would drop any
     # series that happens to be absent there (e.g. the replay at a station
-    # outside the box).
-    handles = [Line2D([], [], color=C_DNS, lw=2.5, label='Trias 2015 DNS'),
-               Line2D([], [], color=C_EXP, marker='o', ls='none', mfc='none',
-                      label='Lyn 1995 LDV')]
+    # outside the box).  But only advertise what was actually drawn -- with the
+    # reference data absent, a legend promising DNS and LDV curves that are not
+    # on the figure is worse than no legend entry at all.
+    handles = []
+    if drew_dns:
+        handles.append(Line2D([], [], color=C_DNS, lw=2.5, label='Trias 2015 DNS'))
+    if drew_exp:
+        handles.append(Line2D([], [], color=C_EXP, marker='o', ls='none',
+                              mfc='none', label='Lyn 1995 LDV'))
     for name, _sub, colr, ls, lw in LEGS:
         handles.append(Line2D([], [], color=colr, ls=ls, lw=lw, label=name))
     axes[0][0].legend(handles=handles, fontsize=7, loc='upper left')
 
-    sub = 'source LES vs resimulation vs Lyn 1995 LDV and Trias 2015 DNS'
-    if not drew_replay:
-        sub = 'source LES vs Lyn 1995 LDV and Trias 2015 DNS (no replay samples found)'
+    refs = [t for t, ok in (('Lyn 1995 LDV', drew_exp), ('Trias 2015 DNS', drew_dns)) if ok]
+    sub = 'source LES' + (' vs resimulation' if drew_replay else ' (no replay samples found)')
+    sub += ' vs ' + ' and '.join(refs) if refs \
+        else '   -   no reference data (see reference-data/README.md)'
     fig.suptitle('Wake y-profiles, ERCOFTAC UFR2-02 layout   -   %s' % sub,
                  fontsize=11, fontweight='bold', y=0.995)
     fig.tight_layout(rect=[0, 0, 1, 0.975])

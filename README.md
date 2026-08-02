@@ -154,16 +154,20 @@ apptainer build container/resimFoam.sif container/resimFoam.def
 cd tutorials/squareCylinderFace && ./Alltest
 
 # STAGE 2 — modes 2 and 3, statistical validation against RSTOL.
-#           ONE source run feeds both; each replay is parallel by default.
+#           ONE source run feeds both; each replay is parallel by default;
+#           the Lyn/Trias reference data is fetched automatically so the
+#           profile figures carry the experiment and DNS comparison.
 cd validation-12s && ./Allrun-campaign          # COARSE=1 for a minutes-scale pass
                                                 # NPROCS=96 on a multi-node cluster
+                                                # SKIP_REFDATA=1 if air-gapped
 
 # STAGE 3 — mode 1, strict-0 (bit-exact).  Needs PETSc/MUMPS.
 cd ../testcases/mode1-strict0
 TEND=0.001 ./Allrun        # 10 steps at production dx=0.001 -- verdict in ~1 h
 ./Allrun                   # the full 100-step window -- 8-24 h
 
-# STAGE 4 — optional: physical reference data for the profile figures
+# STAGE 4 — the reference data, if you want it on its own (STAGE 2 already
+#           fetches it; this is for re-verifying or fetching before going offline)
 cd ../../reference-data && ./fetch-reference-data.sh
 ```
 

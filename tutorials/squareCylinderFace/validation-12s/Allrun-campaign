@@ -49,6 +49,23 @@ say() { echo "[campaign $(date +%F_%T)] $*"; }
 say "modes 2 and 3, shared source, SIZE=$SIZE"
 say "results -> $RESULTS"
 
+#--- reference data, so the profile figures carry Lyn and Trias --------------
+# Fetched here rather than left as a step to remember: the whole point of the
+# profile figure is the comparison against experiment and DNS, and a reviewer
+# running this for the first time should get it without being told. Idempotent,
+# and never fatal -- offline, the figures still carry the CFD curves.
+# SKIP_REFDATA=1 opts out (air-gapped machines, or if you keep the data elsewhere
+# and point RESIM_REFDIR at it).
+if [ "${SKIP_REFDATA:-0}" != 1 ]; then
+    say "reference data (Lyn 1995 LDV + Trias 2015 DNS)"
+    if ( cd "$HERE/../reference-data" && ./fetch-reference-data.sh ); then
+        say "reference data ready -- profile figures will carry both references"
+    else
+        say "reference data unavailable; the profile figures will show the CFD curves only"
+        say "  (see tutorials/squareCylinderFace/reference-data/README.md)"
+    fi
+fi
+
 #--- STEP 1: source + extraction (once) + the mode-2 validation ---------------
 say "STEP 1/2: source run + shared extraction + MODE=2"
 MODE=2 SIZE="$SIZE" EXTRACT=both M1_SLICE="$M1_SLICE" ./run-validation.sh
