@@ -1,6 +1,9 @@
 # Keep the Docker build context small and the image clean.
 # (Mirrors .gitignore's build/run artifacts + the multi-GB .sif.)
 .git/
+# Tool state, not source. On a tree used for development .claude/worktrees held
+# 14 GB of past feature branches; it has no business in a runtime image.
+.claude/
 **/lnInclude/
 **/Make/linux*/
 *.dep
@@ -17,3 +20,4 @@ tutorials/*/testcases/*/validation/rerun/
 tutorials/*/testcases/*/validation/report.*
 tutorials/*/testcases/*/validation/log.*
 tutorials/*/Alltest-run/
+tutorials/*/validation-12s/runs/

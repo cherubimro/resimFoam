@@ -61,7 +61,16 @@ From: ubuntu:24.04
            /opt/resimFoam/tutorials/*/testcases/*/extraction/dump \
            /opt/resimFoam/tutorials/*/testcases/*/resimulation/subset \
            /opt/resimFoam/tutorials/*/testcases/*/validation/rerun \
-           /opt/resimFoam/tutorials/*/Alltest-run
+           /opt/resimFoam/tutorials/*/Alltest-run \
+           /opt/resimFoam/tutorials/*/validation-12s/runs
+    # DOTFILES.  %files copies the build directory verbatim, and unlike Docker
+    # there is no .dockerignore to hold anything back, so every hidden entry in
+    # the working tree lands in the sandbox.  Measured on a tree used for
+    # development: .claude/worktrees alone was 14 GB of past feature branches,
+    # which took the image from the documented 807 MB to 5.9 GB and shipped
+    # internal working state to whoever pulled it.  Neither .git nor tool state
+    # belongs in a runtime image.
+    rm -rf /opt/resimFoam/.git /opt/resimFoam/.claude
     find /opt/resimFoam -type d -name 'linux*' -path '*/Make/*' -prune -exec rm -rf {} +
     find /opt/resimFoam -type d -name lnInclude -prune -exec rm -rf {} +
 
