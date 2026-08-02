@@ -84,11 +84,20 @@ From: ubuntu:24.04
     #                   defaults to `auto` and gnuplot/xmgrace are absent from
     #                   this image, so without these the campaign silently
     #                   writes .dat only and produces NO figures at all.
+    #   wget          reference-data/fetch-reference-data.sh prefers it; without
+    #                   it the script silently takes its curl fallback, a
+    #                   different code path (the ERCOFTAC host refuses curl's
+    #                   DEFAULT agent -- the script passes a browser one,
+    #                   verified working, but wget is the tested path)
+    #   util-linux    lscpu, which run-validation.sh uses to derive PHYSICAL
+    #                   cores for the NPROCS/RPROCS defaults.  Without it the
+    #                   fallback chain ends at the LOGICAL count and silently
+    #                   oversubscribes 2x on SMT hosts.
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg gfortran git make python3 cmake patch bzip2 \
-        python3-numpy python3-matplotlib \
+        ca-certificates curl wget gnupg gfortran git make python3 cmake patch bzip2 \
+        python3-numpy python3-matplotlib util-linux \
         libopenmpi-dev libsodium-dev
     curl -s https://dl.openfoam.com/add-debian-repo.sh | bash
     apt-get update

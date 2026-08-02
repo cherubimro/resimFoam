@@ -74,8 +74,41 @@ apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
     bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 && COARSE=1 ./Allrun'
 ```
 
-Expect roughly 5 minutes and ~1 GB of scratch at `COARSE`. The verbatim
-(dx=0.001) variant needs ~24 GB and tens of GB of RAM — cluster only.
+Expect roughly 5 minutes and ~1 GB of scratch at `COARSE`.
+
+### Strict-0 at production resolution, without the overnight wait
+
+`COARSE` changes the mesh, so it cannot tell you whether bit-exactness holds at
+dx=0.001. `TEND` shortens the *window* instead and leaves the mesh alone:
+
+```sh
+apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+    bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 && TEND=0.001 ./Allrun'
+```
+
+Measured on a 24-core node: **54 min, peak 6.5 GB RSS**, verdict exact 0.0 on
+455,394 values at dx=0.001. The full 100-step window is 8–24 h; the shortened
+one is sound because strict-0 is a congruence property and the gate already
+compares every step (see the `Allrun` header).
+
+### The statistical campaign (modes 2 and 3)
+
+```sh
+apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+    bash -c 'cd tutorials/squareCylinderFace/validation-12s && COARSE=1 ./Allrun-campaign'
+```
+
+One source run feeds both modes; each replay is parallel by default over the
+node's physical cores. Drop `COARSE=1` for the real 12 s campaign (days), and
+pass `NPROCS=` explicitly on a multi-node cluster. Neither mode needs PETSc.
+
+The image carries `python3-numpy`/`python3-matplotlib` so the figures are
+actually produced — `PLOTTER` defaults to `auto` and there is no gnuplot or
+xmgrace here, so without them the campaign would silently write `.dat` only.
+`wget` and `util-linux` are present for the same reason: the reference-data
+fetcher prefers `wget`, and `lscpu` is what derives *physical* cores for the
+rank defaults (the fallback would otherwise return logical cpus and
+oversubscribe on SMT hosts).
 
 ## Why an image, specifically
 

@@ -76,7 +76,16 @@ else RIM_NSTRIDE=${RIM_NSTRIDE:-1}; fi
 # oversubscribe 2x, which this project forbids.  MODE=1 stays serial (strict-0).
 physical_cores() {
     local n
+    # lscpu first; it is in util-linux and present on any normal host
     n=$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -u | wc -l)
+    # /proc/cpuinfo second: minimal containers can lack lscpu, and falling
+    # straight through to _NPROCESSORS_ONLN there would return LOGICAL cpus and
+    # silently oversubscribe 2x on any SMT machine
+    case "$n" in ''|0|*[!0-9]*)
+        n=$(awk -F: '/^physical id/{p=$2} /^core id/{print p"-"$2}' /proc/cpuinfo 2>/dev/null \
+            | sort -u | wc -l) ;;
+    esac
+    # last resort: logical count, which is right only on machines without SMT
     case "$n" in ''|0|*[!0-9]*) n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1) ;; esac
     echo "$n"
 }
