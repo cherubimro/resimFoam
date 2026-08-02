@@ -1,7 +1,7 @@
 # resimFoam
 
 **Minimal boundary-data extraction and re-simulation of 4D flow regions of
-interest** for OpenFOAM (v2512). GPLv3.
+interest** for OpenFOAM (v2606). GPLv3.
 
 Record the boundary data of a space-time window of a running simulation once;
 re-simulate the window interior at will — with the same or a different turbulence
@@ -43,7 +43,7 @@ C++/shell (no Python); plotting may use matplotlib or xmgrace (see
 ## Build
 
 ```bash
-source <OpenFOAM-v2512>/etc/bashrc
+source <OpenFOAM-v2606>/etc/bashrc
 ./Allwmake
 ```
 
@@ -120,18 +120,61 @@ class page). Requires doxygen + graphviz.
 ## Quick start on a fresh machine
 
 ```sh
-# 1) OpenFOAM v2512 (openfoam.com line), Ubuntu/Debian:
+# 1) OpenFOAM v2606 (openfoam.com line), Ubuntu/Debian:
 curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
-sudo apt install openfoam2512-dev            # -dev = wmake toolchain included
-source /usr/lib/openfoam/openfoam2512/etc/bashrc
+sudo apt install openfoam2606-dev            # -dev = wmake toolchain included
+source /usr/lib/openfoam/openfoam2606/etc/bashrc
 
 # 2) clone + build (no PETSc needed unless you want mode-1 strict-0)
-git clone --branch main https://dev.cs.upt.ro/alin.anton/resimFoam.git
+git clone --branch main-updated https://dev.cs.upt.ro/alin.anton/resimFoam.git
 cd resimFoam && ./Allwmake
 
 # 3) run the one-command functional test (~10-20 min, serial)
 cd tutorials/squareCylinderFace && ./Alltest
 ```
+
+**Take `main-updated`, not `main`.** The statistical validation campaign
+(`tutorials/squareCylinderFace/validation-12s/`) and the reference-data helper
+live only on `main-updated`; `main` carries the functional testcases alone.
+
+## Reproducing the validation, stage by stage
+
+Everything below runs from the scripts. Nothing needs editing, and each stage
+is independent of the next.
+
+```sh
+# STAGE 0 — environment.  Either the container (turnkey, ~19 min, 807 MB)
+apptainer build container/resimFoam.sif container/resimFoam.def
+# ...or a host install: OpenFOAM v2606 as above, plus PETSc if you want mode 1
+#    (see "PETSc, for mode-1 strict-0" below, or spack/ for the PETSc-only env --
+#     note spack does NOT build OpenFOAM: it is registered as an external)
+./Allwmake
+
+# STAGE 1 — functional smoke, all three modes, minutes
+cd tutorials/squareCylinderFace && ./Alltest
+
+# STAGE 2 — modes 2 and 3, statistical validation against RSTOL.
+#           ONE source run feeds both; each replay is parallel by default.
+cd validation-12s && ./Allrun-campaign          # COARSE=1 for a minutes-scale pass
+                                                # NPROCS=96 on a multi-node cluster
+
+# STAGE 3 — mode 1, strict-0 (bit-exact).  Needs PETSc/MUMPS.
+cd ../testcases/mode1-strict0
+TEND=0.001 ./Allrun        # 10 steps at production dx=0.001 -- verdict in ~1 h
+./Allrun                   # the full 100-step window -- 8-24 h
+
+# STAGE 4 — optional: physical reference data for the profile figures
+cd ../../reference-data && ./fetch-reference-data.sh
+```
+
+Mode 2 and mode 3 need no PETSc. Only mode-1 strict-0 does, because its
+congruent pair is solved with exact MUMPS direct solves.
+
+`TEND` shortens the strict-0 *window* without touching the mesh, which is sound
+because bit-exactness is a congruence property and the gate already compares
+every step — see the header of `testcases/mode1-strict0/Allrun`. `COARSE=1`
+trades the opposite way: full window, coarser mesh, so it cannot tell you
+whether bit-exactness survives at production resolution.
 
 ### PETSc, for mode-1 strict-0
 
@@ -180,7 +223,7 @@ what it finds. Verified against PETSc 3.25.
 
 RPM systems: the same script exists as add-openSUSE-repo.sh / dnf repo on
 dl.openfoam.com. macOS / Windows: use the official Docker images
-(`docker run -it opencfd/openfoam-dev:2512`) or WSL2 + the Ubuntu steps.
+(`docker run -it opencfd/openfoam-dev:2606`) or WSL2 + the Ubuntu steps.
 Mode-1 strict-0 additionally needs PETSc — see the PETSc section above.
 
 ### Clusters
@@ -191,8 +234,8 @@ Two routes:
   passes inside it at OMP=1 and OMP=4). Freezes the whole stack into one `.sif`;
   strict-0 replay is single-process, so it needs no host-MPI binding.
 * `spack/` — Spack environment for **PETSc** (build C: sequential MUMPS,
-  pthreads OpenBLAS). The PETSc spec is verified to concretize; OpenFOAM v2512
-  is an **external** because spack 0.23.1 has no 2512 package. `unify: true`
+  pthreads OpenBLAS). The PETSc spec is verified to concretize; OpenFOAM v2606
+  is an **external** because spack 0.23.1 has no 2606 package. `unify: true`
   keeps PETSc and the external OpenFOAM on one openmpi. `./Allwmake` still
   builds resimFoam.
 
