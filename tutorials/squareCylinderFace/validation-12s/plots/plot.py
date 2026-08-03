@@ -61,10 +61,22 @@ _overlay(UU_SRC, UU_REP, r"$\langle u'u' \rangle$  (UPrime2Mean$_{xx}$)",
 _overlay(UX_SRC, UX_REP, r"mean $U_x$  (UMean$_x$)",
          "12 s validation: mean streamwise velocity", "mean-U")
 
-peak = float(np.max(np.abs(UU_SRC))) or 1.0
-relerr = np.abs(UU_REP - UU_SRC) / peak
+# The replay samples only the stations inside its own mesh (a mode-3 rim
+# window has no ghost band, so the line's downstream tail falls outside it):
+# difference the curves on the common stations, never by row position.
+xs, xr = np.round(src[:, 0], 9), np.round(rep[:, 0], 9)
+common, si, ri = np.intersect1d(xs, xr, return_indices=True)
+if common.size == 0:
+    sys.stderr.write("plot.py: no common sample stations; skipping error plot\n")
+    sys.exit(0)
+if common.size < xs.size:
+    sys.stderr.write(f"plot.py: {xs.size - common.size} source stations outside"
+                     " the replay mesh -- error curve covers the overlap only\n")
+
+peak = float(np.max(np.abs(UU_SRC[si]))) or 1.0
+relerr = np.abs(UU_REP[ri] - UU_SRC[si]) / peak
 fig, ax = plt.subplots(figsize=(7.0, 4.5))
-ax.plot(x, relerr, "b-", lw=2)
+ax.plot(src[si, 0], relerr, "b-", lw=2)
 ax.set_xlabel("x  (m)")
 ax.set_ylabel(r"$|\mathrm{replay}-\mathrm{source}| / \max|\mathrm{source}|$")
 ax.set_title(f"12 s validation: Reynolds-stress relative error (peak {relerr.max():.3g})")
