@@ -1,0 +1,52 @@
+resimFoam — authors
+===================
+
+Space-time window extraction and re-simulation for OpenFOAM.
+
+Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+
+resimFoam is free software under the GNU General Public License v3; see
+COPYING for the full terms.
+
+
+Author
+------
+
+Alin-Adrian Anton <alin.anton@upt.ro>
+    Design and implementation of the whole of resimFoam: the resimFoam
+    library (window BC types, the ghost-band fvOption, the extraction and
+    store function objects), the pimpleFoamPrecise solver, the resimInit,
+    resimCompare, resimQuantize, resimStatic and resimPotential utilities,
+    and the squareCylinderFace validation campaign.
+
+    Commits in this repository also appear under the addresses
+    <alin.anton@cs.upt.ro> and <dr.bure@gmail.com>; they are the same person.
+
+
+Code from other projects
+------------------------
+
+resimFoam is built on OpenFOAM and retains the copyright of the upstream
+authors in the files that derive from it — chiefly in
+applications/pimpleFoamPrecise/, whose solver files descend from OpenFOAM's
+pimpleFoam and carry the OpenFOAM Foundation and OpenCFD Ltd. notices
+alongside ours.
+
+THIRD-PARTY-NOTICES.md lists the full set, including the libraries resimFoam
+links against (PETSc, MUMPS, OpenBLAS, ScaLAPACK, and optionally libsodium).
+
+
+Reference data
+--------------
+
+The validation figures compare against published data that is NOT part of
+this repository and is fetched on demand by
+tutorials/squareCylinderFace/reference-data/fetch-reference-data.sh. It
+remains the work of its own authors, cited there and in
+tutorials/squareCylinderFace/reference-data/README.md:
+
+  Lyn, Einav, Rodi & Park (1995), J. Fluid Mech. 304:285-319 — LDV
+  measurements, distributed through the ERCOFTAC Classic Collection, case 043.
+
+  Trias, Gorobets & Oliva (2015), Computers & Fluids 123:87-98 — DNS,
+  distributed by CTTC/UPC.
