@@ -184,10 +184,22 @@ From: ubuntu:24.04
     export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 
 %runscript
+    #!/bin/bash
+    # OpenFOAM's etc/bashrc PARSES the positional parameters it is sourced
+    # with.  In a runscript those parameters are the USER'S command, so the
+    # bashrc EXECUTES it -- and then `exec "$@"` runs it a second time.
+    # Measured with a counter file: `apptainer run ... ./Allrun` ran the script
+    # TWICE, the first time before the environment existed (so it failed with
+    # "not in PATH") and the second time correctly.  Both orderings are
+    # possible and a campaign must never be launched twice, so stash the
+    # arguments, source with an EMPTY "$@", then restore them.
+    #
     # `|| true`: see %post -- the bashrc is not safe under a caller's set -e,
     # and Apptainer may run these sections with it enabled.
+    resim_argv=("$@")
+    set --
     . /usr/lib/openfoam/openfoam2606/etc/bashrc || true
-    exec "$@"
+    exec "${resim_argv[@]}"
 
 %test
     . /usr/lib/openfoam/openfoam2606/etc/bashrc || true

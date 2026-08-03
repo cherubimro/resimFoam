@@ -70,11 +70,23 @@ The `%test` section is a smoke check. The real verification is the mode-1
 testcase, which gates on exact 0.0:
 
 ```sh
-apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+apptainer run --bind $PWD:/work --pwd /work resimFoam.sif \
     bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 && COARSE=1 ./Allrun'
 ```
 
-Expect roughly 5 minutes and ~1 GB of scratch at `COARSE`.
+Expect roughly 5 minutes and ~1 GB of scratch at `COARSE`. Measured at 4 min 27 s
+on a 4-core workstation, verdict exact 0.0 on U/p/nut (pair + chain gates).
+
+**`run`, not `exec`.** Only `%runscript` sources the OpenFOAM environment, and
+`apptainer exec` bypasses it — every command below then dies immediately with
+`blockMesh not in PATH`.
+
+**Building from a tree you have worked in.** `%files` copies the build
+directory verbatim; there is no `.dockerignore` equivalent, and `%post` cleans
+up only *after* the copy. A development tree carrying `.claude/worktrees` (14 GB
+here) therefore fills `/tmp` and the build dies with `No space left on device`.
+Build from a fresh clone, or point the scratch elsewhere:
+`export APPTAINER_TMPDIR=/some/big/disk`.
 
 ### Strict-0 at production resolution, without the overnight wait
 
@@ -82,7 +94,7 @@ Expect roughly 5 minutes and ~1 GB of scratch at `COARSE`.
 dx=0.001. `TEND` shortens the *window* instead and leaves the mesh alone:
 
 ```sh
-apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+apptainer run --bind $PWD:/work --pwd /work resimFoam.sif \
     bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 && TEND=0.001 ./Allrun'
 ```
 
@@ -94,7 +106,7 @@ compares every step (see the `Allrun` header).
 ### The statistical campaign (modes 2 and 3)
 
 ```sh
-apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+apptainer run --bind $PWD:/work --pwd /work resimFoam.sif \
     bash -c 'cd tutorials/squareCylinderFace/validation-12s && COARSE=1 ./Allrun-campaign'
 ```
 
