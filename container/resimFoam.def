@@ -238,7 +238,9 @@ From: ubuntu:24.04
 
     Verifying an image
         apptainer test resimFoam.sif
-        apptainer exec --bind $PWD:/work --pwd /work resimFoam.sif \
+        apptainer run --bind $PWD:/work --pwd /work resimFoam.sif \
             bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 \
                      && COARSE=1 ./Allrun'
         The mode-1 testcase is the real check: it gates on exact 0.0.
+        `run`, NOT `exec`: only %runscript sources the OpenFOAM environment,
+        so `exec` fails immediately with "blockMesh not in PATH".
