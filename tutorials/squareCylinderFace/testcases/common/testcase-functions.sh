@@ -51,7 +51,7 @@ require_tools()   # require_tools tool [tool...]
     for t in "$@"
     do
         command -v "$t" >/dev/null \
-            || fail "$t not in PATH (source OpenFOAM v2512; ./Allwmake at repo root)"
+            || fail "$t not in PATH (source the OpenFOAM environment; ./Allwmake at repo root)"
     done
     # libresimFoam.so is loadable from any of OpenFOAM's lib dirs, all of which
     # sit on LD_LIBRARY_PATH.  A user build (./Allwmake) lands it in
