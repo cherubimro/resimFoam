@@ -21,25 +21,25 @@ pins only the metapackage names, so the image follows whatever the repository
 ships; cite the exact build string from the solver log header in any store
 provenance that matters.
 
-**v2606-image threading caveat (SST-SAS strict-0).** On this image the
-transported-turbulence (k-omega SST-SAS) strict-0 pair is exact 0.0 at
-`OMP_NUM_THREADS=1` but differs by 1 ULP at 2 band-adjacent cells (k/nut,
-step 3) at OMP=4; the same pair is exact at both widths on the native v2512
-build. OpenFOAM itself contains no OpenMP in any equation path (verified by
-inspection of both trees) — the mechanism is still under investigation; the
-active suspects are the compiler's code generation for resimFoam's own
-element-wise OpenMP regions (vector-body/scalar-remainder boundaries move
-with the chunk partition) and OpenBLAS thread gating inside the image.
-Measured width map on this image (same binaries, freshness-guarded pairs):
-OMP=1 and OMP=2 exact 0.0 (OpenBLAS serial); OMP=4 shows the 1-ULP
-divergence; **OMP=1 + OPENBLAS_NUM_THREADS=4 is exact 0.0 AND the fastest
-configuration measured** (pair legs ~2x faster than all-serial; end-to-end
-1505 s vs 1585 s for the native-v2512 OMP=4 reference — all of the speed
-lives in threaded OpenBLAS under sequential MUMPS, none in the solver-loop
-threads). Recommended operating point for TSG-class strict-0 on this image:
-`OMP_NUM_THREADS=1` + `OPENBLAS_NUM_THREADS=4` on BOTH pair members. Avoid
-`OMP_NUM_THREADS>=4` until the partition-boundary mechanism is closed;
-algebraic-LES strict-0 (sqc) and modes 2/3 are measured width-independent.
+**Threading note — a resolved false alarm, and a hardware lesson.** An
+intermittent 1-ULP divergence (k/nut, 2 band-adjacent cells) once observed
+in SST-SAS strict-0 pairs at `OMP_NUM_THREADS=4` on this image was traced,
+via known-answer memory testing, to a **flaky DRAM bit on the test
+workstation** (one 64-bit word flipping bit 5 at ~55% duty under load) —
+NOT to OpenMP, the compiler, OpenBLAS, or OpenFOAM (which contains no
+OpenMP in any equation path). The width correlation was a sampling
+coincidence: run-to-run wobble occurred at OMP=1 too. Replication on an
+ECC cluster node with the identical solver sources: 0 failures in 6 pairs,
+every iteration bit-identical on both members, ~480 memory-test passes
+clean. **All thread widths are strict-0-safe.** The recommended operating
+point stays `OMP_NUM_THREADS=1` + `OPENBLAS_NUM_THREADS=4` on both pair
+members purely as the measured speed optimum (pair legs ~2x faster than
+all-serial: the speed lives in threaded OpenBLAS under sequential MUMPS,
+none in the solver-loop threads).
+The durable lesson for bit-exact work on non-ECC hardware: a memory
+bit-flip can never forge a bit-equality, so strict-0 **PASS verdicts
+remain sound anywhere** — but an unexplained strict-0 FAIL on non-ECC
+hardware warrants replication on ECC hardware before blaming the code.
 
 Notes carried over from bringing it up (each was a real fix):
 
