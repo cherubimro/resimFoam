@@ -42,7 +42,15 @@ HERE=$(pwd)
 SIZE=${SIZE:-VERBATIM}
 [ "${COARSE:-0}" = 1 ] && SIZE=COARSE
 RESULTS=${RESULTS:-$HERE/results}
-M1_SLICE=${M1_SLICE:-6.0 6.4}
+# The mode-1 slice must lie INSIDE the window. Hardcoding "6.0 6.4" only ever
+# worked for the default [6,12]; any shorter window made stage 1 abort with
+# "M1_SLICE matched no frames". Derive it instead: the first 1/15th of the
+# window, which reproduces 6.0-6.4 exactly for the default and stays valid for
+# any other.
+WIN_START=${WIN_START:-6}
+WIN_END=${WIN_END:-12}
+M1_SLICE=${M1_SLICE:-$(awk -v a="$WIN_START" -v b="$WIN_END" \
+    'BEGIN{printf "%g %g", a, a+(b-a)/15}')}
 
 say() { echo "[campaign $(date +%F_%T)] $*"; }
 
