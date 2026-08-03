@@ -137,7 +137,12 @@ echo "[0/6] 12 s statistical validation  MODE=$MODE SIZE=$SIZE window=[$WIN_STAR
 require_tools blockMesh pimpleFoam pimpleFoamPrecise resimInit resimCompare
 [ "$MODE" = 2 ] && require_tools resimPotential resimQuantize
 [ "$MODE" = 3 ] && require_tools resimQuantize resimStatic
-command -v gnuplot >/dev/null 2>&1 || echo "  WARN: gnuplot not found -- .dat written, plots skipped"
+# mirror stage [5/6]'s backend chain: matplotlib | xmgrace | gnuplot.  Warning
+# on gnuplot alone told container users (matplotlib, no gnuplot) plots were
+# skipped while the figures were in fact produced.
+{ command -v python3 >/dev/null 2>&1 && python3 -c 'import numpy, matplotlib' 2>/dev/null; } \
+    || command -v xmgrace >/dev/null 2>&1 || command -v gnuplot >/dev/null 2>&1 \
+    || echo "  WARN: no plotter (matplotlib/xmgrace/gnuplot) -- .dat written, plots skipped"
 rm -rf "$RUN"; mkdir -p "$RUN"/validation "$RUN"/plots
 select_size "12 s source: ~day (COARSE) to weeks (VERBATIM)" "tens of GB"
 
