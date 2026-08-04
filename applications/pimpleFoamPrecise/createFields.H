@@ -79,7 +79,7 @@ autoPtr<incompressible::turbulenceModel> turbulence
     incompressible::turbulenceModel::New(U, phi, laminarTransport)
 );
 
-// Persistent HbyA field for function object access (e.g. spaceTimeWindowExtract).
+// Persistent HbyA field for function object access (e.g. resimExtract).
 // The intermediate velocity u* is updated each PIMPLE iteration in pEqn.H.
 volVectorField HbyA_stored
 (

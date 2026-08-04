@@ -878,7 +878,7 @@ int main(int argc, char *argv[])
                 const dictionary& funcDict =
                     runTime.controlDict().subDict("functions");
 
-                // Find the spaceTimeWindowExtract function object entry
+                // Find the resimExtract function object entry
                 bool foundExtractFO = false;
                 for (const entry& e : funcDict)
                 {
@@ -886,7 +886,7 @@ int main(int argc, char *argv[])
                     const dictionary& foDict = e.dict();
                     if (
                         foDict.getOrDefault<word>("type", "")
-                     != "spaceTimeWindowExtract"
+                     != "resimExtract"
                     )
                     {
                         continue;
@@ -1278,7 +1278,7 @@ int main(int argc, char *argv[])
                 if (!foundExtractFO)
                 {
                     WarningInFunction
-                        << "No spaceTimeWindowExtract function object"
+                        << "No resimExtract function object"
                         << " with extractGhostCells=true found in"
                         << " controlDict." << nl
                         << "Per-iteration ghost writing disabled."
