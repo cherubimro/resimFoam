@@ -156,7 +156,7 @@ before U/p = transported-state closure gap.
 | name | value here | meaning | when to change |
 |---|---|---|---|
 | `type` | resimExtract | the packaged extraction FO (needs `libs ("libresimFoam.so")` on non-linking solvers) | never |
-| `cylinder` | ((0 0 0.075) (0 0 0.32) 0.08) | axis endpoints + radius of the extraction cylinder (extend feature; stored as cylinderPoint1/2+cylinderRadius in the metadata, parsed back by resimInit) | move the window (revalidate!) |
+| `cylinder` | ((0 0 0.075) (0 0 0.32) 0.08) | axis endpoints + radius of the extraction cylinder (stored as cylinderPoint1/2+cylinderRadius in the metadata, parsed back by resimInit) | move the window (revalidate!) |
 | `fields` | (U p k omega nut) | per-frame band+face fields; nut added to the tutorial set (its recompute stencil does not close at the band edge), k/omega are the SST-SAS prognostic pair | follow the turbulence model |
 | `extractGhostCells` / `nGhostLayers` | true / 3 | ghost band store; 3 fully-constrained layers is the measured bit-exact floor | never below 3 for strict-0 |
 | `extractWallDist` | true (default follows extractGhostCells) | one-time frozen wall-distance store `yWall`+`yWallCells` (source y at every window cell, 12 B/cell) — consumed by the subset's `sourceWallDist` | never off for SST-family strict-0 |

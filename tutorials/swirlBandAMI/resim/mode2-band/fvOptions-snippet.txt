@@ -1,4 +1,4 @@
-// resimFoamSwirl — MODE-2 (band) re-simulation fvOptions for the window case.
+// swirlBandAMI — MODE-2 (band) re-simulation fvOptions for the window case.
 // Band zone "ghostCells" is created by resimInit -ghostCells -nGhostLayers 3.
 // SST-SAS: k and omega join U/p as constrained fields (prognostic pair).
 

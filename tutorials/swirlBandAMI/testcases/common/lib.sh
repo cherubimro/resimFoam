@@ -35,7 +35,7 @@ time_name() {
 
 # ---------------------------------------------------------- tool checks ----
 require_tools() {
-    command -v pimpleFoam  >/dev/null || fail "pimpleFoam not in PATH (source the OpenFOAM environment, v2512 or newer)"
+    command -v pimpleFoam  >/dev/null || fail "pimpleFoam not in PATH (source the OpenFOAM environment)"
     command -v resimInit   >/dev/null || fail "resimInit not built (./Allwmake at the resimFoam repo root)"
     command -v resimCompare >/dev/null || fail "resimCompare not built (./Allwmake at the resimFoam repo root)"
     # libresimFoam.so is loadable from any of OpenFOAM's lib dirs, all of which

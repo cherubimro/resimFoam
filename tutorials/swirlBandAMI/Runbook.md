@@ -1,4 +1,4 @@
-# resimFoamSwirl — Runbook
+# swirlBandAMI — TSG Runbook
 
 TSG (Timisoara Swirl Generator) cylindrical-window extraction and re-simulation
 with resimFoam, modes 2 (band) and 3 (face). Validation targets: Bosioc LDV
@@ -20,8 +20,8 @@ stress-test uses the downstream disc). Store ≈ 34 GB at every-step post-transi
 from t=2) ride along — the source validates itself against Bosioc/Petit/Bergman.
 
 STATUS NOTE: the current campaign's source run uses the research-tree library
-with an equivalent box window — the store format is identical; resimFoamSwirl
-consumes it directly.
+with an equivalent box window — the store format is identical; this campaign
+kit consumes it directly.
 
 ## 2. Window cases (resimInit)
 A. **Salehi window** (headline; cone→outlet, ~690k cells): mesh z 0.075→0.4215.

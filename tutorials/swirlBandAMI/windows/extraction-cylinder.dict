@@ -1,4 +1,4 @@
-// resimFoamSwirl — extraction FO for the TSG cylindrical window (BOTH resims
+// swirlBandAMI — extraction FO for the TSG cylindrical window (BOTH resims
 // feed from this ONE store: the upstream disc data is shared; see Runbook §1).
 // Equivalent to the box extraction currently running (wall-bounded slab), but
 // stated as the cylinder it is. Axis = machine axis (z); R chosen > cone wall

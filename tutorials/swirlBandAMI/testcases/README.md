@@ -2,9 +2,9 @@
 
 Three self-contained test cases for the resimFoam TSG (Timisoara Swirl
 Generator) exemplification: k-omega SST-SAS on the full 2.7M-cell TSG
-machine, CYLINDRICAL extraction window (the extend-branch feature:
-`cylinder (p1 p2 R)` in the FO, `cylinderPoint1/cylinderPoint2/
-cylinderRadius` in the metadata, resimInit's cylinder region parsing) over
+machine, CYLINDRICAL extraction window (`cylinder (p1 p2 R)` in the FO,
+`cylinderPoint1/cylinderPoint2/cylinderRadius` in the metadata, resimInit's
+cylinder region parsing) over
 the draft-tube cone slab z in [0.075, 0.32], R 0.08 — the production
 two-disc window containing every LDV/probe validation station. Extraction
 runs at the production-heritage FIXED deltaT 1.2e-4 (adjustTimeStep no).

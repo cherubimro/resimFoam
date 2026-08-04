@@ -1,4 +1,4 @@
-// resimFoamSwirl — MODE-3 (face) re-simulation BC entries for the window case
+// swirlBandAMI — MODE-3 (face) re-simulation BC entries for the window case
 // (patch: oldInternalFaces, created by resimInit). Validated knob lineage:
 // sqc campaign (fieldTableName + cubic Catmull-Rom + gradient arm). k/omega BC arm is
 // UNRESOLVED by design: sqc's value-only U also 'should have worked' and

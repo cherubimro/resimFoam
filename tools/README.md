@@ -58,7 +58,7 @@ configured with `fieldTableName HbyA` never reads the U table, and a sweep that
 quantizes U then only measures the tolerance of the fields that WERE read.
 Verify the consumed table names from the BC dicts before any sweep.
 
-**Transported-turbulence stores (k, omega — extend branch, SST-SAS):** floors are
+**Transported-turbulence stores (k, omega — SST-SAS):** floors are
 campaign-pending; see `tutorials/swirlBandAMI/quantization/PLAN.md`. Expect
 log-domain quantization to matter (k, omega span decades) and static means to
 fail in precessing flows.
