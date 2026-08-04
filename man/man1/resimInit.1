@@ -34,7 +34,7 @@ physical property files copied from the source
 (turbulenceProperties, transportProperties, ...);
 .IP \(bu 3
 the subset mesh (recreated from the source mesh for parallel extraction
-or ghost mode; reused as written for serial extraction), with the window
+or band mode; reused as written for serial extraction), with the window
 rim collected in the
 .B oldInternalFaces
 patch;
@@ -179,15 +179,15 @@ effectively pure Sommerfeld) for strongly swirling flows, where a small
 lInf drains angular momentum.
 .TP
 .B \-ghostCells
-Include ghost cells outside the extraction boundary (mode 1 / mode 2).
-Ghost cells are overwritten from extracted data each timestep,
+Include band cells outside the extraction boundary (mode 1 / mode 2).
+Band cells are overwritten from extracted data each timestep,
 preserving the internal FVM stencil at the original boundary; the outer
 rim BC is zeroGradient and never active. Incompatible with
 .BR \-mode3BC .
 .TP
 .BI \-nGhostLayers " N"
-Number of ghost cell layers (default: from the extraction metadata,
-else 1). Use 2 for correct turbulence stress gradients at ghost cells;
+Number of band cell layers (default: from the extraction metadata,
+else 1). Use 2 for correct turbulence stress gradients at band cells;
 3 is the measured minimum for bit\-exact algebraic\-LES replay.
 .TP
 .BI \-refineLevel " N"
@@ -208,20 +208,20 @@ for the full list.
 .SH REPLAY MODES
 .TP
 .B mode 1 (strict\-0)
-Ghost band replay with the
+Cell-layers band replay with the
 .BR pimpleFoamPrecise (1)
 direct solver; bit\-exact against the source. Initialize with
 .BR "\-ghostCells \-nGhostLayers 3" .
 See tutorials/squareCylinderFace/resim/mode1\-ghost/strict0\-recipe.md.
 .TP
 .B mode 2 (band + sponge)
-Ghost band on stock pimpleFoam driven by the resimBandConstraint
+Cell-layers band on stock pimpleFoam driven by the resimBandConstraint
 fvOptions. Initialize with
 .BR \-ghostCells ;
 add the shipped fvOptions snippet.
 .TP
 .B mode 3 (rim BCs)
-Mixed rim boundary conditions, no ghost band. Initialize with
+Mixed rim boundary conditions, no cell-layers band. Initialize with
 .BR "\-mode3BC \-lInf <L>" .
 .SH EXAMPLES
 Mode\-3 window from a serial extraction store, square\-cylinder tutorial:
@@ -233,7 +233,7 @@ Mode\-3 window from a serial extraction store, square\-cylinder tutorial:
     pimpleFoam
 .fi
 .PP
-Mode\-2 ghost band window:
+Mode\-2 cell-layers band window:
 .PP
 .nf
     resimInit \-sourceCase ../source \-ghostCells \-nGhostLayers 3 \e

@@ -41,7 +41,7 @@ Apply least-squares mass flux correction to boundaryData velocity
 Directory containing extracted data (default: current dir)
 .TP
 \fB\-ghostCells\fR
-Include ghost cells outside extraction boundary. Ghost cells are overwritten
+Include band cells outside extraction boundary. Band cells are overwritten
 from extracted data each timestep, preserving the internal FVM stencil at the
 original boundary.
 .TP
@@ -66,8 +66,8 @@ resimPressure (Robin, fluxMagnitude blending with gradp). Requires -lInf. The
 store must contain gradU and gradp tables.
 .TP
 \fB\-nGhostLayers\fR \fIN\fR
-Number of ghost cell layers (default: from extraction metadata, or 1). Use 2
-for correct turbulence stress gradients at ghost cells.
+Number of band cell layers (default: from extraction metadata, or 1). Use 2
+for correct turbulence stress gradients at band cells.
 .TP
 \fB\-outletDirection\fR \fIvector\fR
 Normal direction for outlet patch (e.g., "(1 0 0)" for +x)

@@ -1,6 +1,6 @@
 # tsg-mode3-shell — rim mixed BCs on the TSG cylinder-window shell
 
-Mode-3 window re-simulation: no ghost band — the flow is driven purely
+Mode-3 window re-simulation: no cell-layers band — the flow is driven purely
 through mixed data BCs on the window shell. For the TSG wall-bounded
 cylinder slab the shell = the two discs (`oldInternalFaces`, ~12.7k faces);
 the lateral boundary is the physical cone wall (preserved source patches).

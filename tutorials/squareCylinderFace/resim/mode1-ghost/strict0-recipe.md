@@ -8,7 +8,7 @@ needs PETSc — set `PETSC_DIR`/`PETSC_ARCH` if not at the defaults in
 
 ## Minimal store (measured law)
 
-**{U, p, nut} × 3 pinned ghost layers** is the minimal bit-exact store for
+**{U, p, nut} × 3 pinned band layers** is the minimal bit-exact store for
 algebraic LES, together with the band-face flux convention (`g3FluxReset`).
 A stored field is redundant iff its recomputation stencil closes within the
 pinned layers:

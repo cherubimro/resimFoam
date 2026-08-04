@@ -1,6 +1,6 @@
-# sqc-mode2-band — ghost band + sponge blending (fvOptions row constraints)
+# sqc-mode2-band — cell-layers band + sponge blending (fvOptions row constraints)
 
-Mode 2 drives the replay from a 3-layer ghost-cell band around the window:
+Mode 2 drives the replay from a 3-layer band-cell band around the window:
 `resimBandConstraint` fvOptions replace the band matrix rows each solve with
 
 ```
@@ -18,7 +18,7 @@ values, copied verbatim by Allrun).
 
 ```
 extraction/source        stock pimpleFoam 0 -> 0.03 s; resimExtract box
-                         window 0.02 -> 0.03 (3 ghost layers, gradients);
+                         window 0.02 -> 0.03 (3 band layers, gradients);
                          probe stations for validation
 extraction/store         the written 4D store (~101 band frames)
 resimulation/subset      resimInit -ghostCells -nGhostLayers 3; window start
@@ -46,9 +46,9 @@ warning.  The shipped `pimpleFoamPrecise` carries the one-line
 `fvOptions.constrain(pEqn)` in its pEqn, which this testcase runs, and the
 verdict *requires* construction evidence for BOTH `ghostU` and `ghostP`.
 
-Note: on a mesh carrying a `ghostCells` cellZone (any resimInit ghost
+Note: on a mesh carrying a `ghostCells` cellZone (any resimInit band
 subset), `pimpleFoamPrecise` additionally performs its built-in per-step
-ghost-band overwrite from the case-local store (all its PIMPLE g3/direct
+cell-layers-band overwrite from the case-local store (all its PIMPLE g3/direct
 flags default off, see the mode-1 README for that table).  Band overwrite +
 constraint rows is the shipped band+p replay behaviour; on stock `pimpleFoam`
 you get constraint rows (U only) with no overwrite.
@@ -62,7 +62,7 @@ you get constraint rows (U only) with no overwrite.
   * `Selecting finite volume options type vectorResimBandConstraint`
   * `Selecting finite volume options type scalarResimBandConstraint`
   * `Source: ghostU` and `Source: ghostP`
-  * `ResimBandConstraint: read N ghost cell mappings from ...`
+  * `ResimBandConstraint: read N band cell mappings from ...`
   * `ResimBandConstraint: sponge ENABLED, thickness = ...`
 * `resimCompare -zones` (window vs the source trajectory through
   `sourceCellMap`) runs clean and its per-zone numbers are printed: band
@@ -90,7 +90,7 @@ table — mode-2-relevant rows first:
 | `type` / `libs` | word/list | — | `resimExtract` / `(resimFoam)` | never |
 | `box` | two points | REQUIRED | extraction window corners | window placement |
 | `outputDir` | fileName | REQUIRED | store directory (case-relative) | here `../store` |
-| `fields` | wordList | REQUIRED | rim-face tables AND per-step ghost-band values | `(U p nut)` |
+| `fields` | wordList | REQUIRED | rim-face tables AND per-step cell-layers-band values | `(U p nut)` |
 | `extractGhostCells` | bool | false | write the band store `ghostCells/` (frames + `sourceGhostCells` + geometry) | **true — mode 2 lives on this** |
 | `nGhostLayers` | label | 1 | band thickness | 3 (2 minimum for correct turbulence stress gradients; 3 = strict-0 grade) |
 | `initialFields` | wordList | empty | serial-run volume IC snapshot | `(U p nut)` |
@@ -120,7 +120,7 @@ tool).  Mode-2-relevant semantics:
   and the `ghostCellMap`/`sourceCellMap` label lists.
 * `-nGhostLayers 3` — must match the extraction.
 * Incompatible with `-mode3BC`/`-preciseBC`/`-inletOutletBC` (rim BCs are
-  zeroGradient in ghost mode; the band carries the data).
+  zeroGradient in band mode; the band carries the data).
 * `-refineLevel`/`-coarsenLevel` work in mode 2 (the band constraint
   interpolates spatially through `ghostCellMap`); `-correctMassFlux`,
   `-outletDirection`, `-outletFraction` are face-mode options, unused here.
@@ -170,7 +170,7 @@ the base-class `- selecting cells using cellZones ghostCells` line.
 The replay runs `pimpleFoamPrecise` with an **empty PIMPLE flag set** (all
 g3/direct/krylov flags at their false defaults — resimInit copies the source
 fvSolution and adds `pRefPoint` at the window centre).  What remains active
-on a ghost-zone mesh, with defaults:
+on a band-zone mesh, with defaults:
 
 | flag | default | effect in mode 2 |
 |---|---|---|
@@ -198,7 +198,7 @@ nut: band 0/14800 differing (max|diff| = 0)   interior max|diff| = 7.26e-8
 ```
 
 The band is exactly 0 because `pimpleFoamPrecise` hard-overwrites the band
-from the store at each step end (built-in ghost machinery) on top of the
+from the store at each step end (built-in band machinery) on top of the
 sponge-blended constraint rows; the interior is free and drifts at the
 1e-4/1e-3 level over this 0.01 s window.  Probe |U| RMS matches the source
 within a few percent at all three stations on the smoke window.

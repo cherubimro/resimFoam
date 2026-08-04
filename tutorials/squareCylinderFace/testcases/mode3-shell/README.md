@@ -1,4 +1,4 @@
-# sqc-mode3-shell — mixed rim boundary conditions (no ghost band)
+# sqc-mode3-shell — mixed rim boundary conditions (no cell-layers band)
 
 Mode 3 re-simulates the window with **boundary conditions on the rim only**
 (`oldInternalFaces` patch): an advective, non-reflecting value table for U
@@ -81,7 +81,7 @@ only).
   source means, and replay p fluctuation RMS below 0.05 — both sized to fail
   on the walled-rim signature above while passing the healthy replay by two
   orders of margin.  No `sourceCellMap` exists for a face-mode window
-  (`resimCompare` needs a ghost-mode store), so field-level comparison is by
+  (`resimCompare` needs a band-mode store), so field-level comparison is by
   probes; on long windows compare RMS/means/spectra, not trajectories
   (phase decorrelates over a few shedding cycles — Runbook section 4).
 

@@ -5,7 +5,7 @@ resimPotential \- part of \fBresimFoam\fR (4D simulation-window reconstruction, 
 \fBresimPotential\fR [\fIOPTIONS\fR]
 .SH "DESCRIPTION"
 .nf
-Discrete vector-potential codec for the mode-2 ghost-band velocity
+Discrete vector-potential codec for the mode-2 cell-layers-band velocity
 of a resimFoam store.  Builds the band chain complex (d2.d1 = 0),
 fits curl A = phi* per frame by LSQR (min-norm gauge), quantizes A
 block-floating-point, and reconstructs the band U = curl A by

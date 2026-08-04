@@ -21,7 +21,7 @@ PETSc/MUMPS direct solves
 including reduced subset\-size systems whose factorization trees match
 the subset run bitwise;
 .IP \(bu 3
-implements the G3 ghost\-band dump/replay machinery that makes a window
+implements the G3 cell\-layers\-band dump/replay machinery that makes a window
 re\-simulation reproduce the source trajectory to max |diff| = 0.0 in
 double precision.
 .PP
@@ -59,12 +59,12 @@ All flags default to false / empty unless stated.
 .BI ghostPerIterationDir " path"
 Source side: path to the subset store's ghostCells directory
 (e.g. "../<subset>/constant/boundaryData/ghostCells"). Enables
-ghost\-band dump writing; the solver reads sourceGhostCells from that
+cell\-layers\-band dump writing; the solver reads sourceGhostCells from that
 directory or computes the band from the controlDict extraction
 function object (box + nGhostLayers).
 .TP
 .B g3OnlyDump
-Dump ONLY the converged end\-of\-step ghost state, at the top\-level
+Dump ONLY the converged end\-of\-step band state, at the top\-level
 <time>/ directory (no pimple_<N> subdirectories). Both the pinned
 source re\-run and the subset then read the same G3 state at every
 outer iteration \(em fixed\-point identity instead of trajectory
@@ -81,8 +81,8 @@ directSolver.
 .B sourceGhostDirichlet
 Source re\-run only (requires
 .B directSolver
-and no ghost zone of its own): pin the sourceGhostCells as Dirichlet
-rows in the direct solver, reading ghost data from the store. The
+and no band zone of its own): pin the sourceGhostCells as Dirichlet
+rows in the direct solver, reading band data from the store. The
 interior then reproduces the subset's direct solve exactly.
 .TP
 .B restoreNonSubset
@@ -100,14 +100,14 @@ HbyA/rAU/nut. Together with 3 pinned layers this gives the minimal
 bit\-exact store {U, p, nut} for algebraic LES.
 .TP
 .B g3Congruent
-Source re\-run: keep branch\-1 (subset\-identical assembly, ghost
+Source re\-run: keep branch\-1 (subset\-identical assembly, band
 handling, write\-backs) but swap the solves to the reduced
 subset\-size systems so the MUMPS factorization trees match bitwise.
 The exterior is advanced iteratively after each swap and the ROI is
 re\-imposed.
 .TP
 .B perIterationGhost
-Subset side (ghost mode): read ghost data from pimple_<N>/
+Subset side (band mode): read band data from pimple_<N>/
 subdirectories, one per PIMPLE outer iteration, instead of the
 end\-of\-step state.
 .RB ( perIterationGhostInterval
@@ -252,7 +252,7 @@ nGhostLayers 3.
 2. Subset build:
 .B "resimInit \-sourceCase ../<source> \-ghostCells \-nGhostLayers 3 \-overwrite"
 (keep timeFormat general; startTime = one deltaT before the first
-ghost frame).
+band frame).
 .PP
 3. Congruent pair, both serial with pimpleFoamPrecise: the subset runs
 directSolver true; sourceGhostDirichlet true; g3FluxReset true;

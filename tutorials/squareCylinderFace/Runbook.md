@@ -34,7 +34,7 @@ For a quick functional test shorten the run: `endTime 0.3;`, extraction
 `timeStart 0.2; timeEnd 0.3;`.
 
 The extraction writes into `outputDir` (default `../sqc-subset`): rim-face
-tables (`boundaryData/oldInternalFaces/`), the ghost band store
+tables (`boundaryData/oldInternalFaces/`), the cell-layers band store
 (`boundaryData/ghostCells/`), gradients, initial fields and geometry/maps.
 
 ## 2. Build the subset case

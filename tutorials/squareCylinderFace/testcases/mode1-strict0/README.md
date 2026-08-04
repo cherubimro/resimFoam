@@ -11,9 +11,9 @@ HANDLING, THREADING, PAIR STATE LAW).
 
 ```
 extraction/dump          DUMP member: pimpleFoamPrecise, iterative solvers,
-                         resimExtract FO (3 ghost layers) + g3OnlyDump
+                         resimExtract FO (3 band layers) + g3OnlyDump
                          per-step converged band frames -> the subset store
-resimulation/subset      SUBSET member: resimInit ghost subset; exact MUMPS
+resimulation/subset      SUBSET member: resimInit band subset; exact MUMPS
                          direct solves; band pinned as Dirichlet rows;
                          g3FluxReset band-face flux closure
 validation/rerun         congruent SOURCE RE-RUN member: g3Congruent reduced
@@ -97,9 +97,9 @@ sed (endTime/window/box/outputDir/application).  Every key the FO reads:
 | `libs` | list | — | `(resimFoam)` — loads the library | never |
 | `box` | two points | REQUIRED | axis-aligned extraction window corners | move/resize the window; this testcase: `(0.15 -0.075 0.12)-(0.30 0.075 0.27)` |
 | `outputDir` | fileName | REQUIRED | store/case dir the extraction writes (relative to the case) | here `../../resimulation/subset` so the store *is* the future subset case |
-| `fields` | wordList | REQUIRED | rim-face tables + per-step ghost-band values | `(U p nut)` — the strict-0 minimal set for algebraic LES |
+| `fields` | wordList | REQUIRED | rim-face tables + per-step cell-layers-band values | `(U p nut)` — the strict-0 minimal set for algebraic LES |
 | `initialFields` | wordList | empty | volume IC snapshot (serial runs; written at the 3rd execute) | `(U p nut)`; resimInit re-extracts ICs from the source anyway |
-| `extractGhostCells` | bool | false | write the ghost band store (`ghostCells/`) | **true** for modes 1-2 |
+| `extractGhostCells` | bool | false | write the cell-layers band store (`ghostCells/`) | **true** for modes 1-2 |
 | `nGhostLayers` | label | 1 | band thickness in cell layers | **3** = measured strict-0 minimum for {U,p,nut}; 2 needs the 9-scalar store |
 | `extractGradients` | bool | false | scalar normal-gradient tables (`gradp`) | mode-3 only; harmless here (inherited from the shared dict) |
 | `gradientFields` | wordList | REQUIRED if above | scalars to write `grad<f>` for | `(p)` |
@@ -123,7 +123,7 @@ Behavioural notes (measured in code):
   `ghostInteriorFaceCentres/Sf`, `oldInternalFaces/points`,
   `extractionMetadata`) are written at the **first execute**, i.e. after step
   1 — hence the seeding pass.
-* Band frames `ghostCells/<time>/` carry the `fields` list at the ghost cells
+* Band frames `ghostCells/<time>/` carry the `fields` list at the band cells
   plus `phi`; the solver-side dump adds `HbyA`, `rAU`, `U_predicted` (see
   `dumpAuxiliaryGhostFields`).
 
@@ -139,21 +139,21 @@ D = dump member, S = subset, R = re-run.
 | `nOuterCorrectors` | label | (pimple) | PIMPLE outer iterations | 3 on all members (recipe; with directSolver extra outers are redundant — the solver warns) |
 | `pRefPoint` / `pRefValue` | point/scalar | — | pressure reference (rim BCs fix no level in the subset) | `(0.225 0 0.195)` / 0 on D,S,R = the window centre the FO enforces |
 | `ghostPerIterationDir` | fileName | "" | path to the store's `ghostCells/`; enables band dump writing (source side) / locates the store (R) | D,R: `../../resimulation/subset/...`; S: `../subset/...` (self, evrika convention) |
-| `g3OnlyDump` | bool | false | dump ONLY the converged end-of-step ghost state at top-level `<time>/` (no `pimple_<N>/` subdirs); both readers then consume the same fixed-point state | D true (writer), S true (reader convention) |
+| `g3OnlyDump` | bool | false | dump ONLY the converged end-of-step band state at top-level `<time>/` (no `pimple_<N>/` subdirs); both readers then consume the same fixed-point state | D true (writer), S true (reader convention) |
 | `directSolver` | bool | false | replace iterative solves with exact PETSc/MUMPS direct solves | D false, S true, R true |
 | `sourceGhostDirichlet` | bool | false | pin the sourceGhostCells as Dirichlet rows in the direct solve, band read from the store | S true, R true |
 | `restoreNonSubset` | bool | false | restore exterior cells to pre-solve values after the MUMPS overwrite (re-run convention: reduced solve = post-processing, no feedback) | true on all members |
 | `g3FluxReset` | bool | false | variant-C closure: reset band-internal face fluxes from the pinned band velocities before every momentum assembly — makes {U,p,nut}x3 layers sufficient without storing HbyA/rAU | S true, R true |
 | `g3Congruent` | bool | false | re-run: branch-1 subset-identical assembly + solves swapped to reduced subset-size systems (factorization trees match bitwise); iterative exterior + ROI re-imposition | R true only |
 | `g3SourceReduced` | bool | false | older variant of the above: only the pressure solve reduced | off (superseded by g3Congruent) |
-| `perIterationGhost` | bool | false | subset reads `pimple_<N>/` per-outer-iteration ghost dirs instead of end-of-step state | false (g3OnlyDump flow) |
+| `perIterationGhost` | bool | false | subset reads `pimple_<N>/` per-outer-iteration band dirs instead of end-of-step state | false (g3OnlyDump flow) |
 | `perIterationGhostInterval` | label | 1 | write/read every N-th step only (sparse store) | 1; >1 requires time interpolation |
 | `ghostTimeInterpolation` | word | exact | `exact` = per-step overwrite; any other value enables 4-point Catmull-Rom (fallback linear) band interpolation between sparse dumps | exact (bit-exact path) |
 | `useAuxiliaryGhostFields` | bool | true | read solver-dumped `HbyA`/`rAU`/`U_predicted` band files; silently skipped when absent | default (files present) |
 | `dumpAuxiliaryGhostFields` | bool | true | dump side: also write `HbyA`/`rAU`/`U_predicted` (~2.4x store size) | default; set false + rely on g3FluxReset to trim the store (see recipe "minimal store") |
 | `bitExactGhostOverwrite` | bool | true | gate the aux-field overwrite/dump paths for the bit-exact flow | default true |
-| `adjustGhostFlux` | bool | false | rescale outflow OIF flux to zero net after interpolated ghost overwrite (mass fix for sparse stores) | false (exact store) |
-| `ghostRAUFromInterior` | bool | false | heal single-layer ghost rAU from interior neighbours (mode-3-style single layer) | false (3 layers) |
+| `adjustGhostFlux` | bool | false | rescale outflow OIF flux to zero net after interpolated band overwrite (mass fix for sparse stores) | false (exact store) |
+| `ghostRAUFromInterior` | bool | false | heal single-layer band rAU from interior neighbours (mode-3-style single layer) | false (3 layers) |
 | `ghostSponge` | bool | false | solver-side partial-Dirichlet band overwrite with distance-ramped weights (distinct from the fvOptions sponge) | false — any sponge breaks bit-exactness |
 | `ghostSpongeThickness` | scalar | 0.010 | sponge ramp cap (m) | n/a here |
 | `ghostSpongeProfile` | word | cubicHermite | ramp shape: `linear`, `cubicHermite`, `sinSq` | n/a |
@@ -161,7 +161,7 @@ D = dump member, S = subset, R = re-run.
 | `ghostSingleLayerSponge` | bool | false | uniform weight for 1-layer bands | n/a |
 | `directFactorReuse` | bool | true | reuse MUMPS factors when the candidate matrix is bitwise (memcmp) identical (2nd corrector): 9 → 6 factorizations/step, output unchanged by construction | default true |
 | `directSolverCensus` | bool | false | print per-call `MUMPS[<tag>] factor+solve/reused factor` census lines (~10 lines/step) | off; enable when auditing reuse |
-| `krylovGhostExtract` | bool | false | experimental manual-PCG ghost extraction path | false (recipe) |
+| `krylovGhostExtract` | bool | false | experimental manual-PCG band extraction path | false (recipe) |
 | `krylovGhostInject` | bool | false | experimental Krylov replay/injection | false |
 | `krylovDIC` | bool | false | DIC preconditioner in the manual Krylov path (p) | false |
 | `krylovDILU` | bool | false | DILU preconditioner in the manual Krylov path (U) | false |
@@ -169,9 +169,9 @@ D = dump member, S = subset, R = re-run.
 | `krylovTolerance` | scalar | 1e-06 | manual-Krylov absolute tolerance | n/a while krylov* false |
 | `krylovRelTol` | scalar | 0 | manual-Krylov relative tolerance | n/a |
 | `krylovMaxIter` | label | 20000 | manual-Krylov iteration cap | n/a |
-| `canonicalAssembly` | bool | false | ghost-only matrix extraction with canonical diagonal/source computation | false (recipe) |
+| `canonicalAssembly` | bool | false | band-only matrix extraction with canonical diagonal/source computation | false (recipe) |
 | `g3ProbeCell` | label | -1 | print p/U at one interior cell per PIMPLE phase (17 digits) — divergence localizer | set a cell id when hunting a first-diff |
-| `g3ProbeGhost` | label | -1 | same for a ghost cell (p/Ux/HbyA/rAU) | debugging |
+| `g3ProbeGhost` | label | -1 | same for a band cell (p/Ux/HbyA/rAU) | debugging |
 | `maxCo`, `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff`, `maxDeltaT` | scalar | 0.8/0.02/1.0/GREAT | standard LTS keys (only with LTS ddt) | unused (fixed deltaT) |
 
 Failure handling (from the man page): a failed direct solve (KSP diverged;
@@ -190,7 +190,7 @@ This testcase runs:
 | `-extractDir` | dir | cwd | the store directory to convert into a case | run inside the store instead |
 | `-overwrite` | — | off | overwrite existing files | always in scripts |
 | `-initialFields` | wordList | boundaryData fields | volume ICs extracted from the source at the derived start time | `"(U p nut)"` |
-| `-ghostCells` | — | off | ghost-band subset: recreate the subset mesh with the band, write `ghostCells` cellZone + `ghostCellMap`/`sourceCellMap` | **required for modes 1-2**; incompatible with `-mode3BC` |
+| `-ghostCells` | — | off | cell-layers-band subset: recreate the subset mesh with the band, write `ghostCells` cellZone + `ghostCellMap`/`sourceCellMap` | **required for modes 1-2**; incompatible with `-mode3BC` |
 | `-nGhostLayers` | N | metadata (else 1) | band thickness | 3 (strict-0 minimum) |
 | `-mode3BC` | — | off | write the production mode-3 rim BCs | not in mode 1 |
 | `-lInf` | scalar | — | mode-3 advective relaxation length (REQUIRED with `-mode3BC`) | n/a here |
@@ -210,7 +210,7 @@ resimInit copies the dump's fvSolution, so the subset would inherit
 
 ## 4. What is *not* configurable here
 
-The subset outer-rim BCs in ghost mode are plain `zeroGradient` written by
+The subset outer-rim BCs in band mode are plain `zeroGradient` written by
 resimInit (the band, not the rim, carries the information), so mode 1 has no
 resim* boundary-condition dictionary and no fvOptions — configuration lives
 entirely in the extraction FO + the three PIMPLE fragments + resimInit flags.

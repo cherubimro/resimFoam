@@ -19,8 +19,8 @@ touches the repo — it goes to `$TSG_RIG`.
 
 | mode | drives the window by | solver (window) | rotor (source) | verdict |
 |---|---|---|---|---|
-| [mode1-strict0](mode1-strict0/) | 3-layer ghost band, reduced MUMPS direct solves, congruent pair | pimpleFoamPrecise (PETSc+MUMPS) | FROZEN (static congruence) | resimCompare -chain HARD gate: exact 0.0 — PASSES (first SST-SAS strict-0 pair, fresh end-to-end gate 2026-07-25: the wall-distance-shadowing blocker is closed by `sourceWallDist`; see mode1-strict0/README RESOLVED and the binary-image congruence law) |
-| [mode2-band](mode2-band/) | 3-layer ghost band + sponge via fvOptions constraints (U p k omega) | pimpleFoamPrecise (p-band needs constrain(pEqn); stock lacks it) | spinning (sliding AMI) | activation proof + resimCompare -zones rms report |
+| [mode1-strict0](mode1-strict0/) | 3-cell-layer band, reduced MUMPS direct solves, congruent pair | pimpleFoamPrecise (PETSc+MUMPS) | FROZEN (static congruence) | resimCompare -chain HARD gate: exact 0.0 — PASSES (first SST-SAS strict-0 pair, fresh end-to-end gate 2026-07-25: the wall-distance-shadowing blocker is closed by `sourceWallDist`; see mode1-strict0/README RESOLVED and the binary-image congruence law) |
+| [mode2-band](mode2-band/) | 3-cell-layer band + sponge via fvOptions constraints (U p k omega) | pimpleFoamPrecise (p-band needs constrain(pEqn); stock lacks it) | spinning (sliding AMI) | activation proof + resimCompare -zones rms report |
 | [mode3-shell](mode3-shell/) | mixed data BCs on the two discs (resimValue+gradU, resimPressure+gradp, k/omega tables) | stock pimpleFoam | spinning (sliding AMI) | BC activation proof + resimCompare rms report |
 
 Modes 2 and 3 share ONE store (the TSG campaign design: one extraction,
@@ -49,7 +49,7 @@ Filled from the acceptance runs (LONGER=1):
 | stage | cells | s/step | total |
 |---|---|---|---|
 | source run + extraction (modes 2/3, rotor on) | 2,703,588 | ~170 | 2078 s (12 steps + store) |
-| resimInit (ghost, mode 2) | 2.7M -> 522,164 | — | ~65 s |
+| resimInit (band, mode 2) | 2.7M -> 522,164 | — | ~65 s |
 | mode-2 window replay (12 steps) | 522,164 | ~10 | ~125 s |
 | mode-3 window replay (7 steps, stock) | 485,525 | ~22 | ~160 s (incl. init + store copy) |
 | mode-1 dump (frozen rotor, 3 steps) | 2,703,588 | ~70 (OMP=4) | 210 s |

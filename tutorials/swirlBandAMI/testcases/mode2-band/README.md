@@ -1,4 +1,4 @@
-# tsg-mode2-band — ghost band + sponge replay on the TSG cylinder window
+# tsg-mode2-band — cell-layers band + sponge replay on the TSG cylinder window
 
 Mode-2 window re-simulation of the Timisoara Swirl Generator draft-tube
 cone slab: ONE serial source run (full 2.7M-cell TSG, SPINNING rotor via
@@ -43,7 +43,7 @@ it behaves as pimpleFoam plus the one-line `fvOptions.constrain(pEqn)`).
 | `type` | resimExtract | packaged extraction FO; source runs stock pimpleFoam + `libs ("libresimFoam.so")` | never |
 | `cylinder` | ((0 0 0.075) (0 0 0.32) 0.08) | axis point1, point2, radius — the production two-disc window (all LDV/probe stations inside); becomes cylinderPoint1/cylinderPoint2/cylinderRadius in extractionMetadata, parsed by resimInit's cylinder region reader | move/resize the window |
 | `fields` | (U p k omega nut) | band + face tables per frame; k/omega are prognostic under SST-SAS (the sigma-campaign U/p set is NOT enough); nut added for IC completeness | follow the turbulence model |
-| `extractGhostCells` | true | write the ghost band store | mode-2 needs it |
+| `extractGhostCells` | true | write the cell-layers band store | mode-2 needs it |
 | `nGhostLayers` | 3 | fully-constrained band layers (the sqc floor) | never below 3 |
 | `extractGradients` + `gradientFields` | true, (p k omega) | scalar normal-gradient face tables (mode-3 arm insurance — one store serves both modes) | slim if only mode-2 is wanted |
 | `extractVectorGradients` + `vectorGradientFields` | true, (U) | dU_i/dn face tables (mode-3 gradU arm) | as above |

@@ -859,8 +859,8 @@ int main(int argc, char *argv[])
     argList::addBoolOption
     (
         "ghostCells",
-        "Include ghost cells outside extraction boundary. "
-        "Ghost cells are overwritten from extracted data each timestep, "
+        "Include band cells outside extraction boundary. "
+        "Band cells are overwritten from extracted data each timestep, "
         "preserving the internal FVM stencil at the original boundary."
     );
 
@@ -868,8 +868,8 @@ int main(int argc, char *argv[])
     (
         "nGhostLayers",
         "N",
-        "Number of ghost cell layers (default: from extraction metadata, or 1). "
-        "Use 2 for correct turbulence stress gradients at ghost cells."
+        "Number of band cell layers (default: from extraction metadata, or 1). "
+        "Use 2 for correct turbulence stress gradients at band cells."
     );
 
     argList::noParallel();

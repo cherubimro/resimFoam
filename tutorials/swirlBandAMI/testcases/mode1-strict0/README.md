@@ -14,7 +14,7 @@ Pipeline (`./Allrun` = extraction + resimulation + validation):
 
 1. **Dump run** (`extraction/`): frozen-rotor TSG source (2.7M cells) on
    `pimpleFoamPrecise`, iterative solvers, with the tutorial cylinder
-   extraction FO (`../../windows/extraction-cylinder.dict`, ghost band
+   extraction FO (`../../windows/extraction-cylinder.dict`, cell-layers band
    3 layers, fields U p k omega nut) plus `g3OnlyDump` per-step converged
    band frames into the future subset store.
 2. **Congruent pair** (`resimulation/`): `resimInit -ghostCells` builds the
@@ -66,7 +66,7 @@ The SST-SAS measures on top of the sqc law, all in the shipped configs:
 2. **Frozen source wall-distance**: `sourceWallDist true` in the SUBSET
    member's PIMPLE dict (`fvSolution.subset`), reading the one-time
    `yWall`/`yWallCells` store that `resimExtract` now dumps alongside the
-   band frames (`extractWallDist`, default on with ghost extraction;
+   band frames (`extractWallDist`, default on with band extraction;
    6,266,207 B at this 522,164-cell window = 8 B y + 4 B label per cell).
    The re-run member needs NO flag: its native full-mesh meshWave y IS the
    stored y — the validation gate proves the pair's effective-y symmetry
@@ -139,7 +139,7 @@ before U/p = transported-state closure gap.
 | `sourceGhostDirichlet` | false | pin band cells as Dirichlet rows inside the (reduced) direct solve | true on both pair members |
 | `g3FluxReset` | false | reset band-internal face fluxes from pinned band velocities before every momentum assembly (variant-C closure; makes HbyA/rAU storage redundant) | true on both pair members |
 | `sourceWallDist` | false | FROZEN WALL-DISTANCE remedy: load the source's meshWave y from the store (`yWall`/`yWallCells`) and impose it before the turbulence model constructs; effective-y symmetry is gated in validation | true on the SUBSET member (the re-run's native y is already the stored y) |
-| `g3OnlyDump` | false | dump/read ONLY end-of-step converged ghost state at top-level `<time>/` dirs | true on dump AND subset |
+| `g3OnlyDump` | false | dump/read ONLY end-of-step converged band state at top-level `<time>/` dirs | true on dump AND subset |
 | `g3Congruent` | false | source re-run: subset-identical assembly but reduced subset-size solves; exterior advanced iteratively, ROI re-imposed | true ONLY on the re-run member |
 | `ghostPerIterationDir` | "" | path to the subset store's ghostCells dir | dump + re-run members (subset reads its own store implicitly) |
 | `perIterationGhost` | false | subset reads `pimple_<N>/` per-iteration dirs instead of end-of-step state | leave false (g3OnlyDump pipeline) |
@@ -158,11 +158,11 @@ before U/p = transported-state closure gap.
 | `type` | resimExtract | the packaged extraction FO (needs `libs ("libresimFoam.so")` on non-linking solvers) | never |
 | `cylinder` | ((0 0 0.075) (0 0 0.32) 0.08) | axis endpoints + radius of the extraction cylinder (stored as cylinderPoint1/2+cylinderRadius in the metadata, parsed back by resimInit) | move the window (revalidate!) |
 | `fields` | (U p k omega nut) | per-frame band+face fields; nut added to the tutorial set (its recompute stencil does not close at the band edge), k/omega are the SST-SAS prognostic pair | follow the turbulence model |
-| `extractGhostCells` / `nGhostLayers` | true / 3 | ghost band store; 3 fully-constrained layers is the measured bit-exact floor | never below 3 for strict-0 |
+| `extractGhostCells` / `nGhostLayers` | true / 3 | cell-layers band store; 3 fully-constrained layers is the measured bit-exact floor | never below 3 for strict-0 |
 | `extractWallDist` | true (default follows extractGhostCells) | one-time frozen wall-distance store `yWall`+`yWallCells` (source y at every window cell, 12 B/cell) — consumed by the subset's `sourceWallDist` | never off for SST-family strict-0 |
 | `extractGradients` / `gradientFields` | true / (p k omega) | scalar d/dn face tables (mode-3 insurance; harmless here) | drop to slim the dump store |
 | `extractVectorGradients` / `vectorGradientFields` | true / (U) | per-component dU_i/dn face tables | as above |
-| `initialFields` | ( ) | FO-written window ICs — not needed in mode 1 (resimInit ghost mode extracts its own) | leave empty |
+| `initialFields` | ( ) | FO-written window ICs — not needed in mode 1 (resimInit band mode extracts its own) | leave empty |
 | `writeControl`/`writeInterval` | timeStep / 1 | every-step frames — mandatory for strict-0 | never |
 | `timeStart` / `timeEnd` | dt / 1.0 | extraction window (whole run) | with the window length |
 
@@ -171,7 +171,7 @@ before U/p = transported-state closure gap.
 | name | value here | meaning | when to change |
 |---|---|---|---|
 | `-sourceCase` | dump case | where the extraction ran | — |
-| `-ghostCells` | on | recreate mesh with the ghost band; write ghostCellMap/sourceCellMap/cellZones | mode-1/2 always |
+| `-ghostCells` | on | recreate mesh with the cell-layers band; write ghostCellMap/sourceCellMap/cellZones | mode-1/2 always |
 | `-nGhostLayers` | 3 | band depth (matches extraction) | never below 3 for strict-0 |
 | `-initialFields` | (U p k omega nut) | subset ICs from the source start dir (exact fvMeshSubset values) | follow field set |
 | `-overwrite` | on | overwrite an existing case | — |

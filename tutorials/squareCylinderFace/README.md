@@ -6,8 +6,8 @@ is extracted from a source run and re-simulated standalone in three modes:
 
 | mode | mechanism | fidelity |
 |---|---|---|
-| 1 | ghost-cell band replay; strict-0 variant = congruent direct-solve pair | bit-exact (0.0) |
-| 2 | 3-layer ghost band + sponge blending (fvOptions) | statistics |
+| 1 | band-cell band replay; strict-0 variant = congruent direct-solve pair | bit-exact (0.0) |
+| 2 | 3-cell-layer band + sponge blending (fvOptions) | statistics |
 | 3 | mixed rim BCs (advective U + Robin p), no band | statistics |
 
 Layout:

@@ -21,17 +21,17 @@ The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 
 | piece | type | purpose |
 |---|---|---|
-| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-layer ghost band incl. interface flux (band mode); box or cylinder region |
+| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-cell-layer band incl. interface flux (band mode); box or cylinder region |
 | `resimValue` | fvPatchField (all types) | face-mode BC: table value + gradient arm, Catmull-Rom time interpolation, static-field support |
 | `resimPressure` | fvPatchScalarField | face-mode coupled pressure BC |
 | `resimTable`, `resimInletOutlet` | fvPatchFields | plain table / inlet-outlet variants (used by `resimInit`-generated cases) |
-| `resimBandConstraint` | fvOption (scalar+vector) | band mode: distance-based sponge constraint over the ghost-cell zone |
+| `resimBandConstraint` | fvOption (scalar+vector) | band mode: distance-based sponge constraint over the band-cell zone |
 | `resimInit` | application | builds the window (subset) case from the source mesh + store |
 | `resimQuantize` | application | block-float quantization of a stored extraction table, in place |
 | `resimStatic` | application | replace a stored table's frames by their time mean, in place |
 | `resimCompare` | application | strict-0 verdict and statistics comparator for G3 chains |
 | `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver (needs PETSc with MUMPS) |
-| `resimPotential` | application | mode-2 ghost-band vector-potential codec (needs PETSc) |
+| `resimPotential` | application | mode-2 cell-layers-band vector-potential codec (needs PETSc) |
 | `resimCryptoTest` | application | round-trip self-test for the optional sodiumCrypto store encryption (built only with `FOAM_USE_SODIUM=1`) |
 | `tools/` | shell + recipes | g3-parallel helpers, the validated quantization / vector-potential recipes, and the validators `validate-recipes.sh` (codec winners) + `validate-crypto.sh` (encryption) |
 

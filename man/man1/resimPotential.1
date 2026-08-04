@@ -1,6 +1,6 @@
 .TH RESIMPOTENTIAL 1 "resimFoam" "resimFoam utilities" "resimFoam"
 .SH NAME
-resimPotential \- discrete vector-potential codec for the mode-2 ghost-band
+resimPotential \- discrete vector-potential codec for the mode-2 cell-layers-band
 velocity of a resimFoam extraction store
 .SH SYNOPSIS
 .B resimPotential
@@ -33,7 +33,7 @@ velocity of a resimFoam extraction store
 .IR dir ]
 .SH DESCRIPTION
 .B resimPotential
-compresses the band velocity of a mode-2 (ghost-band) resimFoam store in a
+compresses the band velocity of a mode-2 (cell-layers-band) resimFoam store in a
 conservation-safe way: instead of rounding the stored cell velocity
 .B U
 \(em which breaks discrete incompressibility and crashes the

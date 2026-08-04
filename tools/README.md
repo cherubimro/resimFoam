@@ -37,7 +37,7 @@ more DOF than face velocity) — quantize U directly.
     resimStatic   -case CASE -field gradp -ncomp 1
     resimStatic   -case CASE -field gradU -ncomp 3
 
-**mode 2 (ghost band): `A12 + p8` — 590 KB/frame = 24.2x interior at N=50.**
+**mode 2 (cell-layers band): `A12 + p8` — 590 KB/frame = 24.2x interior at N=50.**
 The band velocity is stored as a discrete vector potential A (one circulation
 per edge, LSMR fit of curl A to the source band fluxes), quantized block-float
 12-bit, and reconstructed as U = curl A (Green-Gauss): div U stays at machine
@@ -79,7 +79,7 @@ stores, gating each on a deterministic property of the **winner config only**
 | `resimQuantize` p8 / U6 / p3 | block-float is a true projection: lossy (store changes) yet idempotent (re-quantize is byte-identical) |
 | `resimStatic` gradU / gradp | every frame becomes the one time-mean field (a second pass reports exactly zero fluctuation) |
 
-Run the mode-2 and mode-3 testcases first (they produce the ghost-band and rim
+Run the mode-2 and mode-3 testcases first (they produce the cell-layers-band and rim
 stores), then:
 
 ```sh

@@ -17,8 +17,8 @@ is modified.
 
 | testcase | mechanism | solver (replay) | store it needs | fidelity claim | hard gate |
 |---|---|---|---|---|---|
-| `mode1-strict0/` | 3-layer ghost band, Dirichlet-pinned rows, exact MUMPS direct solves, congruent pair | `pimpleFoamPrecise` (needs PETSc+MUMPS) | band frames {U,p,nut} x 3 layers + maps (`g3OnlyDump`) | **bit-exact**: max abs diff = 0.0 in double precision | `resimCompare` pair + chain verdicts, exact 0.0 on U/p/nut, 0/N values differing |
-| `mode2-band/` | 3-layer ghost band + sponge-blended row constraints (`fvOptions`) | `pimpleFoamPrecise` (see below) | band frames + `ghostCellMap` (extraction FO) | statistics (band tracks the store, interior free) | run completes + **activation evidence** (ghostU *and* ghostP constructed) + `resimCompare -zones` report |
+| `mode1-strict0/` | 3-cell-layer band, Dirichlet-pinned rows, exact MUMPS direct solves, congruent pair | `pimpleFoamPrecise` (needs PETSc+MUMPS) | band frames {U,p,nut} x 3 layers + maps (`g3OnlyDump`) | **bit-exact**: max abs diff = 0.0 in double precision | `resimCompare` pair + chain verdicts, exact 0.0 on U/p/nut, 0/N values differing |
+| `mode2-band/` | 3-cell-layer band + sponge-blended row constraints (`fvOptions`) | `pimpleFoamPrecise` (see below) | band frames + `ghostCellMap` (extraction FO) | statistics (band tracks the store, interior free) | run completes + **activation evidence** (ghostU *and* ghostP constructed) + `resimCompare -zones` report |
 | `mode3-shell/` | mixed rim BCs on `oldInternalFaces` (advective `resimValue` U + Robin `resimPressure` p), no band | stock `pimpleFoam` | rim-face tables U p nut + `gradU`/`gradp` | statistics | run completes + **activation evidence** (both rim BCs validated their tables) + probe-RMS report |
 
 **How to choose.**
@@ -38,7 +38,7 @@ silently inert on a stock solver — U-band only.  The full mode-2 recipe
 (active p-band) therefore requires `pimpleFoamPrecise`, whose `pEqn` carries
 the one-line `fvOptions.constrain(pEqn)`; this testcase runs it.  Note that on
 any case whose mesh carries a `ghostCells` cellZone, `pimpleFoamPrecise`
-additionally performs its built-in per-step ghost-band overwrite from the
+additionally performs its built-in per-step cell-layers-band overwrite from the
 case-local store — that combination is the shipped band+p replay behaviour.
 
 ## Sizing knob
