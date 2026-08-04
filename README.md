@@ -68,6 +68,7 @@ resimWindow
 {
     type            resimExtract;
     box             ( (x0 y0 z0) (x1 y1 z1) );
+    // or: cylinder ( (p1x p1y p1z) (p2x p2y p2z) R );  // axis p1->p2 + radius
     fields          ( U p k omega );
     gradientFields  ( p k omega );
     extractGradients true;

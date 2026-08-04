@@ -47,7 +47,7 @@ Usage
         -extractDir <dir>   Directory containing extracted data (default: current dir)
         -overwrite          Overwrite existing files
         -outletDirection <vector>  Normal direction for outlet patch (e.g., "(1 0 0)")
-        -outletFraction <scalar>   Fraction of box face to use as outlet (default: 0.1)
+        -outletFraction <scalar>   Fraction of window face to use as outlet (default: 0.1)
         -preciseBC          Use HbyA-based velocity BC and coupledPressure for p.
                             Requires pimpleFoamPrecise extraction with fields (HbyA p)
                             and extractGradients enabled.
@@ -742,7 +742,8 @@ int main(int argc, char *argv[])
         "resimExtract store.  Creates the subset mesh and writes the boundary\n"
         "conditions on the window edge (the oldInternalFaces patch) that replay\n"
         "the stored source fields, so pimpleFoamPrecise can re-solve the window\n"
-        "against the full-domain source.\n"
+        "against the full-domain source.  The window region (box or cylinder)\n"
+        "is read back from the store's extraction metadata.\n"
         "\n"
         "Boundary-condition mode (pick one):\n"
         "  -mode3BC        U -> resimValue (advective non-reflecting, gradU\n"
@@ -753,7 +754,9 @@ int main(int argc, char *argv[])
         "\n"
         "Replay onto a different-resolution window with -refineLevel/-coarsenLevel;\n"
         "the resim BC interpolates the store onto the new patch at runtime.  See\n"
-        "tutorials/squareCylinderFace/testcases for worked mode-1/2/3 cases."
+        "tutorials/squareCylinderFace/testcases (box window) and\n"
+        "tutorials/swirlBandAMI/testcases (cylinder window) for worked\n"
+        "mode-1/2/3 cases."
     );
 
     argList::addOption
@@ -787,7 +790,7 @@ int main(int argc, char *argv[])
     (
         "outletFraction",
         "scalar",
-        "Fraction of box extent for outlet region (default: 0.1)"
+        "Fraction of window extent for outlet region (default: 0.1)"
     );
 
     argList::addBoolOption

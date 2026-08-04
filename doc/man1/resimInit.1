@@ -9,7 +9,8 @@ Initialize a resimFoam reconstruction (window / subset) case from a
 resimExtract store.  Creates the subset mesh and writes the boundary
 conditions on the window edge (the oldInternalFaces patch) that replay
 the stored source fields, so pimpleFoamPrecise can re-solve the window
-against the full-domain source.
+against the full-domain source.  The window region (box or cylinder)
+is read back from the store's extraction metadata.
 
 Boundary-condition mode (pick one):
   -mode3BC        U -> resimValue (advective non-reflecting, gradU
@@ -20,7 +21,9 @@ Boundary-condition mode (pick one):
 
 Replay onto a different-resolution window with -refineLevel/-coarsenLevel;
 the resim BC interpolates the store onto the new patch at runtime.  See
-tutorials/squareCylinderFace/testcases for worked mode-1/2/3 cases.
+tutorials/squareCylinderFace/testcases (box window) and
+tutorials/swirlBandAMI/testcases (cylinder window) for worked
+mode-1/2/3 cases.
 .fi
 .SH "OPTIONS"
 .TP
@@ -70,7 +73,7 @@ for correct turbulence stress gradients at ghost cells.
 Normal direction for outlet patch (e.g., "(1 0 0)" for +x)
 .TP
 \fB\-outletFraction\fR \fIscalar\fR
-Fraction of box extent for outlet region (default: 0.1)
+Fraction of window extent for outlet region (default: 0.1)
 .TP
 \fB\-overwrite\fR
 Overwrite existing files

@@ -14,7 +14,9 @@ turns the output of the
 .B resimExtract
 function object (a binary 4D window store) into a fully configured
 reconstruction case that can be run directly with the solver.
-It reads the extraction metadata and the source case configuration and
+It reads the extraction metadata \(em including the window region, a
+box (boxMin/boxMax) or a cylinder (cylinderPoint1/2 + cylinderRadius)
+as written by resimExtract \(em and the source case configuration and
 creates:
 .IP \(bu 3
 .B system/controlDict
@@ -78,7 +80,7 @@ for +x. Splits the rim into oldInternalFaces + outlet and gives the
 incompressible solver a pressure relief.
 .TP
 .BI \-outletFraction " scalar"
-Fraction of the box extent used as outlet region (default: 0.1).
+Fraction of the window extent used as outlet region (default: 0.1).
 .TP
 .B \-correctMassFlux
 Apply a least\-squares mass flux correction to the boundaryData velocity
