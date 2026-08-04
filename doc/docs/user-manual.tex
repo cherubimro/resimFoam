@@ -61,13 +61,46 @@
 \definecolor{headingcolor}{HTML}{1E293B}
 \definecolor{bodytext}{HTML}{334155}
 \definecolor{linkblue}{HTML}{2563EB}
+% palette extensions used by the concept fragment
+\definecolor{slate200}{HTML}{E2E8F0}
+\definecolor{slate400}{HTML}{94A3B8}
+\definecolor{slate600}{HTML}{475569}
+\definecolor{modeone}{HTML}{2A78D6}
+\definecolor{modetwo}{HTML}{199E70}
+\definecolor{modethree}{HTML}{C98500}
 
-% Tables
+% Tables and lists
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{longtable}
 \usepackage{multirow}
 \usepackage{colortbl}
+\usepackage{enumitem}
+
+% TikZ styles used by the concept fragment (cards, pills, panels, ...)
+\tikzset{
+  every picture/.style={>=Stealth, font=\sffamily\small, line join=round,
+                        line cap=round},
+  lbl/.style ={font=\sffamily\footnotesize, text=bodytext},
+  slbl/.style={font=\sffamily\scriptsize,  text=bodytext},
+  hdr/.style ={font=\sffamily\footnotesize\bfseries, align=center},
+  stat/.style={font=\sffamily\small\bfseries},
+  card/.style={rectangle, rounded corners=7pt, line width=1pt,
+     drop shadow={shadow xshift=1pt, shadow yshift=-1pt, opacity=0.16}},
+  panel/.style={rectangle, rounded corners=9pt, fill=codebg,
+     draw=slate200, line width=0.9pt,
+     drop shadow={shadow xshift=1pt, shadow yshift=-1pt, opacity=0.12}},
+  pill/.style={rectangle, rounded corners=8pt, inner sep=4pt,
+     font=\sffamily\scriptsize,
+     drop shadow={shadow xshift=0.5pt, shadow yshift=-0.5pt, opacity=0.12}},
+  chip/.style={rectangle, rounded corners=3pt, inner xsep=3.4pt,
+     inner ysep=2.4pt, font=\sffamily\scriptsize},
+  dcyl/.style={cylinder, shape border rotate=90, draw, aspect=0.22,
+     minimum height=0.85cm, minimum width=1.32cm, font=\sffamily\scriptsize,
+     drop shadow={shadow xshift=0.5pt, shadow yshift=-0.5pt, opacity=0.12}},
+  badge/.style={circle, inner sep=1.7pt, font=\sffamily\scriptsize\bfseries,
+     text=white},
+}
 
 % Code listings
 \usepackage{listings}
@@ -208,6 +241,7 @@
 % ============================================================================
 \newcommand{\code}[1]{\texttt{#1}}
 \newcommand{\bU}{\mathbf{U}}
+\newcommand{\uv}{\overline{u'v'}}
 % Long inline-code runs (fragments) cannot hyphenate; let spaces stretch
 % instead of overflowing into the margin.
 \emergencystretch=3em
@@ -324,119 +358,23 @@ case~\cite{Petit2011} on a cylindrical window.
 
 \subsection{The three modes at a glance}
 
-\begin{table}[htbp]
-\centering\footnotesize
-\caption{The three replay modes. Modes are numbered as in the test cases;
-the companion paper calls mode 3 ``face mode'' and mode 2 ``band mode''.}
-\label{tab:modes}
-\begin{tabular}{@{}lllll@{}}
-\toprule
-\textbf{mode} & \textbf{mechanism} & \textbf{replay solver} & \textbf{store} & \textbf{fidelity} \\
-\midrule
-1 & ghost-band replay; strict-0 variant = & \code{pimpleFoamPrecise} & band frames & bit-exact \\
-  & congruent MUMPS direct-solve pair    &                          & (3 layers)  & ($\max|\Delta|=0.0$) \\
-2 & 3-layer band + sponge blending        & \code{pimpleFoamPrecise} & band frames & statistics \\
-  & (\code{resimBandConstraint} fvOption) & (see \cref{sec:mode2impl}) & + maps    & \\
-3 & mixed rim BCs on the cut surface      & stock \code{pimpleFoam}  & face tables & statistics \\
-  & (\code{resimValue} U + \code{resimPressure} $p$) & & + gradients & \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textbf{How to choose.} If the window must reproduce the source trajectory
-\emph{exactly} (debugging, regression proofs, storage-codec validation), use
-mode 1 --- it costs a congruent pair of direct-solve runs. If you need a
-statistically faithful window driven strongly from stored data and can
-afford a 3-layer band store, use mode 2. If you want the cheapest store
-(rim faces + gradients, no band) and accept free interior dynamics anchored
-at the rim, use mode 3.
+Three replay modes trade storage for fidelity: mode 1 (strict-0,
+bit-exact), mode 2 (a three-layer ghost band with sponge blending) and
+mode 3 (a shell of face tables on the cut surface). Modes are numbered
+as in the test cases; the companion paper calls mode 3 ``face mode''
+and mode 2 ``band mode''. Sections~\ref{sec:asym}--\ref{sec:choose}
+develop the window concept and anatomize each mode
+(Table~\ref{tab:taxonomy} is the map);
+Sections~\ref{sec:m1}, \ref{sec:mode2impl} and \ref{sec:m3} document
+the implementations.
 
 % ============================================================================
-\section{Concepts and workflow}
-\label{sec:concepts}
-
-A \textbf{4D window} $\mathcal{W}=\Omega_w\times[t_0,t_1]$ is a bounded
-spatial region $\Omega_w$ (a box or a cylinder, fully interior to the
-domain) times a time interval. During the source run, \code{resimExtract}
-records at solver cadence:
-
-\begin{itemize}
-  \item \textbf{face data} --- field values and normal gradients
-        $\dn(\cdot)$ on the window cut surface (the future
-        \code{oldInternalFaces} patch); drives mode 3;
-  \item \textbf{band data} --- cell values on a 3-layer ghost band just
-        outside the window, plus the interface flux $\phi$; drives modes
-        1 and 2;
-  \item \textbf{wall distance} --- optionally (default: on whenever the
-        band is extracted), the source mesh's wall-distance field over the
-        window cells, for transported-turbulence replays
-        (\cref{sec:extract:walldist}).
-\end{itemize}
-
-The source's own checkpoints inside $[t_0,t_1]$ are the replay initial
-conditions and the interior ground truth --- keep all of them
-(\code{purgeWrite 0}).
-
-\subsection{Pipeline}
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[
-  >=Stealth, node distance=5mm and 8mm,
-  stage/.style={draw=primaryblue, fill=primarylight!40, rounded corners=2pt,
-                font=\small\sffamily, align=center, inner sep=5pt, drop shadow=black!10},
-  opt/.style={draw=accentpurple, fill=accentlight!50, rounded corners=2pt,
-              font=\small\sffamily, align=center, inner sep=5pt},
-  lbl/.style={font=\scriptsize\sffamily\color{bodytext}, align=center}
-]
-  \node[stage] (src) {source run\\ + \code{resimExtract}};
-  \node[stage, right=of src] (store) {store\\ \code{constant/boundaryData/}};
-  \node[opt, below=of store] (codec) {offline compression\\ \code{resimQuantize} / \code{resimStatic}\\ / \code{resimPotential}};
-  \node[stage, right=of store] (init) {\code{resimInit}\\ window case};
-  \node[stage, right=of init] (replay) {replay\\ mode 1 / 2 / 3};
-  \node[stage, below=of replay] (val) {validate\\ \code{resimCompare}, probes,\\ profiles vs.\ references};
-  \draw[->, thick, primarydark] (src) -- (store);
-  \draw[->, thick, primarydark] (store) -- (init);
-  \draw[->, thick, primarydark] (init) -- (replay);
-  \draw[->, thick, primarydark] (replay) -- (val);
-  \draw[->, thick, accentpurple, dashed] (store) -- (codec);
-  \draw[->, thick, accentpurple, dashed] (codec) -| (init);
-\end{tikzpicture}
-\caption{The resimFoam pipeline. Compression is optional and happens in
-place on a copy of the store, between extraction and window-case creation.}
-\label{fig:pipeline}
-\end{figure}
-
-\subsection{Store layout}
-\label{sec:concepts:store}
-
-The store lives under the output case's \code{constant/boundaryData/}:
-
-\begin{lstlisting}
-constant/boundaryData/
-  oldInternalFaces/            face data (mode 3; also mode-2/1 rim ICs)
-    points
-    extractionMetadata         regionType box|cylinder, geometry, dt, fields
-    <t>/U  <t>/p  <t>/gradU  <t>/gradp  ...
-  ghostCells/                  band data (modes 1 and 2)
-    cellCentres  sourceGhostCells  ghostCellMap  ...
-    yWallCells  yWall            frozen wall-distance store (once per store)
-    <t>/U  <t>/p  <t>/k  <t>/omega  <t>/nut  <t>/phi
-\end{lstlisting}
-
-Stores are binary, uncompressed, with uniform $\Delta t$ within a store.
-\code{extractionMetadata} records the region: for a box, \code{boxMin} and
-\code{boxMax}; for a cylinder, \code{cylinderPoint1}, \code{cylinderPoint2}
-and \code{cylinderRadius}. \code{resimInit} reads the region back from the
-metadata --- window geometry is never re-specified by hand.
-
-\begin{warningbox}
-Two source-side laws protect every later stage. First,
-\code{timeFormat general;} --- a \code{fixed} time format breaks
-time-directory lookups of the store. Second, \code{purgeWrite 0;} --- the
-checkpoints inside the window are the replay initial conditions and the
-interior ground truth; purging them destroys both.
-\end{warningbox}
+% The concept part is maintained as a standalone fragment (concept.tex):
+% five sections, seven figures, the taxonomy table.
+% ============================================================================
+\clearpage
+\input{concept}
+\clearpage
 
 % ============================================================================
 \section{Installation and build}
@@ -629,8 +567,39 @@ cylinder whose radius exceeds the local wall radius (as in the TSG
 draft-tube cone) is clipped by the walls, giving a wall-bounded cylindrical
 slab. The region must be fully internal to the domain. The chosen region
 and its parameters are recorded in \code{extractionMetadata}
-(\cref{sec:concepts:store}) and read back by \code{resimInit} and by
+(\cref{sec:extract:store}) and read back by \code{resimInit} and by
 \code{pimpleFoamPrecise}'s dump machinery.
+
+\subsection{The store on disk}
+\label{sec:extract:store}
+
+The store lives under the output case's \code{constant/boundaryData/}:
+
+\begin{lstlisting}
+constant/boundaryData/
+  oldInternalFaces/            face data (mode 3; also mode-2/1 rim ICs)
+    points
+    extractionMetadata         regionType box|cylinder, geometry, dt, fields
+    <t>/U  <t>/p  <t>/gradU  <t>/gradp  ...
+  ghostCells/                  band data (modes 1 and 2)
+    cellCentres  sourceGhostCells  ghostCellMap  ...
+    yWallCells  yWall            frozen wall-distance store (once per store)
+    <t>/U  <t>/p  <t>/k  <t>/omega  <t>/nut  <t>/phi
+\end{lstlisting}
+
+Stores are binary, uncompressed, with uniform $\Delta t$ within a store.
+\code{extractionMetadata} records the region: for a box, \code{boxMin} and
+\code{boxMax}; for a cylinder, \code{cylinderPoint1}, \code{cylinderPoint2}
+and \code{cylinderRadius}. \code{resimInit} reads the region back from the
+metadata --- window geometry is never re-specified by hand.
+
+\begin{warningbox}
+Two source-side laws protect every later stage. First,
+\code{timeFormat general;} --- a \code{fixed} time format breaks
+time-directory lookups of the store. Second, \code{purgeWrite 0;} --- the
+checkpoints inside the window are the replay initial conditions and the
+interior ground truth; purging them destroys both.
+\end{warningbox}
 
 \subsection{The frozen wall-distance store}
 \label{sec:extract:walldist}
@@ -715,83 +684,13 @@ replay takes the same first \code{backward} ddt step a source restart
 would --- the PAIR STATE LAW of \code{pimpleFoamPrecise}(1).
 
 \subsection{Time interpolation of the stored tables}
-\label{sec:init:interp}
 
-The resim BCs read the tables at arbitrary replay times using one of three
-modes (\cref{tab:time-interp-modes}); cubic is the recommended default for
-unsteady turbulent flows and is what the strided stores of the validation
-campaign rely on. The cubic scheme is a Catmull-Rom
-spline~\cite{Barry1988}: with uniform knots $t_{i-1},t_i,t_{i+1},t_{i+2}$
-and $s=(t-t_i)/\Delta t \in [0,1]$,
-
-\begin{equation}
-v(s) = \tfrac{1}{2}
-\begin{bmatrix} 1 & s & s^2 & s^3 \end{bmatrix}
-\begin{bmatrix}
- 0 & 2 & 0 & 0\\
--1 & 0 & 1 & 0\\
- 2 & -5 & 4 & -1\\
--1 & 3 & -3 & 1
-\end{bmatrix}
-\begin{bmatrix} v_{i-1}\\ v_i\\ v_{i+1}\\ v_{i+2} \end{bmatrix},
-\label{eq:catmullrom}
-\end{equation}
-
-giving $C^1$-continuous values that pass through every knot.
-\code{resimInit} sets the window \code{startTime}/\code{endTime} so the
-scheme always has its lookback knots.
-
-\begin{table}[htbp]
-\centering\small
-\caption{Time interpolation modes of the resim boundary conditions.}
-\label{tab:time-interp-modes}
-\begin{tabular}{@{}llll@{}}
-\toprule
-\textbf{Mode} & \textbf{Start} & \textbf{Timesteps used} & \textbf{Use case} \\
-\midrule
-\code{none} (exact) & $t_0$ & 1 (exact match) & highest fidelity, dense stores \\
-\code{linear} & $t_1$ & 2 (bracketing) & smoothly varying flows \\
-\code{cubic} & $t_2$ & 4 (Catmull-Rom) & unsteady turbulence (recommended) \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[scale=0.95]
-    \node[font=\small\sffamily\bfseries, color=primarydark] at (2.5,4.8) {Linear interpolation};
-    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (0,0) -- (5.2,0);
-    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (0,0) -- (0,4.2);
-    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (5.2,-0.1) {$t$};
-    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (-0.1,4.2) {$v$};
-    \coordinate (P0) at (0.5,1.5); \coordinate (P1) at (1.8,3.2);
-    \coordinate (P2) at (3.5,2.0); \coordinate (P3) at (4.5,2.8);
-    \draw[primaryblue, thick] (P0) -- (P1) -- (P2) -- (P3);
-    \fill[primaryblue] (P0) circle (3pt); \fill[primaryblue] (P1) circle (3pt);
-    \fill[primaryblue] (P2) circle (3pt); \fill[primaryblue] (P3) circle (3pt);
-    \fill[secondarygreen] (2.5,2.72) circle (3pt);
-    \draw[secondarygreen, dashed] (2.5,0) -- (2.5,2.72);
-    \draw[red, thick, ->] (1.8,3.4) -- (2.2,3.8);
-    \node[font=\tiny\sffamily, color=red, anchor=west] at (2.3,3.7) {$C^0$ only};
-    \node[font=\small\sffamily\bfseries, color=primarydark] at (9,4.8) {Cubic (Catmull-Rom)};
-    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (6.5,0) -- (11.7,0);
-    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (6.5,0) -- (6.5,4.2);
-    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (11.7,-0.1) {$t$};
-    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (6.4,4.2) {$v$};
-    \coordinate (Q0) at (7,1.5); \coordinate (Q1) at (8.3,3.2);
-    \coordinate (Q2) at (10,2.0); \coordinate (Q3) at (11,2.8);
-    \draw[accentpurple, thick, smooth, tension=0.4] plot coordinates {(Q0) (Q1) (Q2) (Q3)};
-    \fill[primaryblue] (Q0) circle (3pt); \fill[primaryblue] (Q1) circle (3pt);
-    \fill[primaryblue] (Q2) circle (3pt); \fill[primaryblue] (Q3) circle (3pt);
-    \fill[secondarygreen] (9,2.85) circle (3pt);
-    \draw[secondarygreen, dashed] (9,0) -- (9,2.85);
-    \draw[secondarygreen, thick, ->] (8.3,3.4) -- (8.7,3.6);
-    \node[font=\tiny\sffamily, color=secondarygreen, anchor=west] at (8.8,3.5) {$C^1$ smooth};
-\end{tikzpicture}
-\caption{Linear interpolation is only $C^0$ at the knots; the Catmull-Rom
-cubic used by the resim BCs is $C^1$-smooth through the same data.}
-\label{fig:linear-vs-cubic}
-\end{figure}
+The resim BCs evaluate the tables at arbitrary replay times through the
+centripetal Catmull--Rom machinery of \cref{sec:time}~\cite{Barry1988}:
+cubic through the four bracketing frames, linear fallback at the range
+ends, extrapolation refused. \code{resimInit} sets the window
+\code{startTime}/\code{endTime} so the scheme always has its lookback
+knots.
 
 % ============================================================================
 % The three implementation sections, maintained as standalone fragments.
@@ -847,7 +746,7 @@ resimQuantize -case CASE -patch ghostCells -field p -ncomp 1 -mant 8
 
 At store cadence $N=50$ this reaches 590\,KB/frame $=$ 24.2$\times$
 interior compression; the band is reconstructed between frames by the
-cubic time interpolation of \cref{sec:init:interp}.
+cubic time interpolation of \cref{sec:time}.
 
 \begin{warningbox}
 \textbf{Quantize what the solver actually reads.} The BCs resolve their
