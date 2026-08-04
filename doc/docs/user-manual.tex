@@ -1,0 +1,1107 @@
+%% user-manual.tex - resimFoam User Manual (main-total: box + cylinder windows)
+%%
+%% OPENFOAM(R) is a registered trademark of OpenCFD Limited.
+%%
+%% Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>
+%%
+%% This manual is licensed under the Creative Commons Attribution-ShareAlike 4.0
+%% International License (CC BY-SA 4.0); the resimFoam code it documents is
+%% GPLv3 (see ../../COPYING).
+%%
+%% Build:  make            (pdflatex x2 + bibtex, see Makefile)
+%%
+%% The implementation sections 7-9 are maintained as standalone fragments
+%% (implementation-mode{1,2,3}.tex) and \input here.
+
+% 11pt: the implementation fragments are typeset for this size (their long
+% inline-code runs overflow at 12pt).
+\documentclass[11pt,a4paper,twoside]{article}
+
+% ============================================================================
+% PACKAGES (style carried over from the spaceTimeWindow technical manual)
+% ============================================================================
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{libertine}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\let\Bbbk\relax
+\usepackage[libertine]{newtxmath}
+\usepackage[scaled=0.85]{beramono}
+\usepackage{microtype}
+
+\usepackage[margin=2.5cm,inner=3cm,outer=2cm,headheight=24pt]{geometry}
+\usepackage{fancyhdr}
+\usepackage{bm}
+
+\usepackage{graphicx}
+\usepackage[dvipsnames,svgnames,x11names]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,patterns,positioning,matrix,fit,calc,%
+  decorations.pathmorphing,decorations.pathreplacing,shadows,shapes.geometric}
+
+% Color palette (identical to the fragments' expectations)
+\definecolor{primaryblue}{HTML}{2563EB}
+\definecolor{primarydark}{HTML}{1E40AF}
+\definecolor{primarylight}{HTML}{DBEAFE}
+\definecolor{secondarygreen}{HTML}{059669}
+\definecolor{secondarylight}{HTML}{D1FAE5}
+\definecolor{warningorange}{HTML}{D97706}
+\definecolor{warninglight}{HTML}{FEF3C7}
+\definecolor{accentpurple}{HTML}{7C3AED}
+\definecolor{accentlight}{HTML}{EDE9FE}
+\definecolor{divred}{HTML}{D03B3B}
+\definecolor{codekeyword}{HTML}{2563EB}
+\definecolor{codecomment}{HTML}{6B7280}
+\definecolor{codestring}{HTML}{059669}
+\definecolor{codenumber}{HTML}{9CA3AF}
+\definecolor{codebg}{HTML}{F8FAFC}
+\definecolor{codeframe}{HTML}{E2E8F0}
+\definecolor{headingcolor}{HTML}{1E293B}
+\definecolor{bodytext}{HTML}{334155}
+\definecolor{linkblue}{HTML}{2563EB}
+
+% Tables
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{multirow}
+\usepackage{colortbl}
+
+% Code listings
+\usepackage{listings}
+\lstset{
+    basicstyle=\small\ttfamily\color{bodytext},
+    keywordstyle=\color{codekeyword}\bfseries,
+    commentstyle=\color{codecomment}\itshape,
+    stringstyle=\color{codestring},
+    numbers=none,
+    frame=single,
+    framerule=0.8pt,
+    rulecolor=\color{codeframe},
+    backgroundcolor=\color{codebg},
+    breaklines=true,
+    breakatwhitespace=true,
+    tabsize=4,
+    showstringspaces=false,
+    captionpos=b,
+    aboveskip=1.2em,
+    belowskip=0.8em,
+}
+\lstdefinelanguage{OpenFOAM}{
+    keywords={type, libs, box, cylinder, outputDir, fields, gradientFields,
+              extractGradients, extractVectorGradients, vectorGradientFields,
+              extractGhostCells, nGhostLayers, extractWallDist, initialFields,
+              writeFormat, writeControl, writeInterval, deltaT, startTime,
+              endTime, application, solver, purgeWrite, timeFormat,
+              adjustTimeStep, fieldTableName, refGradFieldName,
+              allowTimeInterpolation, timeInterpolationScheme, lInf,
+              sourceWallDist, unitDiagDirichlet, cellZone, spongeProfile,
+              spongeThickness, spongeMinWeight, timeStart, timeEnd, value,
+              uniform, functions},
+    morecomment=[l]{//},
+    morecomment=[s]{/*}{*/},
+    morestring=[b]",
+    sensitive=true,
+}
+\lstdefinelanguage{bash}{
+    keywords={cd, source, export, make, git, wmake, mpirun, apptainer, docker,
+              pimpleFoam, pimpleFoamPrecise, blockMesh, decomposePar,
+              reconstructPar, resimInit, resimCompare, resimQuantize,
+              resimStatic, resimPotential, resimCryptoTest, sbatch, man},
+    morecomment=[l]{\#},
+    morestring=[b]",
+    morestring=[b]',
+}
+
+% Boxes and callouts
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable,hooks}
+\newtcolorbox{warningbox}{
+    enhanced, colback=warninglight, colframe=warningorange, coltitle=white,
+    fonttitle=\bfseries\sffamily,
+    title={\raisebox{-0.1em}{\large$\triangle$}~~Warning},
+    attach boxed title to top left={xshift=4mm,yshift=-2mm},
+    boxed title style={colback=warningorange, sharp corners},
+    sharp corners=south, rounded corners=north, arc=2mm, breakable,
+    left=3mm, right=3mm, top=4mm, boxrule=0pt,
+    borderline west={3pt}{0pt}{warningorange}, drop shadow=black!15,
+}
+\newtcolorbox{tipbox}{
+    enhanced, colback=secondarylight, colframe=secondarygreen, coltitle=white,
+    fonttitle=\bfseries\sffamily,
+    title={\raisebox{-0.1em}{\large$\checkmark$}~~Tip},
+    attach boxed title to top left={xshift=4mm,yshift=-2mm},
+    boxed title style={colback=secondarygreen, sharp corners},
+    sharp corners=south, rounded corners=north, arc=2mm, breakable,
+    left=3mm, right=3mm, top=4mm, boxrule=0pt,
+    borderline west={3pt}{0pt}{secondarygreen}, drop shadow=black!15,
+}
+\newtcolorbox{notebox}{
+    enhanced, colback=accentlight, colframe=accentpurple, coltitle=white,
+    fonttitle=\bfseries\sffamily,
+    title={\raisebox{-0.1em}{\large$\mathbf{i}$}~~Note},
+    attach boxed title to top left={xshift=4mm,yshift=-2mm},
+    boxed title style={colback=accentpurple, sharp corners},
+    sharp corners=south, rounded corners=north, arc=2mm, breakable,
+    left=3mm, right=3mm, top=4mm, boxrule=0pt,
+    borderline west={3pt}{0pt}{accentpurple}, drop shadow=black!15,
+}
+
+\usepackage[bookmarks=true]{hyperref}
+\hypersetup{
+    colorlinks=true, linkcolor=primarydark, citecolor=accentpurple,
+    urlcolor=linkblue,
+    pdftitle={resimFoam User Manual},
+    pdfauthor={Alin-Adrian Anton},
+    pdfsubject={Minimal boundary-data extraction and re-simulation of 4D flow regions of interest},
+    pdfkeywords={CFD, OpenFOAM, LES, resimFoam, space-time window, boundary conditions},
+    pdfpagemode=UseOutlines, bookmarksopen=true, bookmarksopenlevel=2,
+    bookmarksdepth=3, pdfstartview=FitH,
+}
+\usepackage{bookmark}
+
+\usepackage[numbers,sort&compress]{natbib}
+\bibliographystyle{unsrtnat}
+\usepackage{doi}
+\usepackage{cleveref}
+\usepackage[section]{placeins}
+
+\usepackage{tocloft}
+\renewcommand{\cftsecfont}{\bfseries\sffamily\color{primarydark}}
+\renewcommand{\cftsecpagefont}{\bfseries\color{primarydark}}
+\renewcommand{\cftsubsecfont}{\sffamily\color{headingcolor}}
+\renewcommand{\cftsubsecpagefont}{\color{headingcolor}}
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+\setlength{\cftbeforesecskip}{0.5em}
+
+\usepackage{caption}
+\captionsetup{font={small,sf},labelfont={bf,color=primarydark},format=hang,margin=1cm}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[LE,RO]{\color{primarydark}\bfseries\thepage}
+\fancyhead[LO]{\color{headingcolor}\small\nouppercase{\rightmark}}
+\fancyhead[RE]{\color{headingcolor}\small\nouppercase{\leftmark}}
+\renewcommand{\headrulewidth}{0.8pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{primaryblue}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0pt}
+
+\usepackage{titlesec}
+\titleformat{\section}
+    {\Large\bfseries\sffamily\color{primarydark}}
+    {\colorbox{primaryblue}{\parbox{1.2em}{\centering\color{white}\thesection}}}
+    {0.8em}{}
+\titleformat{\subsection}
+    {\large\bfseries\sffamily\color{headingcolor}}
+    {\color{primaryblue}\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}
+    {\normalsize\bfseries\sffamily\color{headingcolor}}
+    {\color{secondarygreen}\thesubsubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{2.5ex plus 1ex minus .2ex}{1.5ex plus .2ex}
+\titlespacing*{\subsection}{0pt}{1.5ex plus 1ex minus .2ex}{1ex plus .2ex}
+\titlespacing*{\subsubsection}{0pt}{1ex plus 0.5ex minus .2ex}{0.5ex plus .2ex}
+
+% ============================================================================
+% MACROS expected by the implementation fragments
+% ============================================================================
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\bU}{\mathbf{U}}
+% Long inline-code runs (fragments) cannot hyphenate; let spaces stretch
+% instead of overflowing into the margin.
+\emergencystretch=3em
+\newcommand{\bA}{\mathbf{A}}
+\newcommand{\bn}{\mathbf{n}}
+\newcommand{\Uinf}{U_\infty}
+\newcommand{\dn}{\partial_n}
+
+\begin{document}
+
+% ============================================================================
+% TITLE PAGE
+% ============================================================================
+\begin{titlepage}
+\begin{tikzpicture}[remember picture,overlay]
+    \fill[primaryblue] (current page.north west) rectangle ([yshift=-6cm]current page.north east);
+    \fill[primarydark] ([yshift=-5.5cm]current page.north west) -- ([yshift=-6.5cm]current page.north west) -- ([yshift=-6cm]current page.north east) -- ([yshift=-5.5cm]current page.north east) -- cycle;
+    \fill[secondarygreen] (current page.south west) rectangle ([yshift=0.8cm]current page.south east);
+\end{tikzpicture}
+
+\centering
+\vspace*{1cm}
+
+{\color{white}\Huge\bfseries\sffamily resimFoam\par}
+\vspace{0.4cm}
+{\color{primarylight}\Large\sffamily User Manual\par}
+
+\vspace{3.5cm}
+
+\begin{tikzpicture}
+    \node[fill=primarylight, rounded corners=4pt, inner sep=8pt, font=\large\sffamily] {
+        \color{primarydark}v1.0-alpha \quad|\quad OpenFOAM v2606 \quad|\quad box + cylinder windows
+    };
+\end{tikzpicture}
+
+\vspace{1.5cm}
+
+\begin{tikzpicture}
+    \node[text width=13cm, align=center, font=\normalsize\color{bodytext}] {
+        \textbf{\color{primaryblue}Minimal Boundary-Data Extraction} ~$\bullet$~
+        \textbf{\color{secondarygreen}Re-Simulation of 4D Flow Windows} ~$\bullet$~
+        \textbf{\color{warningorange}Bit-Exact Replay (strict-0)} ~$\bullet$~
+        \textbf{\color{accentpurple}Validated Store Compression}
+    };
+\end{tikzpicture}
+
+\vfill
+
+\begin{tikzpicture}
+    \node[fill=codebg, rounded corners=6pt, inner sep=15pt, drop shadow=black!10] {
+        \begin{minipage}{10cm}\centering
+            {\sffamily\bfseries\color{headingcolor} Alin-Adrian Anton}\\[2pt]
+            {\small\sffamily\color{bodytext} Universitatea Politehnica Timi\c{s}oara}\\[6pt]
+            {\footnotesize\sffamily\color{bodytext}
+             Manual: CC BY-SA 4.0 \quad Code: GNU GPL v3\\
+             \url{https://dev.cs.upt.ro/alin.anton/resimFoam}}
+        \end{minipage}
+    };
+\end{tikzpicture}
+
+\vspace{1.2cm}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+resimFoam records, \emph{once}, the minimal boundary data of a space-time
+window of a running OpenFOAM simulation, and later re-simulates the window
+interior at will --- with the same or a different turbulence model, numerical
+schemes, or interior mesh --- at a small fraction of the source's storage and
+compute~\cite{Anton2011,Anton2011b,Anton2013}. It targets OpenFOAM v2606
+(the \code{openfoam.com} line~\cite{OpenFOAMv2606}) and is free software
+under the GPLv3.
+
+This manual documents the \code{main-total} line of the repository, which
+carries \emph{both} window geometries (box and cylinder) and \emph{both}
+validation campaigns: the ERCOFTAC UFR2-02 square-cylinder LES
+benchmark~\cite{ERCOFTAC043,Lyn1995,Trias2015} on a box window, and the
+Timi\c{s}oara Swirl Generator (TSG) rotating-machinery
+case~\cite{Petit2011} on a cylindrical window.
+
+\subsection{Components}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\caption{resimFoam components and what they do.}
+\label{tab:components}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{piece} & \textbf{type} & \textbf{purpose} \\
+\midrule
+\code{resimExtract} & functionObject & per-step extraction: cut-surface values + normal \\
+ & & gradients (face mode) and/or a 3-layer ghost band \\
+ & & incl.\ interface flux (band mode); box or cylinder \\
+\code{resimValue} & fvPatchField & face-mode BC: table value + gradient arm, \\
+ & & Catmull-Rom time interpolation \\
+\code{resimPressure} & fvPatchScalarField & face-mode coupled (Robin) pressure BC \\
+\code{resimTable}, \code{resimInletOutlet} & fvPatchFields & plain table / inlet-outlet variants \\
+\code{resimBandConstraint} & fvOption & band mode: distance-based sponge constraint \\
+\code{resimInit} & application & builds the window (subset) case from mesh + store \\
+\code{resimQuantize} & application & block-float quantization of a stored table, in place \\
+\code{resimStatic} & application & replaces a table's frames by their time mean \\
+\code{resimCompare} & application & strict-0 verdicts and statistics comparator \\
+\code{pimpleFoamPrecise} & application & mode-1 strict-0 congruent solver (PETSc + MUMPS) \\
+\code{resimPotential} & application & mode-2 vector-potential codec (PETSc) \\
+\code{resimCryptoTest} & application & round-trip self-test of the store encryption \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The three modes at a glance}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\caption{The three replay modes. Modes are numbered as in the test cases;
+the companion paper calls mode 3 ``face mode'' and mode 2 ``band mode''.}
+\label{tab:modes}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+\textbf{mode} & \textbf{mechanism} & \textbf{replay solver} & \textbf{store} & \textbf{fidelity} \\
+\midrule
+1 & ghost-band replay; strict-0 variant = & \code{pimpleFoamPrecise} & band frames & bit-exact \\
+  & congruent MUMPS direct-solve pair    &                          & (3 layers)  & ($\max|\Delta|=0.0$) \\
+2 & 3-layer band + sponge blending        & \code{pimpleFoamPrecise} & band frames & statistics \\
+  & (\code{resimBandConstraint} fvOption) & (see \cref{sec:mode2impl}) & + maps    & \\
+3 & mixed rim BCs on the cut surface      & stock \code{pimpleFoam}  & face tables & statistics \\
+  & (\code{resimValue} U + \code{resimPressure} $p$) & & + gradients & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{How to choose.} If the window must reproduce the source trajectory
+\emph{exactly} (debugging, regression proofs, storage-codec validation), use
+mode 1 --- it costs a congruent pair of direct-solve runs. If you need a
+statistically faithful window driven strongly from stored data and can
+afford a 3-layer band store, use mode 2. If you want the cheapest store
+(rim faces + gradients, no band) and accept free interior dynamics anchored
+at the rim, use mode 3.
+
+% ============================================================================
+\section{Concepts and workflow}
+\label{sec:concepts}
+
+A \textbf{4D window} $\mathcal{W}=\Omega_w\times[t_0,t_1]$ is a bounded
+spatial region $\Omega_w$ (a box or a cylinder, fully interior to the
+domain) times a time interval. During the source run, \code{resimExtract}
+records at solver cadence:
+
+\begin{itemize}
+  \item \textbf{face data} --- field values and normal gradients
+        $\dn(\cdot)$ on the window cut surface (the future
+        \code{oldInternalFaces} patch); drives mode 3;
+  \item \textbf{band data} --- cell values on a 3-layer ghost band just
+        outside the window, plus the interface flux $\phi$; drives modes
+        1 and 2;
+  \item \textbf{wall distance} --- optionally (default: on whenever the
+        band is extracted), the source mesh's wall-distance field over the
+        window cells, for transported-turbulence replays
+        (\cref{sec:extract:walldist}).
+\end{itemize}
+
+The source's own checkpoints inside $[t_0,t_1]$ are the replay initial
+conditions and the interior ground truth --- keep all of them
+(\code{purgeWrite 0}).
+
+\subsection{Pipeline}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  >=Stealth, node distance=5mm and 8mm,
+  stage/.style={draw=primaryblue, fill=primarylight!40, rounded corners=2pt,
+                font=\small\sffamily, align=center, inner sep=5pt, drop shadow=black!10},
+  opt/.style={draw=accentpurple, fill=accentlight!50, rounded corners=2pt,
+              font=\small\sffamily, align=center, inner sep=5pt},
+  lbl/.style={font=\scriptsize\sffamily\color{bodytext}, align=center}
+]
+  \node[stage] (src) {source run\\ + \code{resimExtract}};
+  \node[stage, right=of src] (store) {store\\ \code{constant/boundaryData/}};
+  \node[opt, below=of store] (codec) {offline compression\\ \code{resimQuantize} / \code{resimStatic}\\ / \code{resimPotential}};
+  \node[stage, right=of store] (init) {\code{resimInit}\\ window case};
+  \node[stage, right=of init] (replay) {replay\\ mode 1 / 2 / 3};
+  \node[stage, below=of replay] (val) {validate\\ \code{resimCompare}, probes,\\ profiles vs.\ references};
+  \draw[->, thick, primarydark] (src) -- (store);
+  \draw[->, thick, primarydark] (store) -- (init);
+  \draw[->, thick, primarydark] (init) -- (replay);
+  \draw[->, thick, primarydark] (replay) -- (val);
+  \draw[->, thick, accentpurple, dashed] (store) -- (codec);
+  \draw[->, thick, accentpurple, dashed] (codec) -| (init);
+\end{tikzpicture}
+\caption{The resimFoam pipeline. Compression is optional and happens in
+place on a copy of the store, between extraction and window-case creation.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Store layout}
+\label{sec:concepts:store}
+
+The store lives under the output case's \code{constant/boundaryData/}:
+
+\begin{lstlisting}
+constant/boundaryData/
+  oldInternalFaces/            face data (mode 3; also mode-2/1 rim ICs)
+    points
+    extractionMetadata         regionType box|cylinder, geometry, dt, fields
+    <t>/U  <t>/p  <t>/gradU  <t>/gradp  ...
+  ghostCells/                  band data (modes 1 and 2)
+    cellCentres  sourceGhostCells  ghostCellMap  ...
+    yWallCells  yWall            frozen wall-distance store (once per store)
+    <t>/U  <t>/p  <t>/k  <t>/omega  <t>/nut  <t>/phi
+\end{lstlisting}
+
+Stores are binary, uncompressed, with uniform $\Delta t$ within a store.
+\code{extractionMetadata} records the region: for a box, \code{boxMin} and
+\code{boxMax}; for a cylinder, \code{cylinderPoint1}, \code{cylinderPoint2}
+and \code{cylinderRadius}. \code{resimInit} reads the region back from the
+metadata --- window geometry is never re-specified by hand.
+
+\begin{warningbox}
+Two source-side laws protect every later stage. First,
+\code{timeFormat general;} --- a \code{fixed} time format breaks
+time-directory lookups of the store. Second, \code{purgeWrite 0;} --- the
+checkpoints inside the window are the replay initial conditions and the
+interior ground truth; purging them destroys both.
+\end{warningbox}
+
+% ============================================================================
+\section{Installation and build}
+\label{sec:install}
+
+\subsection{Requirements}
+
+OpenFOAM v2606 (openfoam.com line) with its \code{wmake} toolchain, plus
+\code{gcc}/\code{g++}. PETSc is optional: without it everything builds
+except \code{pimpleFoamPrecise} (needs PETSc + MUMPS) and
+\code{resimPotential} (needs plain PETSc) --- enough for modes
+1-functional, 2 and 3. Mode-1 \emph{strict-0} needs PETSc.
+
+\begin{lstlisting}[language=bash]
+# Ubuntu/Debian:
+curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
+sudo apt install openfoam2606-dev
+source /usr/lib/openfoam/openfoam2606/etc/bashrc
+
+git clone --branch main-total https://dev.cs.upt.ro/alin.anton/resimFoam.git
+cd resimFoam && ./Allwmake
+\end{lstlisting}
+
+\code{Allwmake} checks its preconditions first --- compilers, the OpenFOAM
+environment, and, when \code{PETSC\_DIR} is set, that PETSc actually
+carries what the solvers need --- and reports what is missing instead of
+letting the compiler fail obscurely. It also installs man pages
+(\code{man resimInit}, \code{man pimpleFoamPrecise}, \dots).
+
+\subsection{PETSc for mode-1 strict-0}
+\label{sec:install:petsc}
+
+\code{bootstrapPetsc.sh} builds a suitable PETSc (verified against 3.25):
+
+\begin{lstlisting}[language=bash]
+git clone -b release https://gitlab.com/petsc/petsc ~/petsc
+export PETSC_DIR=~/petsc
+./bootstrapPetsc.sh                  # default arch-linux-c-opt
+export PETSC_ARCH=arch-linux-c-opt
+./Allwmake
+\end{lstlisting}
+
+If you configure PETSc by hand, the flags are not optional:
+
+\begin{lstlisting}[language=bash]
+./configure PETSC_ARCH=arch-linux-c-opt --with-debugging=0 \
+    --with-mpi-dir=$MPI_ARCH_PATH \
+    --download-openblas --download-openblas-use-pthreads \
+    --download-mumps --download-scalapack
+\end{lstlisting}
+
+\begin{warningbox}
+\textbf{No \code{--with-openmp} --- this is the load-bearing choice.}
+Mode-1 strict-0 is byte-exact only when MUMPS runs single-threaded;
+\code{--with-openmp} builds MUMPS threaded, which silently breaks strict-0
+at \code{OMP\_NUM\_THREADS}${}>1$ (at the $\sim$$10^{-14}$ level). Omitting
+it builds MUMPS sequential, and strict-0 then holds at \emph{any} thread
+count. Likewise, \code{--with-mpi-dir} must point at OpenFOAM's own MPI ---
+a PETSc that downloads its own MPI puts two implementations in one binary,
+and parallel behaviour is then undefined. On Debian/Ubuntu's split OpenMPI
+use \code{--with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90} instead;
+\code{bootstrapPetsc.sh} detects the layout automatically.
+\end{warningbox}
+
+\begin{notebox}
+\textbf{Two threading knobs.} \code{OMP\_NUM\_THREADS} drives the solver's
+own OpenMP loops (bit-safe at any width); \code{OPENBLAS\_NUM\_THREADS}
+drives the pthreads OpenBLAS inside MUMPS's dense kernels (proven not to
+break strict-0). Set the latter explicitly --- unset, pthreads OpenBLAS
+grabs every core. The measured speed optimum for strict-0 pairs is
+\code{OMP\_NUM\_THREADS=1} with \code{OPENBLAS\_NUM\_THREADS=4}.
+\end{notebox}
+
+\subsection{Optional store encryption}
+
+\code{FOAM\_USE\_SODIUM=1 ./Allwmake} compiles the \code{sodiumCrypto}
+sealed-box store encryption against \code{libsodium}~\cite{libsodium}
+(\cref{sec:crypto}); without the flag the encryption code compiles to
+no-ops. The container images build with it enabled.
+
+% ============================================================================
+\section{Quick start}
+\label{sec:quickstart}
+
+\subsection{One-command functional test}
+
+\begin{lstlisting}[language=bash]
+cd tutorials/squareCylinderFace && ./Alltest    # ~10-20 min, serial
+\end{lstlisting}
+
+exercises, from nothing: extraction (binary store, ghost band + gradients),
+window initialization (\code{resimInit}), a mode-2 replay (band + sponge)
+and a mode-3 replay (rim BCs), each gated on activation evidence in the
+logs.
+
+\subsection{Gated per-mode test cases (box window)}
+
+Each mode directory chains extraction $\to$ resimulation $\to$ validation
+with a single \code{./Allrun} and ends with a printed verdict
+\code{TESTCASE sqc-<mode>: PASS/FAIL}:
+
+\begin{lstlisting}[language=bash]
+cd tutorials/squareCylinderFace/testcases/mode2-band
+COARSE=1 ./Allrun          # minutes-scale functional pass
+./Allclean                 # removes run products
+\end{lstlisting}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Sizing and coverage knobs of the box-window test cases.}
+\label{tab:knobs}
+\begin{tabular}{@{}lp{10.5cm}@{}}
+\toprule
+\textbf{knob} & \textbf{effect} \\
+\midrule
+(default) & verbatim production mesh, $dx=0.001$, 3.3M cells --- hours to
+            days; a bold warning with a wall-time estimate is printed first \\
+\code{COARSE=1} & $dx=0.003$, $\sim$115k-cell source, minutes; identical
+            dictionaries except that one line \\
+\code{TEND=0.001} & (mode 1) shortens the \emph{window} at production
+            resolution --- the sound $\sim$1\,h check of strict-0 at
+            production $dx$; strict-0 is a congruence property and the gate
+            compares every step \\
+\code{STRIDE=25} & (mode 2) thins the store so the band fvOption
+            cubic-interpolates the gaps in time \\
+\code{REFINE=1} & (mode 3) refines the rim so the store is barycentrically
+            interpolated in space \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Gated per-mode test cases (TSG, cylinder window)}
+
+The TSG test cases (\code{tutorials/swirlBandAMI/testcases/}) run the same
+three-mode ladder on the 2.7M-cell swirl-generator machine with a
+cylindrical window and k-$\omega$ SST-SAS transported turbulence. They
+need a TSRsetup-lineage source case (full mesh + a developed reconstructed
+checkpoint), pointed at by \code{TSG\_SOURCE\_CASE}; heavy run data goes to
+\code{TSG\_RIG}, outside the repository. \code{LONGER=$n$} multiplies the
+default window length.
+
+\subsection{The statistical campaign}
+
+\begin{lstlisting}[language=bash]
+cd tutorials/squareCylinderFace/validation-12s
+./Allrun-campaign            # VERBATIM 12 s campaign: days
+COARSE=1 ./Allrun-campaign   # coarse functional pass of the same pipeline
+\end{lstlisting}
+
+One source run feeds modes 2 and 3; the Lyn/Trias reference data is
+fetched automatically so the profile figures carry the experiment and the
+DNS (\cref{sec:validation}).
+
+% ============================================================================
+\section{Extraction: the \texttt{resimExtract} function object}
+\label{sec:extract}
+
+Add a \code{resimExtract} block to the source case's
+\code{controlDict.functions}:
+
+\begin{lstlisting}[language=OpenFOAM]
+resimWindow
+{
+    type            resimExtract;
+    box             ( (x0 y0 z0) (x1 y1 z1) );
+    // or: cylinder ( (p1x p1y p1z) (p2x p2y p2z) R );  // axis p1->p2
+    fields          ( U p k omega );
+    gradientFields  ( p k omega );      // scalar d/dn on faces
+    extractGradients true;
+    extractVectorGradients true;
+    vectorGradientFields ( U );         // per-component d/dn
+    extractGhostCells true;             // band data (3 layers + phi)
+    nGhostLayers    3;
+    initialFields   ( );                // default: ICs from checkpoints
+    outputDir       "<store path>";
+    writeFormat     binary;
+    writeControl    timeStep;
+    writeInterval   1;
+    timeStart       <t0>;
+    timeEnd         <t1>;
+}
+\end{lstlisting}
+
+\subsection{Window regions}
+
+\textbf{box} takes the two opposite corners; \textbf{cylinder} takes the
+two axis endpoints and the radius. Cell selection for the cylinder is the
+exact axial-projection + radial-distance test --- not a bounding box. A
+cylinder whose radius exceeds the local wall radius (as in the TSG
+draft-tube cone) is clipped by the walls, giving a wall-bounded cylindrical
+slab. The region must be fully internal to the domain. The chosen region
+and its parameters are recorded in \code{extractionMetadata}
+(\cref{sec:concepts:store}) and read back by \code{resimInit} and by
+\code{pimpleFoamPrecise}'s dump machinery.
+
+\subsection{The frozen wall-distance store}
+\label{sec:extract:walldist}
+
+SST-family turbulence models evaluate their blending functions on the wall
+distance $y$, and a window replay cannot see walls \emph{outside} the
+window: its own \code{meshWave} assigns band cells near such walls a
+different $y$ than the source. \code{resimExtract} therefore dumps the
+source mesh's $y$ over the window cells once per store
+(\code{ghostCells/yWall} + \code{yWallCells};
+\code{extractWallDist}, default: follows \code{extractGhostCells}), and
+the replay member loads it via the \code{pimpleFoamPrecise} PIMPLE flag
+\code{sourceWallDist} (\cref{sec:m1}). Algebraic-LES sources are immune
+(no $y$ in the closure) and simply ignore the store.
+
+\subsection{Loading the library}
+
+Prefer linking: add \code{-lresimFoam} (and
+\code{-L\$(FOAM\_USER\_LIBBIN)}) to your solver's \code{Make/options} ---
+this loads the library on every MPI rank at exec time.
+\code{libs (resimFoam)} in \code{controlDict} also works for serial or
+quick use.
+
+\begin{warningbox}
+Never combine \code{libs (resimFoam)} with \code{LD\_PRELOAD} of the same
+library: the duplicate runtime-table registration aborts the run.
+\end{warningbox}
+
+% ============================================================================
+\section{Window cases: \texttt{resimInit}}
+\label{sec:init}
+
+\code{resimInit} turns a store into a fully configured window case: the
+subset mesh with the rim collected in the \code{oldInternalFaces} patch,
+\code{system/} and \code{constant/} derived from the source, initial
+fields from a chosen checkpoint, and the replay BCs.
+
+\begin{lstlisting}[language=bash]
+# band-mode window (modes 1 and 2):
+resimInit -sourceCase ../source -ghostCells -nGhostLayers 3 \
+          -initialFields "(U p nut)" -overwrite
+# face-mode window (mode 3):
+resimInit -sourceCase ../source -mode3BC -lInf 0.04 -overwrite
+\end{lstlisting}
+
+\begin{table}[htbp]
+\centering\small
+\caption{\code{resimInit} options (see \code{man resimInit} for the full list).}
+\label{tab:resiminit}
+\begin{tabular}{@{}lp{9.8cm}@{}}
+\toprule
+\textbf{option} & \textbf{meaning} \\
+\midrule
+\code{-sourceCase} \emph{dir} & source case directory (required) \\
+\code{-extractDir} \emph{dir} & directory containing the extracted data \\
+\code{-ghostCells} & include the ghost band; band cells are overwritten
+  from the store each step, preserving the interior FVM stencil \\
+\code{-nGhostLayers} $N$ & band width (default: from the metadata) \\
+\code{-initialFields} \emph{list} & fields to subset for initial conditions \\
+\code{-mode3BC} & production mode-3 rim BCs: U $\to$ \code{resimValue}
+  (advective, non-reflecting, \code{gradU} reference gradient), $p$ $\to$
+  \code{resimPressure} (Robin); requires \code{-lInf} and stored
+  \code{gradU}/\code{gradp} \\
+\code{-lInf} \emph{scalar} & mode-3 relaxation length; $\sim$1 body
+  diameter for bluff-body wakes, $\geq 10$ for strongly swirling flow \\
+\code{-inletOutletBC} & \code{resimInletOutlet} on U, zeroGradient scalars \\
+\code{-preciseBC} & HbyA-based U BC + \code{resimPressure} \\
+\code{-outletDirection} \emph{v}, \code{-outletFraction} \emph{s} & split
+  the rim into \code{oldInternalFaces} + outlet (pressure relief);
+  fraction of the window extent used (default 0.1) \\
+\code{-refineLevel} / \code{-coarsenLevel} $N$ & change the window
+  resolution; the resim BCs interpolate the store spatially at runtime \\
+\code{-correctMassFlux} & least-squares mass-flux correction of the stored
+  rim velocity \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Time-state mirroring.} The source's \code{<t0>/uniform/time}
+(timeIndex, deltaT) is mirrored into the window start directory, so the
+replay takes the same first \code{backward} ddt step a source restart
+would --- the PAIR STATE LAW of \code{pimpleFoamPrecise}(1).
+
+\subsection{Time interpolation of the stored tables}
+\label{sec:init:interp}
+
+The resim BCs read the tables at arbitrary replay times using one of three
+modes (\cref{tab:time-interp-modes}); cubic is the recommended default for
+unsteady turbulent flows and is what the strided stores of the validation
+campaign rely on. The cubic scheme is a Catmull-Rom
+spline~\cite{Barry1988}: with uniform knots $t_{i-1},t_i,t_{i+1},t_{i+2}$
+and $s=(t-t_i)/\Delta t \in [0,1]$,
+
+\begin{equation}
+v(s) = \tfrac{1}{2}
+\begin{bmatrix} 1 & s & s^2 & s^3 \end{bmatrix}
+\begin{bmatrix}
+ 0 & 2 & 0 & 0\\
+-1 & 0 & 1 & 0\\
+ 2 & -5 & 4 & -1\\
+-1 & 3 & -3 & 1
+\end{bmatrix}
+\begin{bmatrix} v_{i-1}\\ v_i\\ v_{i+1}\\ v_{i+2} \end{bmatrix},
+\label{eq:catmullrom}
+\end{equation}
+
+giving $C^1$-continuous values that pass through every knot.
+\code{resimInit} sets the window \code{startTime}/\code{endTime} so the
+scheme always has its lookback knots.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Time interpolation modes of the resim boundary conditions.}
+\label{tab:time-interp-modes}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Mode} & \textbf{Start} & \textbf{Timesteps used} & \textbf{Use case} \\
+\midrule
+\code{none} (exact) & $t_0$ & 1 (exact match) & highest fidelity, dense stores \\
+\code{linear} & $t_1$ & 2 (bracketing) & smoothly varying flows \\
+\code{cubic} & $t_2$ & 4 (Catmull-Rom) & unsteady turbulence (recommended) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.95]
+    \node[font=\small\sffamily\bfseries, color=primarydark] at (2.5,4.8) {Linear interpolation};
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (0,0) -- (5.2,0);
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (0,0) -- (0,4.2);
+    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (5.2,-0.1) {$t$};
+    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (-0.1,4.2) {$v$};
+    \coordinate (P0) at (0.5,1.5); \coordinate (P1) at (1.8,3.2);
+    \coordinate (P2) at (3.5,2.0); \coordinate (P3) at (4.5,2.8);
+    \draw[primaryblue, thick] (P0) -- (P1) -- (P2) -- (P3);
+    \fill[primaryblue] (P0) circle (3pt); \fill[primaryblue] (P1) circle (3pt);
+    \fill[primaryblue] (P2) circle (3pt); \fill[primaryblue] (P3) circle (3pt);
+    \fill[secondarygreen] (2.5,2.72) circle (3pt);
+    \draw[secondarygreen, dashed] (2.5,0) -- (2.5,2.72);
+    \draw[red, thick, ->] (1.8,3.4) -- (2.2,3.8);
+    \node[font=\tiny\sffamily, color=red, anchor=west] at (2.3,3.7) {$C^0$ only};
+    \node[font=\small\sffamily\bfseries, color=primarydark] at (9,4.8) {Cubic (Catmull-Rom)};
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (6.5,0) -- (11.7,0);
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (6.5,0) -- (6.5,4.2);
+    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (11.7,-0.1) {$t$};
+    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (6.4,4.2) {$v$};
+    \coordinate (Q0) at (7,1.5); \coordinate (Q1) at (8.3,3.2);
+    \coordinate (Q2) at (10,2.0); \coordinate (Q3) at (11,2.8);
+    \draw[accentpurple, thick, smooth, tension=0.4] plot coordinates {(Q0) (Q1) (Q2) (Q3)};
+    \fill[primaryblue] (Q0) circle (3pt); \fill[primaryblue] (Q1) circle (3pt);
+    \fill[primaryblue] (Q2) circle (3pt); \fill[primaryblue] (Q3) circle (3pt);
+    \fill[secondarygreen] (9,2.85) circle (3pt);
+    \draw[secondarygreen, dashed] (9,0) -- (9,2.85);
+    \draw[secondarygreen, thick, ->] (8.3,3.4) -- (8.7,3.6);
+    \node[font=\tiny\sffamily, color=secondarygreen, anchor=west] at (8.8,3.5) {$C^1$ smooth};
+\end{tikzpicture}
+\caption{Linear interpolation is only $C^0$ at the knots; the Catmull-Rom
+cubic used by the resim BCs is $C^1$-smooth through the same data.}
+\label{fig:linear-vs-cubic}
+\end{figure}
+
+% ============================================================================
+% The three implementation sections, maintained as standalone fragments.
+% ============================================================================
+\clearpage
+\input{implementation-mode1}
+\clearpage
+\input{implementation-mode2}
+\clearpage
+\input{implementation-mode3}
+\clearpage
+
+% ============================================================================
+\section{Store compression: the validated recipes}
+\label{sec:compression}
+
+The offline tools compress an \emph{existing} store in place --- always on
+an isolated copy (each file is guarded: it must live inside the case, no
+symlinks or hardlinks, precisely so a shared store cannot be mutilated by
+accident). The two solver-validated winner recipes on the square-cylinder
+LES are:
+
+\subsection{Mode 3 (rim face tables): 6/3/static/static}
+
+$\bU$ 6-bit and $p$ 3-bit block-float, both gradient series replaced by
+their time means --- 22.2$\times$ face / 142$\times$ window-total
+compression at $+0.1/+0.7/-3.5\,\%$ peak Reynolds-stress error:
+
+\begin{lstlisting}[language=bash]
+resimQuantize -case CASE -patch oldInternalFaces -field U -ncomp 3 -mant 6
+resimQuantize -case CASE -patch oldInternalFaces -field p -ncomp 1 -mant 3
+resimStatic   -case CASE -field gradp -ncomp 1
+resimStatic   -case CASE -field gradU -ncomp 3
+\end{lstlisting}
+
+\subsection{Mode 2 (ghost band): A12 + p8}
+
+The band velocity is stored as a discrete vector potential $\bA$ (one
+circulation per edge, least-squares fit of $\nabla\times\bA$ to the source
+band fluxes), quantized block-float 12-bit, and reconstructed as
+$\bU=\nabla\times\bA$: $\nabla\!\cdot\!\bU$ stays at machine zero for
+\emph{any} bit depth, because rounding $\bA$ cannot break the telescoping
+$\partial_2\partial_1=0$ cancellation. This is load-bearing: rounding
+$\bU$ or the fluxes directly re-injects a mass source (float32 fluxes give
+$\nabla\!\cdot\!\bU\sim 5\times10^{-7}$ --- exactly the divergence at
+which direct runs crash). Band $p$ carries no divergence constraint and is
+quantized directly, block-float 8-bit:
+
+\begin{lstlisting}[language=bash]
+resimPotential -roundtrip -mant 12     # A12: divergence-locked band U
+resimQuantize -case CASE -patch ghostCells -field p -ncomp 1 -mant 8
+\end{lstlisting}
+
+At store cadence $N=50$ this reaches 590\,KB/frame $=$ 24.2$\times$
+interior compression; the band is reconstructed between frames by the
+cubic time interpolation of \cref{sec:init:interp}.
+
+\begin{warningbox}
+\textbf{Quantize what the solver actually reads.} The BCs resolve their
+tables via \code{fieldTableName} (and \code{refGradFieldName}). A case
+configured with \code{fieldTableName HbyA} never reads the \code{U} table
+--- a sweep that quantizes \code{U} then only measures the tolerance of
+the fields that \emph{were} read. Verify the consumed table names in the
+BC dictionaries before any sweep.
+\end{warningbox}
+
+\subsection{Gates}
+
+\code{tools/validate-recipes.sh} exercises the codec tools on real
+test-case stores and exits 0 iff every gate passes: the A12
+reconstruction's $\nabla\!\cdot\!\bU$ stays at machine zero (and beats
+direct float32 flux rounding), block-float is a true projection (lossy yet
+idempotent), and \code{resimStatic} leaves every frame equal to the time
+mean.
+
+% ============================================================================
+\section{Store encryption}
+\label{sec:crypto}
+
+With \code{FOAM\_USE\_SODIUM=1}, stores can be encrypted at rest using
+libsodium sealed boxes~\cite{libsodium}: extraction encrypts to a public
+key, and only the private-key holder can replay. \code{resimCryptoTest}
+self-tests the machinery, and \code{tools/validate-crypto.sh} gates two
+properties: the round trip recovers the plaintext byte-for-byte, and a
+decrypt with the wrong key is refused (hard abort). Without a sodium
+build, \code{resimCryptoTest} exits 2 and the validator reports SKIP.
+
+% ============================================================================
+\section{Validation campaigns}
+\label{sec:validation}
+
+\subsection{Tier 1: mechanism gates}
+
+The per-mode test cases (\cref{sec:quickstart}) are anti-vacuous: PASS
+requires the endpoint time directory \emph{and} grep-able activation
+evidence in the replay logs (OpenFOAM silently ignores a headerless
+\code{fvOptions}, so ``the run completed'' alone proves nothing). Mode 1
+gates on exact $0.0$; modes 2 and 3 gate on activation plus statistics
+reports.
+
+\subsection{Tier 2: the 12\,s square-cylinder campaign}
+
+The fast gates prove each tool is \emph{correct} on tiny windows; they
+cannot prove a winner recipe holds \emph{converged turbulence statistics}.
+The directory \code{tutorials/squareCylinderFace/validation-12s/} builds
+that run end to end: a 12\,s source with
+\code{fieldAverage} and station probes feeds one shared extraction; the
+winner recipe compresses the store; \code{pimpleFoamPrecise} replays the
+window $[6,12]$\,s; \code{resimCompare} and wake-centreline samples
+compare the statistics; figures overlay source vs.\ replay vs.\ the
+Lyn LDV experiment~\cite{Lyn1995} and the Trias DNS~\cite{Trias2015}
+(ERCOFTAC UFR2-02 station layout~\cite{ERCOFTAC043}); a tolerance gate on
+the peak Reynolds-stress error (\code{RSTOL}, default 0.05) writes the
+verdict to \code{report.txt}.
+
+\begin{lstlisting}[language=bash]
+./Allrun-campaign                     # both modes, one shared source
+MODE=2 SIZE=COARSE ./run-validation.sh   # or one mode by hand
+\end{lstlisting}
+
+Reference data is fetched automatically (\code{SKIP\_REFDATA=1} for
+air-gapped machines); plotting prefers matplotlib, falling back to xmgrace
+then gnuplot.
+
+\begin{notebox}
+The RSTOL gate is meaningless on windows shorter than one shedding cycle:
+the relative-error denominator is $\sim$0 there. Short-window campaign
+invocations prove the \emph{pipeline}; only the full window proves the
+statistics.
+\end{notebox}
+
+\subsection{The TSG cylinder-window campaign (SST-SAS)}
+\label{sec:validation:tsg}
+
+The \code{tutorials/swirlBandAMI/} campaign exercises everything the
+square-cylinder case cannot: a \emph{cylindrical} window, transported
+turbulence (k-$\omega$ SST-SAS, so $k$ and $\omega$ join the stores and
+the band constraints), a rotating machine (frozen rotor for mode-1
+congruence), and the frozen wall-distance remedy. Validation references
+are the Bosioc LDV profiles (\code{W\_0/W\_1/W\_2}, shipped under
+\code{validation/measurements/}) and the swirl-generator literature%
+~\cite{Petit2011}.
+
+The mode-1 strict-0 gate on this campaign passes with exact zeros. The
+2026-08-04 run of \code{testcases/mode1-strict0} (container build,
+sequential MUMPS): on the 522{,}164-cell cylinder window (485{,}525
+interior + 36{,}639 band cells) carved from the 2.7M-cell machine,
+
+\begin{itemize}
+  \item pair $\max|\Delta| = 0.0$ on $\bU$, $p$, $k$, $\omega$, $\nu_t$ at
+        every step, band and interior alike;
+  \item final step bit-identical: 0 differing 64-bit words in 1{,}566{,}492
+        velocity components plus $4\times 522{,}164$ scalars;
+  \item frozen wall distance bit-identical on all 522{,}164 window cells.
+\end{itemize}
+
+The SST-SAS-specific measures that close this pair --- the symmetric
+$k$/$\omega$ band Dirichlet with \code{unitDiagDirichlet}, pinned smooth-solver
+sweep counts, and \code{sourceWallDist} --- are detailed in \cref{sec:m1}
+and in the test-case README.
+
+% ============================================================================
+\section{Parallel execution and threading}
+\label{sec:parallel}
+
+\subsection{Rank rules}
+
+Extraction and the mode-2/3 replays are parallel by default; the
+validation scripts derive rank counts from the node's \emph{physical}
+cores (SMT nodes report double, and oversubscription is forbidden). The
+band and rim forcing are rank-count independent: master gathers use
+\code{globalIndex}, the global rim geometry is broadcast so every rank
+sees the same sponge distances, and processor-cyclic patches are excluded
+from window exchanges. Measured on the 701k-cell verbatim subset, the
+replay speedup is $5.8\times$ at 24 ranks (79\,\% of the Amdahl ceiling
+for that mesh); 12--16 ranks is the sweet spot on a shared node.
+
+The mode-1 strict-0 replay is \emph{serial by law}: domain decomposition
+reorders floating-point summation and breaks bit-exactness. The law binds
+mode 1 only.
+
+\subsection{Robustness rules (baked into the code)}
+
+On AMI-bearing meshes, never construct a live submesh as a side effect
+(it corrupts lazy cyclicAMI state and later boundary evaluations crash far
+from the cause); every collective must execute unconditionally on all
+ranks (flags that gate collectives are globally reduced); and parallel
+changes are smoke-tested at production-like rank counts --- this bug class
+is invisible serial and at 3 ranks.
+
+% ============================================================================
+\section{Containers and clusters}
+\label{sec:container}
+
+\code{container/resimFoam.def} (Apptainer) and \code{container/Dockerfile}
+are line-for-line mirrors: OpenFOAM v2606 + PETSc (sequential MUMPS,
+pthreads OpenBLAS) + resimFoam, built with the store encryption enabled.
+The image freezes the whole numerical stack --- ``same OpenBLAS'' is a
+strict-0 correctness precondition, and an image makes it true by
+construction.
+
+\begin{lstlisting}[language=bash]
+cd <repo root>                       # %files copies the build directory
+apptainer build --fakeroot container/resimFoam.sif container/resimFoam.def
+apptainer test  container/resimFoam.sif
+apptainer run --bind $PWD:/work --pwd /work container/resimFoam.sif \
+    bash -c 'cd tutorials/squareCylinderFace/testcases/mode1-strict0 \
+             && COARSE=1 ./Allrun'
+\end{lstlisting}
+
+\begin{warningbox}
+\code{run}, not \code{exec}: only the \code{\%runscript} sources the
+OpenFOAM environment, so \code{apptainer exec} dies immediately with
+``\code{blockMesh not in PATH}''. And never build from a working tree you
+develop in --- \code{\%files} copies it verbatim (a development tree's
+tool state can be many GB) and the build then fills \code{/tmp}; build
+from a fresh clone, or set \code{APPTAINER\_TMPDIR} to a large disk.
+\end{warningbox}
+
+Strict-0 replay is single-process, so it needs no host-MPI binding --- the
+hardest part of HPC containers does not apply to the mode that most needs
+reproducibility. Multi-rank \emph{source} runs launched from the host into
+the container need ABI-compatible OpenMPI on both sides; as shipped the
+image is for single-node use, so either run multi-node sources on the host
+directly or rebuild the image against the site's MPI. The image carries
+numpy and matplotlib, so the campaign figures are actually produced
+in-container. The Docker image is the local-dev/CI artifact; convert it
+with \code{apptainer build resimFoam.sif docker-daemon://...} for
+clusters. A Spack environment for the PETSc build is under \code{spack/}.
+
+% ============================================================================
+\section{Troubleshooting}
+\label{sec:trouble}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Known traps, their symptoms and the fixes.}
+\label{tab:traps}
+\begin{tabular}{@{}p{4.6cm}p{4.6cm}p{4.6cm}@{}}
+\toprule
+\textbf{symptom} & \textbf{cause} & \textbf{fix} \\
+\midrule
+replay cannot find store times &
+\code{timeFormat fixed} in the source controlDict &
+use \code{timeFormat general} \\
+\addlinespace[2pt]
+replay ICs or ground truth missing &
+\code{purgeWrite} pruned the window checkpoints &
+\code{purgeWrite 0} during extraction \\
+\addlinespace[2pt]
+mode-2 run ``passes'' but nothing was constrained &
+headerless \code{system/fvOptions} is silently ignored &
+keep the \code{FoamFile} header; gate on activation lines in the log \\
+\addlinespace[2pt]
+abort at startup: duplicate runtime table entry &
+\code{libs (resimFoam)} combined with \code{LD\_PRELOAD} &
+use one loading mechanism (prefer linking) \\
+\addlinespace[2pt]
+$\sim$20$\times$ slowdown, all cores busy &
+\code{OPENBLAS\_NUM\_THREADS} unset --- pthreads OpenBLAS grabs every core &
+export it explicitly (1--4) \\
+\addlinespace[2pt]
+strict-0 fails at $\sim$$10^{-14}$ at \code{OMP>1} &
+PETSc built \code{--with-openmp}: threaded MUMPS &
+rebuild PETSc without it (sequential MUMPS) \\
+\addlinespace[2pt]
+strict-0 FAIL, non-ECC hardware, not reproducible &
+possible DRAM bit-flip (a bit-flip can never forge a PASS) &
+replicate on ECC hardware before blaming the code \\
+\addlinespace[2pt]
+\code{mpi.h} not found building against PETSc &
+Ubuntu keeps OpenMPI headers in a multiarch subdir &
+export \code{PETSC\_MPI\_INC} to the real include dir \\
+\addlinespace[2pt]
+COARSE campaign still takes hours &
+\code{COARSE=1} shrinks the mesh, \emph{not} the 12\,s window &
+shorten \code{TEND}/\code{WIN\_*} for a pipeline check \\
+\addlinespace[2pt]
+mode-3 gate fails on a short window &
+below one shedding cycle the relative-error denominator is $\sim$0 &
+expected; the gate is meaningful on the full window only \\
+\addlinespace[2pt]
+\code{pgrep pimpleFoamPrecise} finds nothing &
+\code{/proc/<pid>/comm} truncates to 15 characters &
+\code{pgrep pimpleFoamPreci} or \code{pgrep -f} \\
+\addlinespace[2pt]
+script dies silently after \code{set -u} &
+OpenFOAM's \code{etc/bashrc} is not \code{set -u}-clean &
+source the environment \emph{before} \code{set -u} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Citing this work and license}
+\label{sec:citing}
+
+resimFoam implements the space-time window method developed
+in~\cite{Anton2011,Anton2011b,Anton2013}; the companion paper,
+\emph{``Minimal boundary-data extraction for re-simulation of 4D flow
+regions of interest''}, is in preparation. Until it appears, please cite
+the references above alongside the repository URL.
+
+resimFoam is free software under the GNU GPL v3 (see \code{COPYING} at the
+repository root); it builds on OpenFOAM~\cite{OpenFOAMv2606} (GPLv3) and
+links PETSc (BSD-2), MUMPS (CeCILL-C), OpenBLAS and ScaLAPACK (BSD), and
+optionally libsodium (ISC)~\cite{libsodium}. This manual is licensed CC
+BY-SA 4.0. OPENFOAM\textregistered{} is a registered trademark of OpenCFD
+Limited; this offering is not approved or endorsed by OpenCFD Limited.
+
+\bibliography{user-manual}
+
+\end{document}

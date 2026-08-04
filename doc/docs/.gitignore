@@ -1,0 +1,10 @@
+# LaTeX build intermediates -- the committed artifacts are the sources,
+# the Makefile and the built user-manual.pdf.
+*.aux
+*.log
+*.out
+*.toc
+*.bbl
+*.blg
+*.lof
+*.lot

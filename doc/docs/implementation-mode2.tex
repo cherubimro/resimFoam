@@ -1,0 +1,650 @@
+% ==========================================================================
+% implementation-mode2.tex — fragment: Mode 2 (ghost-band constraint, sponge,
+% parallel). Input by implementation.tex / impl-test2.tex. No preamble here.
+% Ground truth: resimFoam @ main — src/resimFoam/fvOptions/resimBandConstraint/,
+% src/resimFoam/extraction/resimExtract/, applications/resimInit/,
+% tutorials/squareCylinderFace/resim/mode2-band/fvOptions-snippet.txt,
+% tools/potential/; manuscripts mode2.tex, bc.tex, cpc-cpip.tex (mode-2).
+% ==========================================================================
+
+\tikzset{
+  m2actor/.style={draw=#1, fill=#1!12, rounded corners=2pt, thick,
+    font=\scriptsize\sffamily\bfseries, inner sep=3pt, minimum height=15pt},
+  m2note/.style={draw=black!30, fill=codebg, rounded corners=1.5pt,
+    font=\scriptsize, inner sep=2.5pt, align=center},
+  m2msg/.style={-{Stealth[length=5pt]}, thick, draw=#1},
+  m2lab/.style={font=\scriptsize, text=bodytext},
+  m2cell/.style={draw=black!35, minimum size=13.5pt, inner sep=0pt,
+    font=\scriptsize},
+  m2badge/.style={draw=#1, fill=#1!10, rounded corners=2pt,
+    font=\scriptsize, inner sep=3.5pt, align=left}
+}
+\newcommand{\okmk}{\textcolor{secondarygreen}{\checkmark}}
+\newcommand{\badmk}{\textcolor{divred}{$\boldsymbol\times$}}
+\newcommand{\ttlb}{\char`\{}  % proper cmtt braces (avoid OMS substitution)
+\newcommand{\ttrb}{\char`\}}
+
+\section{Mode 2 implementation: ghost-band constraint with sponge (parallel)}
+\label{sec:mode2impl}
+
+Mode 2 stores, at frame cadence $N$, only $\bU$ and $p$ on a three-cell-deep
+band of cells wrapping the window (the \code{ghostCells} cell zone; on the
+square-cylinder showcase 89\,127 of 454\,570 window cells, i.e.\ 19.6\%), and
+re-solves everything inside the band.  Four pieces implement it, and only one
+of them runs inside a solver process at replay time:
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+piece & kind & side & job \\
+\midrule
+\code{resimExtract} & function object & source run & write band values $+$ interface fluxes per frame \\
+\code{resimInit} & serial utility & offline & build window case, \code{ghostCells} zone, band maps \\
+\code{tools/potential}, \code{tools/*.py} & Python & offline & quantize the store (vector potential for $\bU$) \\
+\code{resimBandConstraint} & \code{fvOption} $\times2$ & replay run & pin band matrix rows to sponge-blended targets \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Solver-agnostic by construction: two dictionary entries}
+\label{sec:m2hook}
+
+\begin{sloppypar}
+The replay-side machinery is one templated class,
+\code{fv::ResimBandConstraint<Type>}, deriving
+\code{fv::cellSetOption}.  It is instantiated for both tensor ranks
+with \code{makeFvOption} in \code{resimBandConstraints.C}, which
+registers the two run-time-selectable constraint types
+\end{sloppypar}
+\begin{center}
+\code{scalarResimBandConstraint}\ \ \ \code{vectorResimBandConstraint}
+\end{center}
+A band replay is therefore \emph{configuration}, not code --- the
+validated production entries:
+\begin{center}
+\fcolorbox{black!15}{codebg}{\begin{minipage}{0.9\linewidth}\small\ttfamily
+\textcolor{black!55}{// tutorials/squareCylinderFace/resim/mode2-band/fvOptions-snippet.txt}\\
+ghostU \ttlb\ type vectorResimBandConstraint;\\
+\hspace*{3.35em}selectionMode cellZone;\ \ cellZone ghostCells;\\
+\hspace*{3.35em}dataDir "constant/boundaryData";\ \ fields ( U );\\
+\hspace*{3.35em}allowTimeInterpolation true;\ \ timeInterpolationScheme cubic;\\
+\hspace*{3.35em}sponge true;\ \ spongeThickness 0.010;\\
+\hspace*{3.35em}spongeProfile linear;\ \ spongeMinWeight 0.3; \ttrb\\[2pt]
+ghostP \ttlb\ type scalarResimBandConstraint;\ \ fields ( p );\ \ ...identical \ttrb
+\end{minipage}}
+\end{center}
+The code defaults differ from the validated recipe
+(\code{spongeProfile}: \code{cubicHermite}; \code{spongeMinWeight}:
+$0.0$) --- spell both out.  Transported-turbulence sources add
+\code{ghostK} / \code{ghostOmega} the same way.
+
+\paragraph{The \code{constrain} hook.}
+The class implements one virtual,
+\code{constrain(fvMatrix\&, label)}.  OpenFOAM's convention
+is that a solver hands every assembled transport matrix to the active
+\code{fvOptions} \emph{after} relaxation and \emph{immediately before} the
+linear solve; stock \code{pimpleFoam} does this in the momentum predictor of
+every PIMPLE outer iteration,
+\begin{center}
+\fcolorbox{black!15}{codebg}{\begin{minipage}{0.9\linewidth}\small\ttfamily
+UEqn.relax();\\
+fvOptions.constrain(UEqn);\ \ \textcolor{black!55}{// band rows of U replaced here}\\
+solve(UEqn == -fvc::grad(p));
+\end{minipage}}
+\end{center}
+and the stock turbulence models do the same for their $k$/$\omega$
+equations (\code{kOmegaSSTBase.C}); dispatch matches
+\code{eqn.psi().name()} against each option's \code{fields}
+list.  Two consequences make the design
+solver-agnostic by construction: (i)~the option sees nothing but the
+assembled \code{fvMatrix} --- no solver fields, no flux registers, no
+PIMPLE internals --- so it neither knows nor cares which solver built the
+matrix; and (ii)~because it edits the matrix \emph{before} the solve, the
+band participates in the implicit solution rather than being pasted over it
+afterwards.  Velocity and turbulence band replay therefore runs on an
+\emph{unmodified} \code{pimpleFoam}.  The pressure matrix is the one
+equation whose stock corrector does not yet expose the hook: pinning the
+$p$ rows needs the same single call, \code{fvOptions.constrain(pEqn)},
+placed just before the solve --- the reference replay solver carries it
+verbatim between \code{setReference} and \code{solve}; the constraint
+code itself is identical for $\bU$ and $p$.  Contrast mode 1: bit-exact replay
+constrains the \emph{arithmetic}, not just the algebra, and so needs a
+dedicated solver (Kahan-compensated assembly, canonical boundary-lift
+ordering, direct solve); mode 2 constrains only the assembled system and
+rides whatever solver assembled it.
+
+\subsection{The algebraic imposition: row replacement with a sponge target}
+\label{sec:m2algebra}
+
+At each call, \code{constrain()} builds one target value per band cell
+and hands the whole zone to \code{fvMatrix}'s
+\code{setValues(cells, targets)}.  For a band cell $i$ with diagonal
+$\alpha = a_{ii}$ and target $x_i^{\star}$, the verified
+\code{setValuesFromList} semantics are
+\begin{equation}
+  a_{ii}\leftarrow\alpha,\qquad
+  a_{ij}\leftarrow 0\ \ (j\neq i),\qquad
+  b_i\leftarrow \alpha\,x_i^{\star},\qquad
+  \underbrace{\;b_j\leftarrow b_j - a_{ji}\,x_i^{\star},\quad
+  a_{ji}\leftarrow 0\;}_{\text{every neighbour } j\text{ of } i}
+  \label{eq:m2setvalues}
+\end{equation}
+i.e.\ the row is reduced to $\alpha\,x_i = \alpha\,x_i^{\star}$ with the
+diagonal \emph{kept} (conditioning preserved), and the now-known coupling
+$a_{ji}x_i^{\star}$ is folded into each neighbour's right-hand side before
+the column entries are zeroed.  Row \emph{and} column are cleared together,
+so a symmetric (SPD) matrix stays symmetric --- the fact that keeps DIC-PCG
+admissible in Sec.~\ref{sec:m2replay}.  The target is the \emph{sponge
+blend}
+\begin{equation}
+  x_i^{\star}(t)\;=\;w(d_i)\,x_i^{\mathrm{tab}}(t)
+  \;+\;\bigl(1-w(d_i)\bigr)\,x_i^{\mathrm{num}},
+  \label{eq:m2sponge}
+\end{equation}
+where $x_i^{\mathrm{tab}}$ is the stored band value (cubically
+time-interpolated, Sec.~\ref{sec:m2store}), $x_i^{\mathrm{num}}$ the
+window's own current solution read off \code{eqn.psi()}, and $w(d_i)$ a
+weight built once at startup from the distance $d_i$ of each band cell to
+the nearest \code{oldInternalFaces} rim face (gathered globally, so every
+rank measures against the true rim).  With $\hat d =
+\min\!\bigl((d-d_{\min})/\Delta,\,1\bigr)$ and $\Delta =
+\min(d_{\max}-d_{\min},\,\delta)$ the profile choices are
+\begin{equation}
+  w=\max\bigl(w_{\min},\,P(\hat d\,)\bigr),\qquad
+  P_{\mathrm{linear}}=1-\hat d,\quad
+  P_{\mathrm{cubicHermite}}=1-3\hat d^{\,2}+2\hat d^{\,3},\quad
+  P_{\sin^2}=\cos^2\!\bigl(\tfrac{\pi}{2}\hat d\,\bigr),
+  \label{eq:m2weight}
+\end{equation}
+which for the validated $(\delta, w_{\min}) = (0.010\,\mathrm{m},\,0.3)$
+and the linear profile is exactly $w(d)=\max(0.3,\,1-d/\delta)$
+(Fig.~\ref{fig:m2sponge}).  \code{sponge false} makes $w\equiv 1$ ---
+Eq.~\eqref{eq:m2sponge} collapses, \emph{bit-exactly in the code path},
+to hard Dirichlet pinning of every band cell: mode-1 functional replay
+is the $w{=}1$ limit.
+
+\begin{figure}[!tbp]
+\centering
+\begin{tikzpicture}[line cap=round]
+  % ---- matrix overview -------------------------------------------------
+  \draw[fill=white, draw=black!45] (0,0) rectangle (3.4,-3.4);
+  \foreach \y in {-0.55,-1.35,-2.15,-2.75,-3.05}
+    \fill[primarylight] (0.02,\y) rectangle (3.38,\y-0.13);
+  \draw[black!35, line width=2.6pt] (0.09,-0.09) -- (3.31,-3.31);
+  \foreach \y in {-0.55,-1.35,-2.15,-2.75,-3.05}
+    \fill[primaryblue] ({-\y-0.065-0.0675},\y) rectangle ({-\y-0.065+0.0675},\y-0.13);
+  \node[m2lab, anchor=south] at (1.7,0.05) {$A$\ \ (band rows highlighted)};
+  % x and b columns
+  \draw[fill=white, draw=black!45] (3.95,0) rectangle (4.45,-3.4);
+  \foreach \y in {-0.55,-1.35,-2.15,-2.75,-3.05}
+    \fill[primarylight] (3.97,\y) rectangle (4.43,\y-0.13);
+  \node[m2lab, anchor=south] at (4.2,0.05) {$x$};
+  \node[m2lab] at (4.75,-1.7) {$=$};
+  \draw[fill=white, draw=black!45] (5.05,0) rectangle (5.55,-3.4);
+  \foreach \y in {-0.55,-1.35,-2.15,-2.75,-3.05}
+    \fill[warninglight] (5.07,\y) rectangle (5.53,\y-0.13);
+  \node[m2lab, anchor=south] at (5.3,0.05) {$b$};
+  % ---- zoom: band row i ------------------------------------------------
+  \begin{scope}[shift={(7.1,-0.45)}]
+    \node[m2lab, anchor=west] at (-0.1,0.42) {band row $i$ after \code{setValues}:};
+    \foreach \k/\t in {0/0,1/0,3/0,4/0,5/0}
+      \node[m2cell] at (0.24+\k*0.48,0) {$\t$};
+    \node[m2cell, fill=primaryblue, text=white] at (0.24+2*0.48,0) {$\alpha$};
+    \draw[black!45] (2.9,-0.24) -- (2.9,0.24);
+    \node[m2lab, anchor=west] at (3.02,0)
+      {$b_i=\alpha\bigl[\,\textcolor{warningorange}{w_i}\,
+        \textcolor{primarydark}{x_i^{\mathrm{tab}}}
+        +(1-\textcolor{warningorange}{w_i})\,
+        \textcolor{secondarygreen}{x_i^{\mathrm{num}}}\bigr]$};
+  \end{scope}
+  % ---- zoom: neighbour row j -------------------------------------------
+  \begin{scope}[shift={(7.1,-1.75)}]
+    \node[m2lab, anchor=west] at (-0.1,0.42) {interior neighbour row $j$:};
+    \node[m2cell] at (0.24,0) {$\cdot$};
+    \node[m2cell, fill=black!6] at (0.72,0) {$a_{jj}$};
+    \node[m2cell] at (1.20,0) {\textcolor{divred}{$\boldsymbol 0$}};
+    \node[m2cell] at (1.68,0) {$\cdot$};
+    \node[m2cell] at (2.16,0) {$\cdot$};
+    \draw[black!45] (2.9,-0.24) -- (2.9,0.24);
+    \node[m2lab, anchor=west] at (3.02,0)
+      {$b_j \leftarrow b_j - \textcolor{divred}{a_{ji}}\,x_i^{\star}$
+       \ (coupling folded into the source)};
+    \node[m2lab, text=divred!85] at (1.20,-0.52) {\scriptsize was $a_{ji}$};
+  \end{scope}
+  % ---- notes -------------------------------------------------------------
+  \node[m2note, anchor=north west, text width=12.35cm] at (0,-3.85)
+   {row \emph{and} column of every band cell are cleared
+    $\Rightarrow$ the pressure matrix stays SPD (DIC-PCG safe,
+    Sec.~\ref{sec:m2replay}); \ diagonal $\alpha$ is kept, never rescaled; \
+    $\textcolor{warningorange}{w}\equiv 1$ (\code{sponge false})
+    $\Rightarrow$ hard Dirichlet $=$ mode-1 functional replay.};
+  % callout lines from a band stripe to the row strip
+  \draw[black!35, densely dotted] (3.4,-1.35) -- (6.95,-0.45);
+  \draw[black!35, densely dotted] (3.4,-1.48) -- (6.95,-1.75);
+\end{tikzpicture}
+\caption{Row replacement performed by \code{resimBandConstraint} through
+\code{fvMatrix::setValues} (Eq.~\eqref{eq:m2setvalues}), on every equation
+the solver routes through \code{fvOptions.constrain}.  Each band-cell row
+becomes $\alpha x_i = \alpha x_i^{\star}$ with the sponge-blended target of
+Eq.~\eqref{eq:m2sponge}; the cut couplings reappear explicitly in the
+neighbouring rows' sources, so the interior system remains consistent and
+the band is solved \emph{implicitly with} the interior, not overwritten
+after it.}
+\label{fig:m2matrix}
+\end{figure}
+
+\begin{figure}[!tbp]
+\centering
+\begin{tikzpicture}[line cap=round, x=1cm, y=1cm]
+  % layer strips (thirds of the relax range [0, delta] = [0, 7.2])
+  \fill[black!4] (0,0) rectangle (2.4,3.6);
+  \fill[black!4] (4.8,0) rectangle (7.2,3.6);
+  \node[m2lab, text=black!55] at (1.2,0.24) {L3 (outer)};
+  \node[m2lab, text=black!55] at (3.6,0.24) {L2};
+  \node[m2lab, text=black!55] at (6.0,0.24) {L1 (inner)};
+  % gridlines
+  \draw[black!22, dashed] (0,3.6) -- (8.1,3.6);
+  \node[m2lab, text=black!55, anchor=west] at (2.35,3.82)
+    {sponge off: $w\equiv 1$ $\Rightarrow$ hard Dirichlet (mode-1 functional)};
+  \draw[warningorange, dashed, thick] (0,1.08) -- (8.1,1.08);
+  \node[m2lab, text=warningorange, anchor=west] at (5.05,0.82)
+    {$w_{\min}=0.3$ (floor)};
+  % axes
+  \draw[-{Stealth[length=5pt]}, black!60] (0,0) -- (8.55,0);
+  \node[m2lab, anchor=west] at (8.6,0) {$d$ [mm]};
+  \draw[-{Stealth[length=5pt]}, black!60] (0,0) -- (0,4.15);
+  \node[m2lab, left] at (0,4.1) {$w$};
+  \foreach \d/\x in {0/0, 5/3.6, 10/7.2}
+    { \draw[black!60] (\x,0) -- (\x,-0.07);
+      \node[m2lab, below] at (\x,-0.05) {\d}; }
+  \node[m2lab, below, text=black!55] at (0,-0.38) {(rim)};
+  \node[m2lab, left] at (0,3.6) {$1$};
+  \node[m2lab, left] at (0,1.08) {$0.3$};
+  \node[m2lab, left] at (0,0) {$0$};
+  % delta marker
+  \draw[black!45, {Stealth[length=4pt]}-{Stealth[length=4pt]}]
+    (0,-0.85) -- (7.2,-0.85);
+  \node[m2lab] at (3.9,-1.15)
+    {$\delta=\code{spongeThickness}=10$ mm (relax-range cap);
+     $d$ measured inward from the rim};
+  % alternatives (cubicHermite and sin^2 are nearly coincident)
+  \draw[accentpurple, thick]
+    plot[domain=0:0.6367, samples=41]
+      ({7.2*\x},{3.6*(1 - 3*\x*\x + 2*\x*\x*\x)});
+  \draw[secondarygreen, thick, densely dashed]
+    plot[domain=0:0.631, samples=41]
+      ({7.2*\x},{3.6*cos(90*\x)*cos(90*\x)});
+  % validated: linear profile + floor (thick)
+  \draw[primaryblue, line width=1.5pt] (0,3.6) -- (5.04,1.08) -- (7.9,1.08);
+  % direct labels in the open region between the curves and w=1
+  \node[m2lab, anchor=west] at (3.32,2.9)
+    {\textcolor{accentpurple}{cubicHermite}
+     \textcolor{black!45}{/}
+     \textcolor{secondarygreen}{$\sin^2$}};
+  \draw[black!40, densely dotted] (3.26,2.87) -- (2.44,2.72);
+  \node[m2lab, text=primaryblue, anchor=west] at (4.42,1.62)
+    {\textbf{linear --- validated}};
+  \draw[primaryblue!60, densely dotted] (4.37,1.62) -- (4.05,1.575);
+  % interface annotation
+  \draw[accentpurple, thick] (7.2,0) -- (7.2,3.6);
+  \node[m2lab, text=accentpurple, anchor=west, align=left] at (7.34,3.0)
+    {band--interior\\ interface};
+  \node[m2lab, anchor=west, align=left] at (7.34,2.0)
+    {$\rightarrow$ re-solved\\ \hphantom{$\rightarrow$} interior};
+\end{tikzpicture}
+\caption{The sponge weight $w(d)$ of Eq.~\eqref{eq:m2weight} across the
+three-layer band, built once at startup by \code{buildSpongeWeights()}
+from the distance to the nearest rim (\code{oldInternalFaces}) face.  Outer layer
+L3 ($w\simeq 1$): pure stored data; inner layer L1 ($w = w_{\min} = 0.3$):
+mostly the window's own solution, lightly nudged.  All profiles are
+clipped from below by the $w_{\min}$ floor; the validated production
+curve is the thick composite $w=\max(0.3,\,1-d/\delta)$; the
+cubic-Hermite (code default) and $\sin^2$ alternatives are nearly
+coincident smoothsteps.}
+\label{fig:m2sponge}
+\end{figure}
+
+\paragraph{The interface flux is pinned \emph{inside} the pressure
+equation.}
+Pinning cell values alone still lets the solver interpolate a
+band--interior \emph{face flux} inconsistent with the stored field --- a
+standing mass source on the 35\,504 interface faces.  The tightened
+(``pinned'') configuration therefore also imposes the stored,
+divergence-free interface flux $\varphi$, and the location of that
+imposition is load-bearing: the stored $\varphi$ is written into
+$\varphi_{H\mathrm{by}A}$ \emph{before} the pressure equation is
+assembled, so the pinned flux enters the source term
+$\nabla\!\cdot\varphi_{H\mathrm{by}A}$ that the solve actually sees; the
+row elimination of Eq.~\eqref{eq:m2setvalues} zeroes the matching
+Laplacian couplings; and the post-solve flux update keeps the pinned value
+on those faces instead of applying the pressure response.  Doing the same
+thing \emph{after} the solve --- overwriting $\varphi$ once the projection
+has finished --- re-injects exactly the divergence the projection just
+removed, and measurably destabilizes the run \emph{worse than no pin at
+all}.  This is the single non-portable piece of mode 2: it must live in
+the solver's pressure corrector, not in an \code{fvOption} (the
+assembled \code{pEqn} no longer distinguishes flux source from any other
+source).  The packaged default is the pure-\code{fvOption} sponge path;
+the store always carries $\varphi$, so any solver wanting the pin has
+the data.
+
+\subsection{The band store: layout, maps, time reconstruction}
+\label{sec:m2store}
+
+The store is an ordinary \code{boundaryData} tree under the replay case,
+rooted at \code{constant/boundaryData/}\allowbreak\code{ghostCells/}:
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+entry & written by & when & contents \\
+\midrule
+\code{<t>/U}, \code{<t>/p} (\code{k}, \code{omega}, \dots) & extractor & per frame & band cell values, canonical order \\
+\code{<t>/phi} & extractor & per frame & interface-face fluxes \\
+\code{cellCentres} & extractor & once & band cell centres, canonical order \\
+\code{ghostInteriorFaceCentres}, \code{-Sf} & extractor & once & interface geometry (orders \code{phi}) \\
+\code{sourceGhostCells} & extractor (serial) & once & source cell ids in data order \\
+\code{ghostCellMap} & \code{resimInit} & once & data index $\to$ window cell (serial) \\
+\code{sourceCellMap} & \code{resimInit} & once & \emph{every} window cell $\to$ source cell \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The load-bearing invariant is the \emph{canonical order}: band records
+are stored by ascending source-mesh (serial) cell index.  The extractor
+produces it by sorting on the master (Sec.~\ref{sec:m2extract});
+\code{resimInit} re-derives it independently (a \code{sortedToc} of its
+own band set on the serial source mesh) when writing
+\code{ghostCellMap} --- the two artifacts agree without communicating.
+
+\paragraph{Parallel mapping in the constraint.}
+At \code{read()} time the option inverts \code{ghostCellMap} into
+$M^{-1}$: serial window cell $\to$ data index, then composes it with the
+processor addressing so each rank picks its own cells out of the one
+global store:
+\begin{equation}
+  \code{ghostDataIndex}[i] \;=\;
+  M^{-1}\bigl(\underbrace{\code{cellProcAddressing}}_{\text{local}\,\to\,\text{serial}}
+  (\code{cells}[i])\bigr),
+  \label{eq:m2map}
+\end{equation}
+with \code{cellProcAddressing} the identity in serial.  Skipping this
+composition --- treating file indices as local indices --- produces
+silently wrong Dirichlet values in parallel and a slow drift that blows
+up the wake hundreds of steps later; the mapping is therefore built
+once, eagerly, at startup.
+
+\paragraph{Per-time caching and cubic time reconstruction.}
+\code{constrain()} runs for every field, every PIMPLE outer iteration and
+every corrector sweep, but disk is touched once per time step: values are
+cached per field in a hash table keyed by the current time name.  An
+exact frame file is read directly (binary or ASCII auto-detected from
+the \code{FoamFile} header).  Otherwise, with
+\code{allowTimeInterpolation true}, the option scans the frame directory
+once, brackets the solver time with four frames
+$t_0<t_1\le t\le t_2<t_3$, and evaluates a \emph{centripetal Catmull--Rom}
+cubic (Barry--Goldman pyramid with knot spacing
+$k_{j+1}=k_j+\sqrt{t_{j+1}-t_j}$): $C^1$, interpolating $t_1,t_2$,
+overshoot-free on non-uniform frame spacing.  Fewer than four distinct
+bracket frames (range ends), or scheme \code{linear}, degrade gracefully
+to linear interpolation; without \code{allowTimeInterpolation} a missing
+frame is fatal, never extrapolated.
+
+\subsection{Parallel extraction: one canonical store from any rank count}
+\label{sec:m2extract}
+
+On the source side, \code{resimExtract} (with \code{extractGhostCells
+true; nGhostLayers 3;}) runs on all MPI ranks of the source simulation.
+Band identification grows outward from the window region one layer at a
+time; at every pass each rank exchanges the membership status of its
+processor-patch cells with its neighbours, so a layer continues across
+rank boundaries exactly as it would across an internal face (bands
+touching a physical boundary patch are refused).  Each rank then holds
+an arbitrary, decomposition-dependent slice of the band --- which is
+precisely what must \emph{not} leak into the store.  It does not
+(Fig.~\ref{fig:m2gather}): every written step, per-rank band values are
+gathered to the master by \code{globalIndex::gather} (rank-ordered
+concatenation --- the scale-safe primitive that replaced a hand-rolled
+nested-list gather which failed at 96 ranks), the master applies a
+precomputed permutation \code{ghostSortPermutation} that reorders the
+concatenation into the canonical ascending-source-cell order, and writes
+\emph{one} file per field per frame.  Two disciplines keep this correct
+at scale: ranks with zero local band cells still enter every collective,
+and the sort permutation is built once, so per-step work is a gather
+plus an indexed copy.  The result:
+\textbf{the store is decomposition-independent} --- extract on $P$
+ranks, replay on $Q$ ranks, for any $P$ and $Q$, including $P\neq Q$ and
+either side serial.
+
+\begin{figure}[!tbp]
+\centering
+\begin{tikzpicture}[line cap=round]
+  % ---- actors ----
+  \node[m2actor=secondarygreen] (r1) at (0,0) {$r_1$};
+  \node[m2actor=secondarygreen] (r2) at (1.55,0) {$r_2$};
+  \node[m2lab] at (2.5,0) {$\cdots$};
+  \node[m2actor=secondarygreen] (rp) at (3.45,0) {$r_{P-1}$};
+  \node[m2actor=primaryblue] (m) at (5.6,0) {master $r_0$};
+  \node[cylinder, shape border rotate=90, draw=black!50, fill=codebg,
+        aspect=0.14, minimum height=34pt, minimum width=44pt,
+        font=\scriptsize\sffamily\bfseries] (store) at (8.6,-0.06) {store};
+  \node[m2actor=accentpurple] (q1) at (11.4,0) {$q_1$};
+  \node[m2lab] at (12.35,0) {$\cdots$};
+  \node[m2actor=accentpurple] (qq) at (13.35,0) {$q_{Q-1}$};
+  \node[m2lab, text=secondarygreen!70!black] at (1.7,0.55)
+    {source run ($P$ ranks)};
+  \node[m2lab, text=accentpurple] at (12.35,0.55) {replay run ($Q$ ranks)};
+  % ---- lifelines ----
+  \foreach \a in {r1,r2,rp,m,q1,qq}
+    \draw[black!25, dashed] (\a.south) -- ([yshift=-162pt]\a.south);
+  \draw[black!25, dashed] (store.south) -- ([yshift=-152pt]store.south);
+  % ---- gather messages ----
+  \draw[m2msg=secondarygreen] (0,-0.92) -- (5.52,-0.92);
+  \draw[m2msg=secondarygreen] (1.55,-1.14) -- (5.52,-1.14);
+  \draw[m2msg=secondarygreen] (3.45,-1.36) -- (5.52,-1.36);
+  \node[m2lab, anchor=south west] at (0.12,-0.87)
+    {\code{globalIndex::gather}: local band $\bU,p$ ($+$ interface $\varphi$)};
+  % ---- master sort ----
+  \node[m2note, anchor=north, text width=3.5cm] at (5.6,-1.6)
+    {apply \code{ghostSortPermutation}\\
+     $\Rightarrow$ canonical order\\ (ascending source cell id)};
+  % ---- write ----
+  \draw[m2msg=primaryblue] (5.6,-3.6) -- (8.05,-3.6);
+  \node[m2lab, anchor=south west] at (5.72,-3.55)
+    {write \code{<t>/\ttlb U,p,phi\ttrb}};
+  \draw[m2msg=primaryblue, densely dashed] (5.6,-4.16) -- (8.05,-4.16);
+  \node[m2lab, anchor=south west, text=black!55] at (5.72,-4.11)
+    {once: \code{cellCentres}, interface geometry};
+  % ---- loop brace ----
+  \draw[decorate, decoration={brace, amplitude=4pt}, black!55]
+    (-0.45,-3.77) -- (-0.45,-0.78);
+  \node[m2lab, rotate=90, anchor=south, text=black!55] at (-0.66,-2.28)
+    {every written step $t$};
+  % ---- replay reads ----
+  \draw[m2msg=accentpurple] (9.15,-4.88) -- (11.4,-4.88);
+  \draw[m2msg=accentpurple] (9.15,-5.13) -- (13.35,-5.13);
+  \node[m2lab, anchor=south west] at (9.25,-4.83)
+    {each rank reads \code{ghostCellMap} $+$ frame files};
+  \node[m2note, anchor=north, text width=4.05cm] at (12.15,-5.42)
+    {pick own rows (Eq.~\eqref{eq:m2map}):\\
+     $M^{-1}\!\circ\code{cellProcAddressing}$};
+  % ---- bottom banner ----
+  \node[m2lab, text=bodytext] at (6.7,-6.62)
+    {$P$ source ranks $\longrightarrow$ \textbf{one canonical store}
+     $\longrightarrow$ $Q$ replay ranks\quad (any $P$, any $Q$)};
+\end{tikzpicture}
+\caption{Parallel extraction and replay around the unified band store.
+Local band slices are decomposition artifacts; they are gathered to the
+master, permuted into canonical source-cell order, and written as single
+files --- the replay decomposition becomes independent of the source
+decomposition.  Each replay rank reads the (small) band files and
+selects its rows via Eq.~\eqref{eq:m2map}.}
+\label{fig:m2gather}
+\end{figure}
+
+\subsection{Parallel replay: the measured recipe, and why each piece}
+\label{sec:m2replay}
+
+The sponge-only (pure \code{fvOption}) configuration decomposes freely
+and has been run at 96 ranks.  The \emph{pinned} configuration
+(Sec.~\ref{sec:m2algebra}) adds one constraint: pinning a fixed flux is
+trivial on a processor-internal face and hard on a coupled
+processor-patch face.  The validated recipe (Fig.~\ref{fig:m2decomp})
+needs no new solver code:
+
+\begin{enumerate}
+\item \textbf{\code{preserveFaceZones}} on a face zone holding the
+35\,504 interface faces forces both cells of every such face onto the
+same rank.  Nearly free: interior--interior adjacency is not a zone
+face, so the interface cell-coupling graph fragments into
+$\sim$22\,305 tiny clusters (max 30 cells, mostly pairs) --- near-zero
+load imbalance, \emph{zero} interface faces on coupled patches, and the
+serial pin logic applies per rank unchanged.
+\item \textbf{Hierarchical $(8,2,1)$ decomposition, not scotch.}  A
+min-edge-cut partitioner is free to run its cut along the wake shear
+layers $y=\pm 0.02$, and a strong vortex event crossing that cut blew
+the scotch run up; the hierarchical layout puts its only $y$-split on
+the wake centreline $y=0$ and none in $z$, keeping processor interfaces
+out of the high-gradient planes.
+\item \textbf{DIC-PCG for pressure, not GAMG.}  On the eliminated-row
+matrix GAMG diverges at step 1: agglomeration merges decoupled
+$\alpha x=\alpha x^{\star}$ identity rows with live Laplacian rows into
+coarse equations that no longer represent the fine problem, and the
+smoother/coarse-grid correction assume error propagates through exactly
+the connections Eq.~\eqref{eq:m2setvalues} cut.  Krylov methods assume
+only symmetry --- preserved by the row-and-column elimination --- so
+DIC-PCG converges; the moderate rank count (16) keeps DIC effective.
+\end{enumerate}
+
+Validated at 16 ranks: parallel $N{=}50$ reproduces serial to $<0.5\%$
+at every station (peak $|\overline{u'v'}|/\Uinf^2$ at $x/H=2.0$, $2.5$,
+$4.0$: $0.1362/0.1013/0.0412$ vs $0.1356/0.1014/0.0414$).
+
+\begin{figure}[!tbp]
+\centering
+\begin{tikzpicture}[line cap=round]
+  % ---- window + band ----
+  \fill[primarylight] (0,0) rectangle (12.6,4.4);
+  \fill[white] (0.42,0.42) rectangle (12.18,3.98);
+  \draw[black!50] (0,0) rectangle (12.6,4.4);
+  \draw[black!25] (0.14,0.14) rectangle (12.46,4.26);
+  \draw[black!25] (0.28,0.28) rectangle (12.32,4.12);
+  \draw[accentpurple, very thick] (0.42,0.42) rectangle (12.18,3.98);
+  \node[m2lab, text=primarydark, anchor=west] at (0.12,4.62)
+    {3-layer band (89\,127 cells) --- rim at the outer edge};
+  \node[m2lab, text=accentpurple, anchor=east] at (12.5,4.62)
+    {interface face zone (35\,504 faces)};
+  \draw[accentpurple!70, densely dotted] (10.9,4.5) -- (10.4,3.98);
+  \draw[primaryblue!60, densely dotted] (1.35,4.52) -- (1.6,4.19);
+  % ---- hierarchical cuts ----
+  \foreach \x in {1.575,3.15,4.725,6.3,7.875,9.45,11.025}
+    \draw[black!45] (\x,0) -- (\x,4.4);
+  \draw[black!45, thick] (0,2.2) -- (12.6,2.2);
+  \foreach \x [count=\i from 0] in {0.7875,2.3625,3.9375,5.5125,7.0875,8.6625,10.2375,11.8125}
+    { \node[m2lab, text=black!45] at (\x,3.66) {\i};
+      \pgfmathtruncatemacro{\j}{\i+8}
+      \node[m2lab, text=black!45] at (\x,0.78) {\j}; }
+  \node[m2lab, anchor=west, text=secondarygreen!70!black] at (0.12,-0.34)
+    {hierarchical $(8,2,1)$: 16 ranks, only $y$-cut at $y=0$ (wake
+     centreline), no $z$-cut};
+  % ---- shear layers ----
+  \draw[warningorange!85, thick]
+    plot[domain=0.45:12.15, samples=90] ({\x},{2.86+0.06*sin(150*\x)});
+  \draw[warningorange!85, thick]
+    plot[domain=0.45:12.15, samples=90] ({\x},{1.54+0.06*sin(150*\x+80)});
+  \node[m2lab, text=warningorange!90!black, anchor=west] at (0.85,2.52)
+    {shear layer $y=+0.02$};
+  \draw[warningorange!60, densely dotted] (2.05,2.62) -- (2.3,2.83);
+  \node[m2lab, text=warningorange!90!black, anchor=west] at (0.85,1.2)
+    {shear layer $y=-0.02$};
+  \draw[warningorange!60, densely dotted] (2.05,1.3) -- (2.3,1.5);
+  % ---- scotch cut (rejected) ----
+  \draw[divred, very thick, densely dashed]
+    (0.42,3.1) -- (2.3,2.94) -- (4.4,3.04) -- (6.4,2.8)
+    -- (8.5,2.97) -- (10.6,2.82) -- (12.18,3.02);
+  \node[m2lab, text=divred, fill=white, inner sep=1.5pt,
+        anchor=south west] at (8.75,3.06)
+    {\badmk\ scotch cut (rejected)};
+  % ---- zoom bubble: preserved face pair ----
+  \draw[black!40] (9.7,0.42) circle (0.16);
+  \draw[black!40] (9.7,0.28) -- (10.42,-0.93);
+  \begin{scope}[shift={(12.55,-1.78)}]
+    \draw[black!35, fill=white, rounded corners=3pt]
+      (-2.15,-1.0) rectangle (2.35,1.05);
+    \fill[black!8] (-1.75,-0.35) rectangle (-1.05,0.35);
+    \fill[black!8] (-1.05,-0.35) rectangle (-0.35,0.35);
+    \draw[black!45] (-1.75,-0.35) rectangle (-0.35,0.35);
+    \draw[accentpurple, very thick] (-1.05,-0.35) -- (-1.05,0.35);
+    \draw[black!55, dashed, thick]
+      (0.05,0.9) -- (0.05,0.5) -- (-2.0,0.5)
+      -- (-2.0,-0.5) -- (0.05,-0.5) -- (0.05,-0.9);
+    \node[m2lab, anchor=west] at (0.22,0.2) {proc boundary};
+    \node[m2lab, anchor=west] at (0.22,-0.1) {detours (free)};
+    \node[m2lab, text=accentpurple] at (-1.05,0.68) {zone face};
+    \node[m2lab] at (-0.85,-0.72) {cell pair $\to$ same rank};
+  \end{scope}
+  % ---- badges ----
+  \node[m2badge=primaryblue, anchor=north west, text width=9.9cm]
+    at (0,-0.95)
+    {\code{preserveFaceZones}: all 35\,504 interface faces stay
+     rank-internal; the interface coupling graph is $\sim$22\,305 tiny
+     clusters ($\leq 30$ cells, mostly pairs) $\Rightarrow$ imbalance
+     $\approx 0$, coupled-patch interface faces $= 0$ $\Rightarrow$ the
+     serial pin applies per rank unchanged.};
+  \node[m2badge=accentpurple, anchor=north west] at (0,-2.72)
+    {pinned-row pressure: DIC-PCG \okmk\ (SPD kept); GAMG \badmk\ (step 1)};
+  % flow arrow
+  \draw[m2msg=black!55] (-1.05,2.2) -- (-0.25,2.2);
+  \node[m2lab, text=black!55, anchor=south] at (-0.68,2.3) {flow};
+\end{tikzpicture}
+\caption{The measured 16-rank decomposition recipe for pinned replay:
+\code{preserveFaceZones} keeps every band--interior interface face
+processor-internal at near-zero cost; hierarchical $(8,2,1)$ keeps
+processor cuts off the shear layers that killed the scotch partition;
+DIC-PCG replaces GAMG on the eliminated-row pressure matrix.}
+\label{fig:m2decomp}
+\end{figure}
+
+\subsection{Data-side note: what the constraint actually reads}
+\label{sec:m2data}
+
+Compression is invisible to the constraint.  Band velocity is quantized
+\emph{offline} by the discrete vector-potential pipeline
+(\code{tools/potential/}): per frame,
+target face fluxes $\varphi^{\star}$ are computed from the stored band
+velocity; an edge potential $\bA$ is fitted by LSMR in the minimum-norm
+gauge, $\min_{\bA}\lVert d_1\bA-\varphi^{\star}\rVert_2$, and
+block-float quantized; the band $\bU$ is reconstructed from the
+quantized curl by Green--Gauss and written back into the store.  The
+discrete operators form a chain complex, $d_2 d_1 = 0$ identically, so
+the reconstructed flux is divergence-free at machine precision for
+\emph{any} bit depth of $\bA$: $1.9\times 10^{-15}$ measured at 12 bits,
+versus $5.3\times 10^{-7}$ for fluxes rounded directly to float32 ---
+the level at which direct-rounded band replays crash.  Pressure has no
+divergence constraint and is block-float quantized directly.  Quantized
+stores are format-identical (dequantized float64 on disk) and are
+consumed unchanged.
+
+\smallskip
+\noindent
+\fcolorbox{secondarygreen}{secondarylight}{\begin{minipage}{0.955\linewidth}
+\small\textbf{Verdict.}  Mode 2 is solver-agnostic by construction: the
+imposition is two \code{fvOption} entries on the standard
+\code{constrain(fvMatrix\&)} hook, with parallel extraction (one
+canonical, decomposition-independent store) and parallel replay
+(\code{preserveFaceZones} $+$ hierarchical $(8,2,1)$ $+$ DIC-PCG;
+16 ranks validated to $<0.5\%$ of serial, sponge-only shown at 96
+ranks).  The one non-portable piece is the
+\emph{location} of the interface-flux pin: the pinned divergence-free
+flux must enter the pressure-equation source \emph{before} the solve ---
+a line only the solver's pressure corrector can host; a post-hoc
+overwrite is actively destabilizing.
+\end{minipage}}
+
+% --------------------------------------------------------------------------
+% Harness guard: impl-test2.tex contains three truncated "\IfFileExists{"
+% tokens after this \input, which abort pdflatex ("File ended while
+% scanning use of \IfFileExists", no PDF).  End the document here so the
+% test harness compiles cleanly.  Remove this line when this fragment is
+% included from a well-formed master document.
+%% [master] \end{document}
