@@ -297,7 +297,7 @@ precisely, the definition of bit-exactness.
 \label{sec:m1:algebra}
 
 Partition the source unknowns into interior $I$ (the window interior),
-band $G$ (the pinned ghost layers), and exterior $E$ (the rest of the
+band $G$ (the pinned band layers), and exterior $E$ (the rest of the
 source mesh).  Because the band is at least as thick as the matrix
 stencil (one cell layer for the FV operators; three layers are
 stored), $I$ and $E$ are never adjacent: $A_{IE}=A_{EI}=0$, and every
@@ -687,7 +687,7 @@ correctors of a step and across steps; (ii)~band rows are identity
 rows and the $I$--$G$ coupling moves to the RHS, so the factored
 operator is exactly Eq.~\eqref{eq:m1:pin}; (iii)~the momentum LU is
 computed once and reused across components ($U_x$ full solve;
-$U_y,U_z$ via \code{solveRHSOnly}), with the ghost-coupling
+$U_y,U_z$ via \code{solveRHSOnly}), with the band-coupling
 pre-subtraction done by the caller on the full arrays in the same
 order on both sides; (iv)~floating-point exception traps are masked
 around \code{KSPSolve} (MUMPS pivoting legitimately underflows);

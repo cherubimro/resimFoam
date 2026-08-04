@@ -1,5 +1,5 @@
 % ==========================================================================
-% implementation-mode2.tex — fragment: Mode 2 (ghost-band constraint, sponge,
+% implementation-mode2.tex — fragment: Mode 2 (cell-layers-band constraint, sponge,
 % parallel). Input by implementation.tex / impl-test2.tex. No preamble here.
 % Ground truth: resimFoam @ main — src/resimFoam/fvOptions/resimBandConstraint/,
 % src/resimFoam/extraction/resimExtract/, applications/resimInit/,
@@ -24,7 +24,7 @@
 \newcommand{\ttlb}{\char`\{}  % proper cmtt braces (avoid OMS substitution)
 \newcommand{\ttrb}{\char`\}}
 
-\section{Mode 2 implementation: ghost-band constraint with sponge (parallel)}
+\section{Mode 2 implementation: cell-layers-band constraint with sponge (parallel)}
 \label{sec:mode2impl}
 
 Mode 2 stores, at frame cadence $N$, only $\bU$ and $p$ on a three-cell-deep

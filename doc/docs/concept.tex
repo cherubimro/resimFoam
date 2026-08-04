@@ -223,7 +223,7 @@ Four pieces of geometry carry the whole method
 \item the \textbf{cut surface} $\Gamma$ --- the source-mesh faces that
   separate $I$ from the rest of $\Omega$; after subsetting these faces
   become an ordinary boundary patch named \code{oldInternalFaces};
-\item the \textbf{ghost band} $G$ --- for the band-based modes, the $n$
+\item the \textbf{cell-layers band} $G$ --- for the band-based modes, the $n$
   cell layers adjacent to $\Gamma$ on the outside; the window mesh is
   then $I\cup G$ and its outer boundary is the \textbf{rim};
 \item \textbf{physical patches} --- where $\partial\Omega_w$ coincides
@@ -312,7 +312,7 @@ is exactly what is \emph{not} kept: the solver regenerates it.
       at (1.85,6.42) {the 4D window \ $W=\Omega_w\times[t_a,t_b]$};
     \node[lbl, secondarygreen!55!black, align=left, anchor=west]
       at (-0.10,5.35)
-      {ghost band $G$, extruded through time:\\
+      {cell-layers band $G$, extruded through time:\\
        the mode-1/2 \textbf{sleeve} (cell history)};
     \draw[->, thin, secondarygreen!70!black] (3.42,5.02) -- (5.30,4.30);
     \node[lbl, warningorange!85!black, align=left, anchor=west]
@@ -350,7 +350,7 @@ is exactly what is \emph{not} kept: the solver regenerates it.
   \end{tikzpicture}}
   \caption{The 4D window as a space--time prism.  The cross-section at
   $t_a$ (front) shows the window anatomy --- interior $I$ (white, with
-  resolved turbulence), the three-layer ghost band $G$ (green) and the
+  resolved turbulence), the three-cell-layer band $G$ (green) and the
   cut surface $\Gamma$ (orange); extruding it to $t_b$ sweeps out
   $W=\Omega_w\times[t_a,t_b]$.  What the store keeps is only the green
   \emph{sleeve} (band cell history, modes 1--2) or the orange
@@ -382,14 +382,14 @@ is exactly what is \emph{not} kept: the solver regenerates it.
     \node[slbl, anchor=south, headingcolor] at (1.48,2.02) {body};
     \draw[->, thick, primaryblue] (0.30,1.80) -- (1.02,1.80)
       node[midway, above, slbl, primaryblue] {$\Uinf$};
-    % ghost band ring
+    % cell-layers band ring
     \fill[secondarylight] (2.45,0.90) rectangle (5.65,2.70);
     \fill[white]          (2.75,1.20) rectangle (5.35,2.40);
     \draw[secondarygreen, line width=1.3pt] (2.45,0.90) rectangle (5.65,2.70);
     \draw[warningorange,  line width=1.5pt] (2.75,1.20) rectangle (5.35,2.40);
     \node[lbl] at (4.05,1.80) {interior $I$ ($\Omega_w$)};
     \node[lbl, secondarygreen!60!black, anchor=west] at (0.10,3.28)
-      {ghost band $G$ (modes 1--2)};
+      {cell-layers band $G$ (modes 1--2)};
     \draw[->, thin, secondarygreen!70!black] (2.55,3.16) -- (2.72,2.74);
     \node[lbl, warningorange!85!black, anchor=north, align=center,
           text width=6.4cm] at (4.05,0.72)
@@ -439,7 +439,7 @@ is exactly what is \emph{not} kept: the solver regenerates it.
   \end{tikzpicture}}
   \caption{Geometry and workflow.  Left: a region of interest $\Omega_w$
   inside the source domain, the cut surface $\Gamma$ on which mode~3
-  stores face tables, and the ghost band $G$ consumed by modes~1--2;
+  stores face tables, and the cell-layers band $G$ consumed by modes~1--2;
   below, the time axis with the window interval $[t_a,t_b]$.  Right: the
   four-stage pipeline.  Where $\partial\Omega_w$ touches a physical
   boundary, the original patch is preserved and no data are stored.}
@@ -481,13 +481,13 @@ anatomize each mode.
       $(\bU,p,\mathbf{H}/A,r_A,\nu_t)$, every step; minimal bit-exact
       store: 5 scalars $\{\bU,p,\nu_t\}\times 3$ layers $+$ band-face
       flux convention &
-      ghost band overwritten each step --- the $w\equiv1$ limit of the
+      cell-layers band overwritten each step --- the $w\equiv1$ limit of the
       row replacement; congruent direct solves &
       bit-exact (strict-0): $\max|\Delta|=0.0$, every cell, every step &
       every-step band store, $2.3$--$5.1\times$ smaller than interior
       at $N{=}1$; replay cost not yet logged &
       serial only; parallel strict-0 is future work \\
-    \textcolor{modetwo}{\textsf{\textbf{2 --- ghost band}}} &
+    \textcolor{modetwo}{\textsf{\textbf{2 --- cell-layers band}}} &
       $\bU,p$ on a 3-layer band $+$ interface flux, every $N$ steps
       (A-12$+$p-8: 590~kB/frame) &
       \code{fvOption} matrix-row pin $+$ sponge; in-solve
@@ -518,7 +518,7 @@ Mode 1 makes the strongest possible reproducibility claim: every
 IEEE-754 double of $p$ and $\bU$, at every interior cell and every time
 step, is \emph{equal} between the source and a re-simulation that sees
 only the stored band data --- checked with \code{==} on doubles, no
-tolerance.  The ghost band is \emph{overwritten} each step with one
+tolerance.  The cell-layers band is \emph{overwritten} each step with one
 converged end-of-step snapshot: in the language of
 Eq.~\eqref{eq:pin} below, it is the $w\equiv 1$ limit of the row
 replacement --- pure Dirichlet pinning of every band cell
@@ -634,7 +634,7 @@ same machine, the same thread width, and binary I/O throughout.
        verified at production scale: $\max|\Delta|=\mathbf{0.0}$
        (454\,570-cell window, 30 steps; serial replay)};
   \end{tikzpicture}}
-  \caption{Exploded view of the three-cell ghost band.  The band's
+  \caption{Exploded view of the three-cell cell-layers band.  The band's
   layers $L_1$--$L_3$ (green, pulled apart) wrap the live interior
   (blue-white plate); the interior's edge is the cut surface $\Gamma$
   (orange), and the outer edge of $L_3$ is the rim, which becomes the
@@ -647,7 +647,7 @@ same machine, the same thread width, and binary I/O throughout.
   \label{fig:band}
 \end{figure}
 
-\subsection{Mode 2 --- ghost band with sponge blending}\label{sec:mode2}
+\subsection{Mode 2 --- cell-layers band with sponge blending}\label{sec:mode2}
 
 Mode 2 stores only $\bU$ and $p$ on the three-cell band, extracted
 every $N$ steps, and re-solves the interior.  Two finite-volume options
@@ -919,7 +919,7 @@ a practical parallel cap of about 16 ranks.
        $\approx$16-rank cap};
   \end{tikzpicture}}
   \caption{Anatomy of the mode-3 \emph{shell}: a single layer of stored
-  \emph{faces} (the cut surface $\Gamma$, orange), no ghost cells at
+  \emph{faces} (the cut surface $\Gamma$, orange), no band cells at
   all.  Inflow faces impose the stored velocity; outflow faces advect
   the interior solution out with weak relaxation toward the data
   (Eq.~\eqref{eq:advective}); pressure blends its Dirichlet and Neumann

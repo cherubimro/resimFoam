@@ -338,7 +338,7 @@ case~\cite{Petit2011} on a cylindrical window.
 \textbf{piece} & \textbf{type} & \textbf{purpose} \\
 \midrule
 \code{resimExtract} & functionObject & per-step extraction: cut-surface values + normal \\
- & & gradients (face mode) and/or a 3-layer ghost band \\
+ & & gradients (face mode) and/or a 3-layer cell-layers band \\
  & & incl.\ interface flux (band mode); box or cylinder \\
 \code{resimValue} & fvPatchField & face-mode BC: table value + gradient arm, \\
  & & Catmull-Rom time interpolation \\
@@ -359,7 +359,7 @@ case~\cite{Petit2011} on a cylindrical window.
 \subsection{The three modes at a glance}
 
 Three replay modes trade storage for fidelity: mode 1 (strict-0,
-bit-exact), mode 2 (a three-layer ghost band with sponge blending) and
+bit-exact), mode 2 (a three-cell-layer band with sponge blending) and
 mode 3 (a shell of face tables on the cut surface). Modes are numbered
 as in the test cases; the companion paper calls mode 3 ``face mode''
 and mode 2 ``band mode''. Sections~\ref{sec:asym}--\ref{sec:choose}
@@ -465,7 +465,7 @@ no-ops. The container images build with it enabled.
 cd tutorials/squareCylinderFace && ./Alltest    # ~10-20 min, serial
 \end{lstlisting}
 
-exercises, from nothing: extraction (binary store, ghost band + gradients),
+exercises, from nothing: extraction (binary store, cell-layers band + gradients),
 window initialization (\code{resimInit}), a mode-2 replay (band + sponge)
 and a mode-3 replay (rim BCs), each gated on activation evidence in the
 logs.
@@ -655,7 +655,7 @@ resimInit -sourceCase ../source -mode3BC -lInf 0.04 -overwrite
 \midrule
 \code{-sourceCase} \emph{dir} & source case directory (required) \\
 \code{-extractDir} \emph{dir} & directory containing the extracted data \\
-\code{-ghostCells} & include the ghost band; band cells are overwritten
+\code{-ghostCells} & include the cell-layers band; band cells are overwritten
   from the store each step, preserving the interior FVM stencil \\
 \code{-nGhostLayers} $N$ & band width (default: from the metadata) \\
 \code{-initialFields} \emph{list} & fields to subset for initial conditions \\
@@ -726,7 +726,7 @@ resimStatic   -case CASE -field gradp -ncomp 1
 resimStatic   -case CASE -field gradU -ncomp 3
 \end{lstlisting}
 
-\subsection{Mode 2 (ghost band): A12 + p8}
+\subsection{Mode 2 (cell-layers band): A12 + p8}
 
 The band velocity is stored as a discrete vector potential $\bA$ (one
 circulation per edge, least-squares fit of $\nabla\times\bA$ to the source
