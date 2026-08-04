@@ -1,0 +1,126 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| resimFoam TSG testcases - mode-1 strict-0 SUBSET member fvSolution.           |
+| Solvers block = TSRsetup production values; PIMPLE = the strict-0 subset    |
+| recipe (strict0-recipe.md par.3) at fixed iteration counts (residualControl |
+| removed: deterministic outer-corrector count). k/omega smoothSolver pinned  |
+| to a fixed sweep count for iteration-count symmetry with the replay pair.  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solvers
+{
+    p
+    {
+        solver          GAMG;
+        smoother        GaussSeidel;
+        tolerance       1e-06;
+        relTol          0.05;
+        nPreSweeps      0;
+        nPostSweeps     2;
+        nFinestSweeps   2;
+        cacheAgglomeration true;
+        nCellsInCoarsestLevel 200;
+        agglomerator    faceAreaPair;
+        mergeLevels     1;
+    }
+
+    pFinal
+    {
+        $p;
+        relTol          0;
+    }
+
+    U
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-07;
+        relTol          0.1;
+    }
+
+    UFinal
+    {
+        $U;
+        relTol          0;
+    }
+
+    // Fixed sweep count: iteration-count symmetry across the congruent pair
+    // (a residual-gated count can differ between members whose band-row
+    // diagonals differ, injecting interior noise at the final-sweep level).
+    "(k|omega)"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       0;
+        relTol          0;
+        minIter         4;
+        maxIter         4;
+    }
+
+    "(k|omega)Final"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       0;
+        relTol          0;
+        minIter         4;
+        maxIter         4;
+    }
+}
+
+PIMPLE
+{
+    nOuterCorrectors    3;
+    nCorrectors         2;
+    nNonOrthogonalCorrectors 1;
+    correctPhi          no;
+    moveMeshOuterCorrectors no;
+
+    // rim BCs do not fix a pressure level; keep the reference OFF the
+    // machine axis (the rope core precesses around it)
+    pRefPoint           (0.054 0 0.172);
+    pRefValue           0;
+
+    // --- strict-0 subset machinery (pimpleFoamPrecise(1)) ---
+    // sourceWallDist: FROZEN WALL-DISTANCE remedy (closes the SST-SAS
+    // wall-distance-shadowing blocker): load the source's meshWave y from
+    // the store (yWall/yWallCells, dumped once by resimExtract) and impose
+    // it before the turbulence model constructs. The re-run member needs no
+    // flag: its native full-mesh y IS the stored y (verified in validation).
+    sourceWallDist      true;
+    g3OnlyDump          true;
+    krylovDIC           false;
+    krylovDILU          false;
+    canonicalAssembly   false;
+    directSolver        true;
+    restoreNonSubset    true;
+    sourceGhostDirichlet true;
+    g3FluxReset         true;
+}
+
+relaxationFactors
+{
+    fields
+    {
+        p               0.7;
+        pFinal          1;
+    }
+    equations
+    {
+        U               0.7;
+        UFinal          1;
+        k               0.5;
+        kFinal          1;
+        omega           0.5;
+        omegaFinal      1;
+    }
+}
+
+// ************************************************************************* //

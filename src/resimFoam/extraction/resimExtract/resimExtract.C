@@ -142,6 +142,11 @@ void Foam::functionObjects::resimExtract::initializeSubset()
     {
         Info<< " " << region_.p1 << " to " << region_.p2;
     }
+    else
+    {
+        Info<< " axis " << region_.p1 << " to " << region_.p2
+            << " R=" << region_.radius;
+    }
     Info<< endl;
 
     // Find cells where ALL vertices are inside the box (local to this processor)
@@ -1254,8 +1259,17 @@ void Foam::functionObjects::resimExtract::gatherAndWriteSubsetMesh()
             os << "// resimInit will create subset mesh from source case" << nl << nl;
 
             os.writeEntry("regionType", region_.typeName());
-            os.writeEntry("boxMin", region_.p1);
-            os.writeEntry("boxMax", region_.p2);
+            if (region_.type == extractionRegion::BOX)
+            {
+                os.writeEntry("boxMin", region_.p1);
+                os.writeEntry("boxMax", region_.p2);
+            }
+            else
+            {
+                os.writeEntry("cylinderPoint1", region_.p1);
+                os.writeEntry("cylinderPoint2", region_.p2);
+                os.writeEntry("cylinderRadius", region_.radius);
+            }
             os.writeEntry("nGlobalFaces", nGlobalFaces_);
         }
 
@@ -1723,8 +1737,17 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
             // Write extraction region for reference
             os << nl << "// Extraction region" << nl;
             os.writeEntry("regionType", region_.typeName());
-            os.writeEntry("boxMin", region_.p1);
-            os.writeEntry("boxMax", region_.p2);
+            if (region_.type == extractionRegion::BOX)
+            {
+                os.writeEntry("boxMin", region_.p1);
+                os.writeEntry("boxMax", region_.p2);
+            }
+            else
+            {
+                os.writeEntry("cylinderPoint1", region_.p1);
+                os.writeEntry("cylinderPoint2", region_.p2);
+                os.writeEntry("cylinderRadius", region_.radius);
+            }
 
             // Write pRefPoint at center of extraction region
             // This ensures consistent pressure reference between source and reconstruction
@@ -3265,7 +3288,7 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
 {
     fvMeshFunctionObject::read(dict);
 
-    // Read extraction region (box)
+    // Read extraction region (box or cylinder)
     if (dict.found("box"))
     {
         region_.type = extractionRegion::BOX;
@@ -3273,10 +3296,23 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
         region_.p1 = boxDef.first();
         region_.p2 = boxDef.second();
     }
+    else if (dict.found("cylinder"))
+    {
+        region_.type = extractionRegion::CYLINDER;
+        ITstream& is = dict.lookup("cylinder");
+        is.readBegin("cylinder");
+        point p1(is);
+        point p2(is);
+        scalar r(readScalar(is));
+        is.readEnd("cylinder");
+        region_.p1 = p1;
+        region_.p2 = p2;
+        region_.radius = r;
+    }
     else
     {
         FatalIOErrorInFunction(dict)
-            << "Must specify 'box' extraction region"
+            << "Must specify 'box' or 'cylinder' extraction region"
             << exit(FatalIOError);
     }
     region_.init();
@@ -3461,6 +3497,10 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
 
     Info<< type() << " " << name() << ":" << nl
         << "    region:    " << region_.typeName() << " " << region_.p1 << " " << region_.p2;
+    if (region_.type == extractionRegion::CYLINDER)
+    {
+        Info<< " R=" << region_.radius;
+    }
     Info<< nl
         << "    outputDir: " << outputDir_ << nl
         << "    fields (boundaryData): " << fieldNames_ << nl

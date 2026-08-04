@@ -1,0 +1,44 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvOptions;
+}
+// SST-SAS strict-0 extension (FIRST exercised on this testcase, 2026-07).
+//
+// The g3 machinery pins U/p/nut (+HbyA/rAU/phi) in the ghost band, which is
+// the complete state for ALGEBRAIC LES (the sqc law). k-omega SST-SAS
+// carries two PROGNOSTIC fields on top: without pinning, the band k/omega
+// rows see the subset rim instead of the source exterior, the transported
+// fields drift, and the drift enters U through nut.
+//
+// Fix: hard band Dirichlet on k and omega via the stock
+// fvOptions.constrain(kEqn/omegaEqn) hooks in kOmegaSSTBase - identical
+// matrix row treatment on BOTH pair members (the source re-run maps data
+// through a sourceGhostCells-derived ghostCellMap; see resimulation/run.sh).
+// sponge stays at its false default (hard Dirichlet, bit-exact); NO time
+// interpolation keys (legacy exact-frame lookup).
+
+// unitDiagDirichlet: measured requirement (2026-07-20, first SST-SAS pair):
+// without it the pair closes only to ~1 ULP at the band (fvMatrix::setValues
+// keeps the row diagonal, and (diag*v)/diag costs 1 ULP through diagonals
+// that differ between the members); omega amplified that to 9.2e-7 by step 3.
+bandK
+{
+    type            scalarResimBandConstraint;
+    active          true;
+    selectionMode   cellZone;
+    cellZone        ghostCells;
+    dataDir         "constant/boundaryData";
+    fields          ( k );
+    unitDiagDirichlet true;
+}
+
+bandOmega
+{
+    $bandK;
+    fields          ( omega );
+}
+
+// ************************************************************************* //

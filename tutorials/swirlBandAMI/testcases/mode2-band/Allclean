@@ -1,0 +1,12 @@
+#!/bin/bash
+# Remove this mode's rig products. The SHARED source+store is kept by default
+# (mode 3 may still need it); pass -all to drop the shared rig products too.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ../common/lib.sh
+rm -rf "$TSG_RIG/mode2"
+echo "removed $TSG_RIG/mode2"
+if [ "${1:-}" = "-all" ]; then
+    rm -rf "$TSG_RIG/shared" "$TSG_RIG/source-base"
+    echo "removed $TSG_RIG/shared and $TSG_RIG/source-base"
+fi

@@ -1,0 +1,18 @@
+#!/bin/bash
+# TSG testcase: mode 3 (rim mixed BCs on the cylinder discs) - end to end.
+# See README.md for knobs (LONGER, TSG_SOURCE_CASE, TSG_RIG) and the option
+# table. Heavy data goes to $TSG_RIG; nothing is written into the repo.
+set -euo pipefail
+cd "$(dirname "$0")"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"   # explicit width everywhere
+trap 'echo; echo "TESTCASE tsg-mode3-shell: FAIL (step failed - see output above)"; exit 1' ERR
+
+t0=$(date +%s)
+bash extraction/run.sh
+t1=$(date +%s); echo "== extraction stage: $((t1 - t0)) s"
+bash resimulation/run.sh
+t2=$(date +%s); echo "== resimulation stage: $((t2 - t1)) s"
+bash validation/run.sh
+t3=$(date +%s)
+echo "== validation stage: $((t3 - t2)) s"
+echo "== total wall time: $((t3 - t0)) s"

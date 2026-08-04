@@ -1,0 +1,63 @@
+// resimFoamSwirl — MODE-3 (face) re-simulation BC entries for the window case
+// (patch: oldInternalFaces, created by resimInit). Validated knob lineage:
+// sqc campaign (fieldTableName + cubic Catmull-Rom + gradient arm). k/omega BC arm is
+// UNRESOLVED by design: sqc's value-only U also 'should have worked' and
+// failed 13x until gradU existed. Experiment 0 (Runbook) A/Bs it with data.
+
+// 0/U
+oldInternalFaces
+{
+    type                    resimValue;
+    fieldTableName          U;
+    refGradFieldName        gradU;          // or a static field: see tools/
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+    value                   uniform (0 0 0);
+}
+
+// 0/p
+oldInternalFaces
+{
+    type                    resimPressure;
+    fieldTableName          p;
+    gradFieldName           gradp;
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+    value                   uniform 0;
+}
+
+// 0/k — TWO VARIANTS (Experiment 0 decides the default; see Runbook §3a).
+// Variant A (value-arm only ~ inletOutlet-like; theory-favored):
+oldInternalFaces
+{
+    type                    resimValue;
+    fieldTableName          k;
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+    value                   uniform 1e-4;
+}
+// Variant B (gradient arm enabled — the sqc-gradU-lesson candidate;
+// the store carries gradk either way):
+//  add:    refGradFieldName        gradk;
+
+// 0/omega — same two variants:
+oldInternalFaces
+{
+    type                    resimValue;
+    fieldTableName          omega;
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+    value                   uniform 10;
+}
+//  Variant B add:    refGradFieldName        gradomega;
+
+// NOTES
+// - Salehi window (z 0.075 -> outlet): only the upstream disc is a data patch;
+//   the outlet + walls are inherited source patches (resimInit preserves types
+//   verbatim — verify slip/wall/outlet types match the source EXACTLY).
+// - Two-disc window: both discs are oldInternalFaces (one patch, both cuts).
+// - Rank cap: face-mode windows have matrix-poor boundary cells — cap at
+//   ~16 ranks per the sqc finding; use PCG for p, not GAMG.
+// - Means for validation: fieldAverage with calculated-BC Mean fields and
+//   uniform-0 initialisation (never zeroGradient — sqc mid-run divergence
+//   lesson).

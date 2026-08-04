@@ -1,0 +1,13 @@
+#!/bin/bash
+# Remove the mode-1 rig products (dump + subset store + pair members).
+# Mode 1 shares nothing with modes 2/3 except source-base; pass -all to
+# drop source-base too.
+set -euo pipefail
+cd "$(dirname "$0")"
+source ../common/lib.sh
+rm -rf "$TSG_RIG/mode1"
+echo "removed $TSG_RIG/mode1"
+if [ "${1:-}" = "-all" ]; then
+    rm -rf "$TSG_RIG/source-base"
+    echo "removed $TSG_RIG/source-base"
+fi

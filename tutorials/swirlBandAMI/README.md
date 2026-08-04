@@ -1,0 +1,9 @@
+# resimFoamSwirl — TSG cylindrical-window campaign package (GPLv3, uses resimFoam)
+
+Application layer over resimFoam for the Timisoara Swirl Generator: window
+definitions (cylinder region), mode-2/mode-3 re-simulation templates with k/omega
+(SST-SAS), Bosioc/Petit/Bergman validation kit (LDV data + scripts from the
+validated source case), quantization campaign plan, and the end-to-end Runbook.
+No solver code here — resimFoam provides everything (its cylinder support is
+core). Status: templates+kit complete; awaits the running TSG source extraction
+for first execution (see Runbook §1 status note).

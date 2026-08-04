@@ -1,0 +1,35 @@
+// resimFoamSwirl — MODE-2 (band) re-simulation fvOptions for the window case.
+// Band zone "ghostCells" is created by resimInit -ghostCells -nGhostLayers 3.
+// SST-SAS: k and omega join U/p as constrained fields (prognostic pair).
+
+bandU
+{
+    type            vectorResimBandConstraint;
+    active          true;
+    selectionMode   cellZone;
+    cellZone        ghostCells;
+    fieldName       U;
+    spongeProfile   cubicHermite;
+    spongeMinWeight 0.3;
+    // !!! FIT THICKNESS TO THE ACTUAL BAND DEPTH (sqc lesson 2026-07-04):
+    // the ramp is normalized over min(bandDepth, spongeThickness). The cone
+    // discs' 3-layer band depth ~3-5 mm => thickness 0.004-0.005, NOT the sqc
+    // 0.010. Read the solver's "sponge relax range" log line and confirm the
+    // ramp completes within the band (inner seam near minWeight).
+    spongeThickness 0.005;
+    allowTimeInterpolation  true;
+    timeInterpolationScheme cubic;
+}
+
+bandP     { $bandU; type scalarResimBandConstraint; fieldName p; }
+bandK     { $bandU; type scalarResimBandConstraint; fieldName k; }
+bandOmega { $bandU; type scalarResimBandConstraint; fieldName omega; }
+
+// NOTES
+// - Decomposition: plain scotch; band mode scales (96-rank-proven on sqc).
+//   No pin path here (classic sponge); phi is in the store if ever wanted.
+// - Both resims consume the SAME store: the Salehi-window case matches only
+//   the upstream band cells of the two-disc store (superset matching is
+//   proven: unmatched entries map to -1, harmless — sqc 2-ghost experiment).
+// - k/omega quantization floors are UNKNOWN (first campaign to measure them);
+//   start full-precision, then quantization/PLAN.md.

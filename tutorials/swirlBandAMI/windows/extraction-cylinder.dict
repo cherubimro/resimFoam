@@ -1,0 +1,42 @@
+// resimFoamSwirl — extraction FO for the TSG cylindrical window (BOTH resims
+// feed from this ONE store: the upstream disc data is shared; see Runbook §1).
+// Equivalent to the box extraction currently running (wall-bounded slab), but
+// stated as the cylinder it is. Axis = machine axis (z); R chosen > cone wall
+// radius over the span so the wall clips exactly as with the box.
+//
+// Add inside controlDict.functions of the SOURCE case. Solver must link or
+// load libresimFoam (see resimFoam README — do NOT combine libs() with
+// LD_PRELOAD of the same library).
+
+resimWindow
+{
+    type            resimExtract;
+
+    // two-disc window: z in [0.075, 0.32] — contains ALL validation stations:
+    // LDV W_0 (z~0.087), W_1, W_2, probes MG0..MG3 (0.121..0.271), MC ring.
+    cylinder        ( (0 0 0.075) (0 0 0.32) 0.08 );
+
+    fields          ( U p k omega );        // SST-SAS: k/omega are prognostic
+    extractGradients true;
+    gradientFields  ( p k omega );          // scalar d/dn on the discs
+    extractVectorGradients true;
+    vectorGradientFields ( U );             // per-component dU_i/dn
+
+    extractGhostCells true;                 // band mode data
+    nGhostLayers    3;                      // 3 fully-constrained layers (floor)
+    extractWallDist true;                   // frozen wall-distance store
+                                            // (yWall/yWallCells, once; the
+                                            // strict-0 shadowing remedy -
+                                            // default follows extractGhostCells)
+
+    initialFields   ( );                    // ICs from source checkpoints
+                                            // (keep purgeWrite 0 in the source!)
+
+    outputDir       "/home/bu/nfs/tsg-extract";
+    writeFormat     binary;
+    writeControl    timeStep;
+    writeInterval   1;                      // every step; subsample offline
+    timeStart       2.8;                    // post-transient (>=33 rope periods
+                                            // past the t=0.7 startup cut)
+    timeEnd         7.2005;
+}
