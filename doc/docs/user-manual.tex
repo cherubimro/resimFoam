@@ -510,11 +510,14 @@ COARSE=1 ./Allrun          # minutes-scale functional pass
 
 The TSG test cases (\code{tutorials/swirlBandAMI/testcases/}) run the same
 three-mode ladder on the 2.7M-cell swirl-generator machine with a
-cylindrical window and k-$\omega$ SST-SAS transported turbulence. They
-need a TSRsetup-lineage source case (full mesh + a developed reconstructed
-checkpoint), pointed at by \code{TSG\_SOURCE\_CASE}; heavy run data goes to
-\code{TSG\_RIG}, outside the repository. \code{LONGER=$n$} multiplies the
-default window length.
+cylindrical window and k-$\omega$ SST-SAS transported turbulence. The
+machine is the OpenFOAM Sig Turbomachinery \emph{Timi\c{s}oara Swirl
+Generator} case
+(\url{https://openfoamwiki.net/index.php/Sig_Turbomachinery_/_Timisoara_Swirl_Generator});
+the test cases need a TSRsetup-lineage copy of it (full mesh + a developed
+reconstructed checkpoint), pointed at by \code{TSG\_SOURCE\_CASE}; heavy
+run data goes to \code{TSG\_RIG}, outside the repository.
+\code{LONGER=$n$} multiplies the default window length.
 
 \subsection{The statistical campaign}
 

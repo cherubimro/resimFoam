@@ -83,6 +83,8 @@ it (Allclean keeps the shared store unless called with `-all`).
 ## Source case note
 
 The TSG mesh is a Fluent import — it cannot be regenerated from the repo.
+The case is the OpenFOAM Sig Turbomachinery *Timisoara Swirl Generator*
+(<https://openfoamwiki.net/index.php/Sig_Turbomachinery_/_Timisoara_Swirl_Generator>).
 `TSG_SOURCE_CASE` must point at a TSRsetup-lineage case (2,703,588 cells)
 holding a reconstructed developed checkpoint with U p k omega nut. The
 staging step (`common/lib.sh: prepare_source_base`) rebases it to a clean

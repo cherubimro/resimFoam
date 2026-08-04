@@ -4,7 +4,9 @@ TSG (Timisoara Swirl Generator) cylindrical-window extraction and re-simulation
 with resimFoam, modes 2 (band) and 3 (face). Validation targets: Bosioc LDV
 (W_0/W_1/W_2), Petit, Bergman; plus source-vs-window overlays.
 
-Source case: TSRsetup lineage (2.70 M cells, kOmegaSSTSAS, sliding-mesh runner at
+Source case: the OpenFOAM Sig Turbomachinery *Timisoara Swirl Generator*
+(<https://openfoamwiki.net/index.php/Sig_Turbomachinery_/_Timisoara_Swirl_Generator>),
+TSRsetup lineage (2.70 M cells, kOmegaSSTSAS, sliding-mesh runner at
 920 rpm, dt=4e-4 capped). Window: cone slab z∈[0.075, 0.32] (all validation
 stations inside); two resims from ONE store.
 
