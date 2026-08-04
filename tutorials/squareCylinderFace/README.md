@@ -20,6 +20,6 @@ Layout:
 * `resim/mode3-face/` — rim boundaryField snippets
 * `Runbook.md` — end-to-end commands
 
-Branch scope: `main` supports the box window on this case class. The `extend`
-branch adds the cylindrical window and the Francis-turbine swirl example
-(k-omega SST-SAS) — see `tutorials/swirlBandAMI` there.
+Branch scope: `main` supports the box window on this case class. This branch
+additionally carries the cylindrical window and the Francis-turbine swirl
+example (k-omega SST-SAS) — see `tutorials/swirlBandAMI`.

@@ -21,7 +21,7 @@ The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 
 | piece | type | purpose |
 |---|---|---|
-| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-layer ghost band incl. interface flux (band mode); box region |
+| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-layer ghost band incl. interface flux (band mode); box or cylinder region |
 | `resimValue` | fvPatchField (all types) | face-mode BC: table value + gradient arm, Catmull-Rom time interpolation, static-field support |
 | `resimPressure` | fvPatchScalarField | face-mode coupled pressure BC |
 | `resimTable`, `resimInletOutlet` | fvPatchFields | plain table / inlet-outlet variants (used by `resimInit`-generated cases) |
