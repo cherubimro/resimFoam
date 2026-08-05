@@ -96,8 +96,9 @@ through the old\-time fields.
 Variant\-C closure convention: reset band\-internal face fluxes from
 the pinned band velocities before every momentum assembly, so source
 and subset see identical band\-internal phi without storing
-HbyA/rAU/nut. Together with 3 pinned layers this gives the minimal
-bit\-exact store {U, p, nut} for algebraic LES.
+HbyA/rAU. Together with 3 pinned layers this gives the minimal
+bit\-exact store {U, p, nut} for algebraic LES (with 4 pinned layers
+even nut becomes redundant \(em its gradient stencil then closes).
 .TP
 .B g3Congruent
 Source re\-run: keep branch\-1 (subset\-identical assembly, band

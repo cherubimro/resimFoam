@@ -63,7 +63,8 @@ and cannot be imposed from outside it:
 \noindent The solver is the stock PIMPLE algorithm plus flag-gated
 machinery in \code{pimpleFoamPrecise.C}, \code{UEqn.H}, \code{pEqn.H},
 \code{createFields.H} (persistent, registered \code{HbyA\_stored} /
-\code{rAU\_stored} so the dump sees converged predictor state),
+\code{rAU\_stored} so the extraction function object and the optional
+auxiliary dump see converged predictor state),
 \code{directSolve.H} (the PETSc/MUMPS wrapper), and the band headers
 \code{overwriteGhostCells.H}, \code{g3SourceBandOverwrite.H},
 \code{spongeWeightsInit.H}.  All flags default off; with an empty
@@ -87,7 +88,9 @@ recipe of Table~\ref{tab:m1:flags}.
   \code{ghostPerIterationDir} path into the window store make the
   solver write, gated on \code{pimple.finalIter()}, \emph{one
   converged end-of-step band frame per time step} --- files \code{U},
-  \code{p}, \code{HbyA}, \code{rAU}, \code{nut} at the band cells, in
+  \code{p}, \code{nut} at the band cells, the measured minimal store
+  (\code{dumpAuxiliaryGhostFields} can additionally write the solver
+  auxiliaries \code{HbyA}, \code{rAU}) --- in
   the store's top-level time directory (e.g.\
   \code{ghostCells/0.000100/}); no \code{pimple\_N} subdirectories, no
   per-iteration auxiliaries.
@@ -160,14 +163,15 @@ distance from run B is the exactness claim.
 \node[m1file, anchor=north west, text width=3.35cm] at (5.72,3.62)
   {sourceCellMap\\ sourceGhostCells\\ band geometry, IC fields};
 \node[m1file, anchor=north west, text width=3.35cm] at (5.72,2.48)
-  {0.000100/ \{U p HbyA rAU nut\}};
+  {0.000100/ \{U p nut\}};
 \node[m1file, anchor=north west, text width=3.35cm] at (5.72,1.86)
-  {0.000200/ \{U p HbyA rAU nut\}};
+  {0.000200/ \{U p nut\}};
 \node[font=\scriptsize, text=warningorange!50!black] at (7.35,1.18)
   {$\vdots$\ one frame per step};
 \node[anchor=north, text width=3.35cm, align=center, font=\tiny,
       text=warningorange!50!black] at (7.35,0.78)
-  {5-scalar minimum: drop \ttfamily HbyA rAU \rmfamily from each frame};
+  {the 5-scalar minimum; \ttfamily dumpAuxiliaryGhostFields \rmfamily
+   can add solver auxiliaries};
 
 % ---------- run B (right top, green) ----------
 \draw[m1run, draw=secondarygreen, fill=secondarylight] (10.9,1.95) rectangle (14.75,4.5);
@@ -762,7 +766,8 @@ numeric factorization repeats per assembled matrix.}
 \subsection{The minimal store: fields versus layers}
 \label{sec:m1:store}
 
-Which of the nine stored scalars per band cell are necessary?  The
+Which scalars per band cell are necessary?  With the auxiliary dump
+active the frame carries nine; the
 band overwrite skips missing store files, so hiding a field from both
 runs' stores makes each side fall back to its own locally computed
 values --- a clean file-absence ablation.  With \code{g3FluxReset}
@@ -777,9 +782,10 @@ At three layers, $\mathbf{H}/A$ and $r_A$ recompute exactly from the
 pinned neighbourhood (their stencils close), so the \textbf{minimal
 bit-exact store is $\{\bU,p,\nu_t\}\times 3$ pinned layers} --- the
 configuration verified at the 454{,}570-cell window
-($\max|\Delta|=0.0$, 30 steps).  $\nu_t$ cannot be dropped: at the
-outermost layer its $\nabla\bU$ stencil would need a fourth layer that
-does not exist --- an information gap no congruence closes.  At two
+($\max|\Delta|=0.0$, 30 steps).  $\nu_t$ cannot be dropped at this
+band width: at the outermost layer its $\nabla\bU$ stencil would need
+a fourth layer --- with four pinned layers that stencil closes and
+$\nu_t$ too becomes redundant, leaving $\{\bU,p\}$ alone.  At two
 layers the same law explains the column pattern: $H(\bU)$ at layer 1
 needs $\nu_t$ on the layer-1/2 faces, whose gradient stencil reaches
 the absent layer 3, so storing $r_A$ (a diagonal) buys nothing while
@@ -848,7 +854,7 @@ prior art in \code{directSolve.H}'s rank-0-owns-all-rows path.
 \code{pimpleFoamPrecise}}}
 \begin{itemize}\setlength\itemsep{1pt}\setlength\leftskip{-1.2em}
 \item the \emph{store}: per-step converged band frames
-  (\code{U p [HbyA rAU] nut}), \code{sourceCellMap},
+  (\code{U p nut}), \code{sourceCellMap},
   \code{sourceGhostCells}, band geometry --- plain binary field files
   any consumer can read;
 \item the row-replacement pattern of Eq.~\eqref{eq:m1:pin} ---

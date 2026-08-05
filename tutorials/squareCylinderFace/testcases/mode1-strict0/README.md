@@ -124,8 +124,9 @@ Behavioural notes (measured in code):
   `extractionMetadata`) are written at the **first execute**, i.e. after step
   1 — hence the seeding pass.
 * Band frames `ghostCells/<time>/` carry the `fields` list at the band cells
-  plus `phi`; the solver-side dump adds `HbyA`, `rAU`, `U_predicted` (see
-  `dumpAuxiliaryGhostFields`).
+  plus `phi` — the minimal store, sufficient for strict-0 with
+  `g3FluxReset`; the solver-side dump can additionally write `HbyA`,
+  `rAU`, `U_predicted` (`dumpAuxiliaryGhostFields`).
 
 ## 2. `pimpleFoamPrecise` PIMPLE dictionary — all flags
 
