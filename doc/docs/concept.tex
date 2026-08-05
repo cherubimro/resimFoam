@@ -484,9 +484,9 @@ anatomize each mode.
       cell-layers band overwritten each step --- the $w\equiv1$ limit of the
       row replacement; congruent direct solves &
       bit-exact (strict-0): $\max|\Delta|=0.0$, every cell, every step &
-      every-step band store, $2.3$--$5.1\times$ smaller than interior
+      every-step band store, $2.3$--$4\times$ smaller than interior
       at $N{=}1$; replay cost not yet logged &
-      serial only; parallel strict-0 is future work \\
+      single-process; OpenMP-threaded, strict-0 at $T{=}2,4$ \\
     \textcolor{modetwo}{\textsf{\textbf{2 --- cell-layers band}}} &
       $\bU,p$ on a 3-layer band $+$ interface flux, every $N$ steps
       (A-12$+$p-8: 590~kB/frame) &
@@ -515,28 +515,28 @@ anatomize each mode.
 \label{sec:mode1}
 
 Mode 1 makes the strongest possible reproducibility claim: every
-IEEE-754 double of $p$ and $\bU$, at every interior cell and every time
-step, is \emph{equal} between the source and a re-simulation that sees
-only the stored band data --- checked with \code{==} on doubles, no
-tolerance.  The cell-layers band is \emph{overwritten} each step with one
-converged end-of-step snapshot: in the language of
-Eq.~\eqref{eq:pin} below, it is the $w\equiv 1$ limit of the row
-replacement --- pure Dirichlet pinning of every band cell
-(Fig.~\ref{fig:band}, left card).  Bit-exactness is reached not by a
-convergence argument but by \emph{operation-sequence identity}: all
-boundary lifts are accumulated in a canonical (name-sorted) patch
+IEEE-754 double of $\bU$, $p$ and $\nu_t$, at every interior cell and
+every time step, is \emph{equal} between the source and a
+re-simulation that sees only the stored band data --- checked with
+\code{==} on doubles, no tolerance.  The cell-layers band is
+\emph{overwritten} each step with one converged end-of-step snapshot:
+in the language of Eq.~\eqref{eq:pin} below, it is the $w\equiv 1$
+limit of the row replacement --- pure Dirichlet pinning of every band
+cell (Fig.~\ref{fig:band}, left card).  Bit-exactness is reached not
+by a convergence argument but by \emph{operation-sequence identity}:
+all boundary lifts are accumulated in a canonical (name-sorted) patch
 order, and the reference executes the window's own code path with
 \emph{congruent} (same-size, same-elimination-tree) direct solves.
 The minimal bit-exact store was then measured, not conjectured:
 \textbf{5 scalars} $\{\bU,p,\nu_t\}$ on \textbf{3 pinned layers} with a
 band-face flux convention, verified at production scale --- a
 454\,570-cell window carved from the 2.5M-cell mesh, re-simulated for
-30 steps with $\max|\Delta p|=\max|\Delta\bU|=\mathbf{0.0}$ over every
-cell, band and interior alike.  One honest limit: bit-exactness is
-currently a \emph{serial}-replay property --- the congruent
-direct-solve pair (MUMPS plus the congruence machinery) has no parallel
-path yet, so parallel strict-0 is future work --- and it presumes the
-same machine, the same thread width, and binary I/O throughout.
+30 steps with $\max|\Delta|=\mathbf{0.0}$ in $\bU$, $p$ and $\nu_t$
+over every cell, band and interior alike.  One honest limit: the pair
+runs as \emph{single processes} (a multi-rank replay reorders the
+operation sequence --- incompatible by construction); OpenMP threads
+survive --- strict-0 measured at 2 and 4 threads --- given pair-equal
+width, the same BLAS, the same machine, and binary I/O throughout.
 
 % ---------------------------------------------- FIG 4 : exploded band
 \begin{figure}[!tbp]
@@ -1065,9 +1065,9 @@ The three modes answer three different questions:
   {\textsf{\textbf{mode 1}}}.  One converged band snapshot per step;
   bit-exact replay against the congruent reference,
   $\sim\!10^{-8}$ against the untouched source.  Highest per-step
-  storage; currently a serial-replay property (parallel strict-0 is
-  future work); the right tool for certifying the tool chain and for
-  archives with an exactness requirement.
+  storage; single-process replay, OpenMP-threaded (strict-0 measured
+  at 2--4 threads); the right tool for certifying the tool chain and
+  for archives with an exactness requirement.
 \item \emph{Statistical fidelity everywhere, including the far wake;
   robust parallel replay} --- \textcolor{modetwo}{\textsf{\textbf{mode
   2}}}.  $24.2\times$ interior reduction at the validated floor; adds
