@@ -13,10 +13,10 @@ lives --- on the cluster: a 2.5M-cell source LES on 96 ranks, integrating
 \emph{not} the solution: it is the boundary data of a chosen \emph{4D
 window} --- face tables on its cut surface and a few cell layers around
 it --- which for the 12~s square-cylinder window amounts to 31~MB
-(mode~3) to 178~MB (mode~2), against 24.8~GB for the window's own
+(mode~3) to 178~MB (mode~2), against 24.8~GB for the full-domain
 $\bU{+}p$ fields at the same cadence, 112~GB for the source archive as
 actually retained, or 1.23~TB for an every-step field dump:
-$\approx\!800\times$ and $\approx\!40\,000\times$ less.  Every later
+$\approx\!800\times$ and $\approx\!40\,000\times$ less (mode~3).  Every later
 question asked \emph{inside} the window --- a different subgrid model,
 refined interior resolution, a quantity nobody thought to sample --- is
 then answered by re-simulating the window alone: 454k cells on 16 ranks
@@ -144,7 +144,7 @@ cheapest) to bit-exact (mode~1, strict-0).
       {mode-2 store \textbf{178 MB}};
     \draw[slate400, thin] (10.70,4.29) -- (10.70,4.80);
     \node[lbl, anchor=south, align=center] at (10.70,4.83)
-      {window $\bU{+}p$ fields\\ at the same cadence: \textbf{24.8 GB}};
+      {full-domain $\bU{+}p$ fields\\ at the same cadence: \textbf{24.8 GB}};
     \node[lbl, anchor=south] at (12.98,4.36)
       {source archive: \textbf{112 GB}};
     \draw[divred!60, thin] (15.37,4.29) -- (15.37,4.80);
@@ -199,7 +199,7 @@ cheapest) to bit-exact (mode~1, strict-0).
   logarithmic; the lower one compares the CPU cost of one window replay
   with the instrumented source segment.  Replay costs are measured for
   modes 2--3 at 16 ranks; no complete showcase-scale mode-1 run has been
-  logged (mode~1 currently replays serially).}
+  logged (mode~1 replays single-process).}
   \label{fig:concept}
 \end{figure}
 
@@ -357,7 +357,7 @@ is exactly what is \emph{not} kept: the solver regenerates it.
   \emph{skin} ($\Gamma$ face history, mode~3), sampled at the frame ribs
   --- one cross-section every $N\,\Delta t$.  Where $\partial\Omega_w$
   touches a physical boundary of the source domain (here: the two
-  spanwise cyclic surfaces) the original patch is carried over verbatim
+  cyclic \code{sides} patches) the original patch is carried over verbatim
   and nothing is stored.}
   \label{fig:prism}
 \end{figure}
@@ -504,7 +504,7 @@ anatomize each mode.
       \code{pimpleFoam} &
       statistical; near/mid wake $\le4\%$; inherent far-wake $\uv$
       overshoot ($+14$ to $+25\%$) &
-      102--129~kB/frame; $113$--$142\times$ interior at $N{=}50$;
+      102--128~kB/frame; $113$--$142\times$ interior at $N{=}50$;
       43.9--74.8 core-h/replay &
       $\approx$16-rank practical cap \\
     \bottomrule
