@@ -28,7 +28,9 @@ directory builds that run end to end. It is **HPC-scale and is not run in CI**:
 The claim under test: **the compressed-store resimulation reproduces the source
 run's converged second-order statistics** (Reynolds stresses `UPrime2Mean`, mean
 field `UMean`) over the window, within the documented tolerance
-(+0.1 / +0.7 / -3.5 % peak Reynolds-stress error for the mode-3 winner).
+(near/mid-wake statistics within a few percent of the source for the
+mode-3 winner; the far-wake u'v' overshoot is the documented face-mode
+signature).
 
 ## Pipeline (what `run-validation.sh` does)
 

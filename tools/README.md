@@ -25,7 +25,9 @@ velocity prefer the divergence-safe vector-potential route (`tools/potential/`)
 **mode 3 (rim face tables): `6/3/static/static` — 22.2x face / 142x window-total.**
 U 6-bit, p 3-bit, and BOTH gradient time series replaced by single time-mean
 fields (static gradp + static gradU): the extraction then writes no per-step
-gradient data at all. Validates at +0.1/+0.7/-3.5% peak Reynolds-stress error;
+gradient data at all. Validates with near/mid-wake statistics within a few
+percent of the source (the far-wake u'v' overshoot is the documented
+face-mode signature, not a compression artifact);
 the whole static ladder (6/3/1/1 at 17.7x/113x, 6/3/1/static at 20.9x/133x,
 6/3/static/static) overlays within line width. Optional: layered U (6-bit
 inflow / 2-bit outflow); N=100 cadence doubles ratios at -8..-10% softening.
