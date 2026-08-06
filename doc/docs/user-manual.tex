@@ -720,7 +720,9 @@ LES are:
 
 $\bU$ 6-bit and $p$ 3-bit block-float, both gradient series replaced by
 their time means --- 22.2$\times$ face / 142$\times$ window-total
-compression at $+0.1/+0.7/-3.5\,\%$ peak Reynolds-stress error:
+compression, with near- and mid-wake statistics within a few percent of
+the source (the far-wake $\uv$ overshoot is the documented face-mode
+signature, not a compression artifact):
 
 \begin{lstlisting}[language=bash]
 resimQuantize -case CASE -patch oldInternalFaces -field U -ncomp 3 -mant 6
@@ -871,9 +873,10 @@ from window exchanges. Measured on the 701k-cell verbatim subset, the
 replay speedup is $5.8\times$ at 24 ranks (79\,\% of the Amdahl ceiling
 for that mesh); 12--16 ranks is the sweet spot on a shared node.
 
-The mode-1 strict-0 replay is \emph{serial by law}: domain decomposition
-reorders floating-point summation and breaks bit-exactness. The law binds
-mode 1 only.
+The mode-1 strict-0 replay is \emph{single-process by law}: a multi-rank
+replay reorders the per-cell operation sequence and breaks bit-exactness;
+OpenMP thread parallelism survives (strict-0 measured at 2 and 4 threads,
+both pair members at the same width). The law binds mode 1 only.
 
 \subsection{Robustness rules (baked into the code)}
 
