@@ -273,7 +273,7 @@
 
 \begin{tikzpicture}
     \node[fill=primarylight, rounded corners=4pt, inner sep=8pt, font=\large\sffamily] {
-        \color{primarydark}v1.0-alpha \quad|\quad OpenFOAM v2606 \quad|\quad box + cylinder windows
+        \color{primarydark}v1.0 \quad|\quad OpenFOAM v2606 \quad|\quad box + cylinder windows
     };
 \end{tikzpicture}
 
@@ -297,13 +297,23 @@
             {\small\sffamily\color{bodytext} Universitatea Politehnica Timi\c{s}oara}\\[6pt]
             {\footnotesize\sffamily\color{bodytext}
              Manual: CC BY-SA 4.0 \quad Code: GNU GPL v3\\
-             \url{https://dev.cs.upt.ro/alin.anton/resimFoam}}
+             \url{https://github.com/cherubimro/resimFoam}}
         \end{minipage}
     };
 \end{tikzpicture}
 
 \vspace{1.2cm}
 \end{titlepage}
+
+% intentionally blank verso for printed copies
+\clearpage
+\thispagestyle{empty}
+\null\vfill
+\begin{center}
+    \itshape\color{bodytext}This page is intentionally left blank.
+\end{center}
+\vfill
+\clearpage
 
 \tableofcontents
 \clearpage
@@ -394,7 +404,7 @@ curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
 sudo apt install openfoam2606-dev
 source /usr/lib/openfoam/openfoam2606/etc/bashrc
 
-git clone --branch main-total https://dev.cs.upt.ro/alin.anton/resimFoam.git
+git clone --branch main-total https://github.com/cherubimro/resimFoam.git
 cd resimFoam && ./Allwmake
 \end{lstlisting}
 
@@ -1712,8 +1722,15 @@ clusters. A Spack environment for the PETSc build is under \code{spack/}.
 
 The 12\,s validation campaign of \cref{sec:validation} ran on a small
 cluster of four Dell PowerEdge R620 nodes (\code{c1}--\code{c4}),
-each dual-socket with 12-core Intel Xeon processors --- 24
-\emph{physical} cores per node, 96 in total --- sharing an NFS mount;
+each dual-socket with 12-core Intel Xeon processors and 32\,GB of RAM
+--- 24 \emph{physical} cores per node, 96 in total ---
+interconnected with InfiniBand and sharing an NFS
+mount\footnote{NFS is the simplest shared filesystem and is what this
+campaign used. Where available, a parallel filesystem such as BeeGFS
+(\url{https://www.beegfs.io/}) or Lustre
+(\url{https://www.lustre.org/}) is more appropriate: the store's many
+small per-step writes serialize on a single NFS server but stripe
+across the storage targets of a parallel filesystem.};
 the shape generalizes to any site. Everything --- the
 built tree, the cases and the growing store --- lives on the shared
 mount, so every node sees the same libraries and data and the
