@@ -1404,6 +1404,50 @@ $k$/$\omega$ band Dirichlet with \code{unitDiagDirichlet}, pinned smooth-solver
 sweep counts, and \code{sourceWallDist} --- are detailed in \cref{sec:m1}
 and in the test-case README.
 
+\subsection{Reading the verdicts: \code{resimCompare}}
+\label{sec:resimcompare}
+
+Every campaign above ends in a verdict, and the tool that prints it is
+\code{resimCompare}: it restricts a full-domain source case and a
+window (replay) case onto the same cells through the window store's
+\code{sourceCellMap} and compares the fields directly (ASCII or
+binary, auto-detected). Three modes:
+
+\begin{lstlisting}[language=bash]
+# strict-0 pair verdict at one instant, band/interior split:
+resimCompare -source validation/rerun -window resimulation/subset \
+    -time latestTime -fields "(U p nut)" -zones
+
+# chain mode: pair sweep over ALL written steps + final-step raw-word
+# (bit) comparison + solver-noise level vs the original dump run:
+resimCompare -chain -source validation/rerun -window resimulation/subset \
+    -dump extraction/dump -fields "(U p nut)"
+
+# standalone store operation: write the ghostCells cellZone into a
+# source case, byte-identical to the list the G3 machinery consumes
+# (how the mode-1 rig prepares the congruent re-run):
+resimCompare -window resimulation/subset -writeSourceZone validation/rerun
+\end{lstlisting}
+
+The pair report prints one \code{max|diff|} line per field --- split
+into band and interior cells with \code{-zones} --- and closes with the
+verdict line \code{STRICT-0: PASS (every compared value is exactly
+0.0)} or \code{FAIL (differences present)}. Chain mode sweeps every
+written step, adds the final-step bit comparison and, with
+\code{-dump}, states the window-vs-dump solver-noise level for
+context; it closes with \code{CHAIN VERDICT: PASS/FAIL}. The exit code
+makes it a scriptable gate: 0 for PASS (or zone written), 1 when
+differences are found, 2 on error --- exactly how the test cases of
+\cref{sec:validation} consume it.
+
+Two practical notes: \code{-fields} defaults to \code{"(U p)"} ---
+the strict-0 gates always pass the full minimal set \code{"(U p
+nut)"} explicitly; and for the statistical campaigns the same tool
+compares the \emph{averaged} fields (\code{UMean},
+\code{UPrime2Mean}) through the map, where nonzero differences are
+expected and the tolerance gate lives in the campaign scripts, not in
+\code{resimCompare} itself.
+
 % ============================================================================
 \section{Parallel execution and threading}
 \label{sec:parallel}
