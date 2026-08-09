@@ -532,6 +532,130 @@ fetched automatically so the profile figures carry the experiment and the
 DNS (\cref{sec:validation}).
 
 % ============================================================================
+\section{Windowing your own case}
+\label{sec:owncase}
+
+The test cases of \cref{sec:quickstart} validate the toolkit; this
+section is the path for \emph{your} case --- any incompressible
+\code{pimpleFoam}-family setup. Six steps; each points at the chapter
+with the full reference.
+
+\subsection{Instrument the source case}
+
+Add the extraction function object to \code{system/controlDict}
+(all options: \cref{sec:extract}):
+
+\begin{lstlisting}[language=OpenFOAM]
+functions
+{
+    resimWindow
+    {
+        type            resimExtract;
+        libs            (resimFoam);
+        box             ( (0.06 -0.30 0.04) (0.38 0.30 0.12) );
+        fields          ( U p nut );     // algebraic LES: the minimal set
+        extractGhostCells true;          // band store (modes 1-2)
+        nGhostLayers    3;
+        extractGradients true;        gradientFields (p);       // rim
+        extractVectorGradients true;  vectorGradientFields (U); // (mode 3)
+        outputDir       "../window";
+        writeFormat     binary;
+        writeControl    timeStep;  writeInterval 1;
+        timeStart       6;  timeEnd 12;
+    }
+}
+\end{lstlisting}
+
+and make the source run replay-ready:
+\begin{itemize}
+\item \code{purgeWrite 0;} --- the kept checkpoints are the replay's
+  initial conditions \emph{and} the interior ground truth;
+\item \code{timeFormat general;} --- \code{fixed} breaks the
+  time-directory lookups of the store;
+\item a fixed \code{deltaT} across the window, and binary field writes;
+\item transported-turbulence models add their fields (e.g.\ \code{k},
+  \code{omega}) to \code{fields}.
+\end{itemize}
+
+\subsection{Run the source}
+
+Serial or parallel --- extraction is parallel-safe
+(\cref{sec:parallel}); the store is written gathered, so only the
+checkpoints the replay consumes need reconstruction:
+
+\begin{lstlisting}[language=bash]
+decomposePar && mpirun -np 96 pimpleFoam -parallel
+reconstructPar -time 6,12     # window start (replay ICs) + end (truth)
+\end{lstlisting}
+
+The store lands in \code{../window/constant/boundaryData/} together
+with the one-time maps and \code{extractionMetadata}.
+
+\subsection{Build the window case}
+
+From inside the window directory the extraction created
+(options: \cref{tab:resiminit}):
+
+\begin{lstlisting}[language=bash]
+cd ../window
+# band window (modes 1-2):
+resimInit -sourceCase ../source -ghostCells -nGhostLayers 3 \
+          -initialFields "(U p nut)" -overwrite
+# or face-mode window (mode 3), l_inf ~ one obstacle diameter:
+resimInit -sourceCase ../source -mode3BC -lInf 0.04 -overwrite
+\end{lstlisting}
+
+This writes the subset mesh with the \code{oldInternalFaces} rim
+patch, the initial fields from the window-start checkpoint, and the
+replay boundary conditions --- for mode 3 there is nothing further to
+configure.
+
+\subsection{Choose and run the replay}
+
+\begin{itemize}
+\item \textbf{Mode 3} (statistics, stock solver): the BCs are already
+  in place --- run \code{pimpleFoam}. Nothing else.
+\item \textbf{Mode 2} (statistics, band + sponge): copy the validated
+  \code{fvOptions} block of \cref{sec:m2hook} (shipped as
+  \code{tutorials/squareCylinderFace/resim/mode2-band/fvOptions-snippet.txt})
+  into \code{system/fvOptions} and run \code{pimpleFoamPrecise} ---
+  the active pressure band needs its constraining \code{pEqn}.
+\item \textbf{Mode 1} (bit-exact): strict-0 is a \emph{congruent
+  pair}, not a single command --- follow the mode-1 chapter and the
+  runnable \code{testcases/mode1-strict0} recipe.
+\end{itemize}
+
+Parallel replay: \cref{sec:parallel-recipe}. Mode 1 replays
+single-process by law.
+
+\subsection{Verify}
+
+For closeness through the source--window cell map, and for the
+strict-0 verdict in mode 1, use \code{resimCompare}
+(\cref{sec:resimcompare}). For the statistical modes, average both
+runs over the window and compare the \emph{statistics}: add to both
+controlDicts
+
+\begin{lstlisting}[language=OpenFOAM]
+fieldAverage1
+{
+    type fieldAverage;  libs (fieldFunctionObjects);
+    timeStart 6;                  // source: discard spin-up.
+                                  // replay: starts converged
+    writeControl writeTime;
+    fields ( U { mean on; prime2Mean on;  base time; }
+             p { mean on; prime2Mean off; base time; } );
+}
+\end{lstlisting}
+
+then compare \code{UMean}/\code{UPrime2Mean} through the map
+(\code{resimCompare -fields "(UMean)" ...}, nonzero differences
+expected) or overlay line samples (\code{postProcess -func sample}).
+What tolerance is acceptable is your call; the shipped campaign
+(\cref{sec:validation}) gates the peak Reynolds-stress error at
+5\,\%.
+
+% ============================================================================
 \section{Extraction: the \texttt{resimExtract} function object}
 \label{sec:extract}
 
@@ -1469,6 +1593,71 @@ replay reorders the per-cell operation sequence and breaks bit-exactness;
 OpenMP thread parallelism survives (strict-0 measured at 2 and 4 threads,
 both pair members at the same width). The law binds mode 1 only.
 
+\subsection{The runnable recipe}
+\label{sec:parallel-recipe}
+
+\begin{lstlisting}[language=bash]
+# threading: pin BOTH knobs in every job script (left unset,
+# pthreads OpenBLAS grabs every core on the node)
+export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
+
+# mode-2 (sponge-only) and mode-3 replays: free decomposition
+decomposePar -force
+mpirun -np 16 pimpleFoamPrecise -parallel    # mode 2
+mpirun -np 16 pimpleFoam        -parallel    # mode 3 (stock solver)
+
+# mode 1 (strict-0): single process by law -- no decomposition;
+# OpenMP threads are allowed
+pimpleFoamPrecise
+\end{lstlisting}
+
+with \code{system/decomposeParDict}:
+
+\begin{lstlisting}[language=OpenFOAM]
+numberOfSubdomains 16;    // physical cores, never SMT
+method scotch;
+\end{lstlisting}
+
+The \emph{pinned} mode-2 configuration adds three constraints ---
+\code{preserveFaceZones} over the interface faces, hierarchical
+decomposition, DIC-PCG for pressure --- detailed in
+\cref{sec:m2replay}.
+
+\paragraph{Loading \code{libresimFoam.so} on the nodes.} Three
+mechanisms, in order of preference:
+
+\begin{enumerate}
+\item \textbf{Linked solvers need nothing.} \code{pimpleFoamPrecise}
+  links \code{-lresimFoam} at build time, so every MPI rank loads the
+  library at exec.
+\item \textbf{Stock solvers use \code{libs}.} A mode-3 replay on
+  unmodified \code{pimpleFoam} resolves the \code{resim*} BC types
+  through the controlDict entry \code{libs (resimFoam);}. Each rank
+  dlopens the library from \code{LD\_LIBRARY\_PATH}, so the \code{.so}
+  must be findable \emph{on every node}: source the OpenFOAM
+  environment in the job script itself (not only on the login node)
+  and keep the library on a shared filesystem ---
+  \code{FOAM\_USER\_LIBBIN} for a user build,
+  \code{FOAM\_SITE\_LIBBIN}, or relocated into \code{FOAM\_LIBBIN}
+  for a \code{\$HOME}-independent runtime (what the container image
+  does). If the MPI launcher does not forward the environment to
+  remote ranks, force it: \code{mpirun -x LD\_LIBRARY\_PATH \dots}
+  (OpenMPI) or \code{srun --export=ALL \dots} (SLURM).
+\item \textbf{\code{LD\_PRELOAD} as a last resort.} Exporting
+  \code{LD\_PRELOAD=\$FOAM\_USER\_LIBBIN/libresimFoam.so} (propagated
+  to the ranks with \code{mpirun -x LD\_PRELOAD}) also registers the
+  runtime types, e.g.\ under launchers that ignore controlDict
+  \code{libs}.
+\end{enumerate}
+
+\begin{warningbox}
+Never combine \code{libs (resimFoam)} with \code{LD\_PRELOAD} of the
+same library: the runtime type tables register twice and the run
+fails. Pick one mechanism. A missing library fails loud but late ---
+the replay starts, then dies at the first \code{resim*} lookup with
+``Unknown \dots\ type''.
+\end{warningbox}
+
 \subsection{Robustness rules (baked into the code)}
 
 On AMI-bearing meshes, never construct a live submesh as a side effect
@@ -1517,6 +1706,61 @@ numpy and matplotlib, so the campaign figures are actually produced
 in-container. The Docker image is the local-dev/CI artifact; convert it
 with \code{apptainer build resimFoam.sif docker-daemon://...} for
 clusters. A Spack environment for the PETSc build is under \code{spack/}.
+
+\subsection{A worked example: the four-node campaign}
+\label{sec:cluster-example}
+
+The 12\,s validation campaign of \cref{sec:validation} ran on a small
+cluster of four Dell PowerEdge R620 nodes (\code{c1}--\code{c4}),
+each dual-socket with 12-core Intel Xeon processors --- 24
+\emph{physical} cores per node, 96 in total --- sharing an NFS mount;
+the shape generalizes to any site. Everything --- the
+built tree, the cases and the growing store --- lives on the shared
+mount, so every node sees the same libraries and data and the
+library-loading rules of \cref{sec:parallel-recipe} hold on all
+ranks:
+
+\begin{lstlisting}[language=bash]
+/nfs/campaign/resimFoam/           # one build for all nodes (./Allwmake)
+/nfs/campaign/resimFoam/tutorials/squareCylinderFace/validation-12s/
+
+# source: 96 ranks across the four nodes (24 physical cores each)
+cat hostfile
+    c1 slots=24
+    c2 slots=24
+    c3 slots=24
+    c4 slots=24
+NPROCS=96 ./run-validation.sh
+# (under the hood: mpirun --hostfile hostfile -np 96 \
+#      -x LD_LIBRARY_PATH -x OMP_NUM_THREADS pimpleFoam -parallel)
+\end{lstlisting}
+
+The re-simulation then needs only a fraction of the machine. One node
+is enough: at 24 ranks the replay ran $5.8\times$ faster than serial
+($\approx$4.5\,h against $\approx$26\,h for a 12\,s mode-2/3 replay),
+and 12--16 ranks is the sweet spot when the node is shared:
+
+\begin{lstlisting}[language=bash]
+ssh c1
+cd /nfs/campaign/resimFoam/tutorials/squareCylinderFace/validation-12s
+MODE=2 RPROCS=24 SOURCE_REUSE=runs/mode2-VERBATIM ./run-validation.sh
+\end{lstlisting}
+
+Or take the window home: the store is orders of magnitude smaller
+than the fields it replaces (\cref{sec:asym}), so it copies off
+the cluster in minutes and replays on a desktop --- the whole point
+of the asymmetry:
+
+\begin{lstlisting}[language=bash]
+rsync -a c1:/nfs/campaign/.../window  ./     # store + subset case, MB-GB
+mpirun -np 8 pimpleFoamPrecise -parallel     # desktop-scale replay
+\end{lstlisting}
+
+For mode-1 work the strict-0 law adds its provenance condition ---
+the same binary image and BLAS on both pair members. Running both
+sides in the container image (single-node by construction, which
+suffices: mode 1 replays single-process) makes that true by
+construction.
 
 % ============================================================================
 \section{Troubleshooting}
