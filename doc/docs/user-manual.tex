@@ -1440,6 +1440,32 @@ It derives the public key from the private key, decrypts the boundary
 data while building the window case, and nothing else in the replay
 chain changes.
 
+\subsection{Encryption and the offline codecs: order of operations}
+
+Encryption is direct-to-disk ciphertext: the extraction writer
+assembles each file in memory and writes the sealed box, so plaintext
+never touches the disk on the extraction side. The offline codecs
+(\code{resimQuantize}, \code{resimStatic}, \code{resimPotential}) are
+plaintext-only --- they parse plain OpenFOAM streams and cannot
+operate on an encrypted store. Since the only decrypt path is
+\code{resimInit}, the working order is fixed:
+
+\begin{lstlisting}[language=bash]
+encrypted extraction (HPC)  ->  transport / archive (ciphertext at rest)
+  ->  resimInit on a trusted machine (decrypts into the window case)
+  ->  codecs on the decrypted case-local store  ->  replay
+\end{lstlisting}
+
+One consequence to plan around: a store at rest is either
+\emph{encrypted but uncompressed} (as extracted) or \emph{compressed
+but plaintext} (after the trusted-side codecs) --- there is currently
+no offline encrypt tool to re-seal a quantized store, because
+encryption exists only inside \code{resimExtract}. This matches the
+design intent --- encryption protects transport and archival off the
+untrusted cluster, while the codecs are trusted-side, in-place
+operations --- but it means the compression recipes of
+\cref{sec:compression} apply \emph{after} decryption, never before.
+
 \subsection{Security properties and operational notes}
 
 Sealed boxes (X25519 key exchange with XSalsa20-Poly1305) provide
