@@ -32,7 +32,7 @@ The rotating-machinery showcase lives in the companion package resimFoamSwirl.
 | `resimCompare` | application | strict-0 verdict and statistics comparator for G3 chains |
 | `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver (needs PETSc with MUMPS) |
 | `resimPotential` | application | mode-2 cell-layers-band vector-potential codec (needs PETSc) |
-| `resimCryptoTest` | application | round-trip self-test for the optional sodiumCrypto store encryption (built only with `FOAM_USE_SODIUM=1`) |
+| `resimCryptoTest` | application | round-trip self-test for the optional sodiumCrypto store encryption, and `-genkey` keypair generation (built only with `FOAM_USE_SODIUM=1`) |
 | `tools/` | shell + recipes | g3-parallel helpers, the validated quantization / vector-potential recipes, and the validators `validate-recipes.sh` (codec winners) + `validate-crypto.sh` (encryption) |
 
 `resimQuantize` and `resimStatic` are bit-exact replacements for the retired

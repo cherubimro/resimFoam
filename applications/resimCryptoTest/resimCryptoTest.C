@@ -40,6 +40,11 @@ Description
     Exit 0 iff every gate passes; exit 2 if the library was built without
     FOAM_USE_SODIUM (encryption compiled to no-ops).
 
+    With -genkey the self-test is skipped: a fresh X25519 keypair is
+    generated and printed base64-encoded, once, never written to disk.
+    The public key goes into the resimExtract dict (encrypt/publicKey);
+    resimInit prompts for the private key when it meets an encrypted store.
+
 \*---------------------------------------------------------------------------*/
 
 #include "argList.H"
@@ -64,6 +69,14 @@ int main(int argc, char *argv[])
     argList::noFunctionObjects();
     argList::addBoolOption
     (
+        "genkey",
+        "Generate a fresh X25519 keypair and print both halves base64: the "
+        "PUBLIC key goes into the resimExtract dict (encrypt/publicKey), the "
+        "PRIVATE key is what resimInit prompts for at replay.  Printed once, "
+        "never written to disk -- store the private key securely."
+    );
+    argList::addBoolOption
+    (
         "wrongkey",
         "Confidentiality sub-check: after the round-trip, decrypt with the "
         "WRONG keypair.  sodiumCrypto hard-aborts on failure (uncatchable), so "
@@ -80,6 +93,29 @@ int main(int argc, char *argv[])
         return 2;
     }
     sodiumCrypto::initialize();
+
+    if (args.found("genkey"))
+    {
+        std::vector<uint8_t> pub, priv;
+        if (!sodiumCrypto::generateKeypair(pub, priv))
+        {
+            Info<< "resimCryptoTest -genkey: keypair generation FAILED" << endl;
+            return 1;
+        }
+        const std::string pubB64 = sodiumCrypto::toBase64(pub);
+        const std::string privB64 = sodiumCrypto::toBase64(priv);
+
+        Info<< "Public key:  " << pubB64.c_str() << nl
+            << "Private key: " << privB64.c_str() << nl << nl
+            << "Extraction (resimExtract dict on the source case):" << nl
+            << "    encrypt    true;" << nl
+            << "    publicKey  \"" << pubB64.c_str() << "\";" << nl
+            << "Replay: resimInit detects the encrypted store and prompts"
+               " for the private key." << nl
+            << "The keypair is shown ONCE and never written to disk --"
+               " store the private key securely." << endl;
+        return 0;
+    }
 
     label fails = 0;
     auto gate = [&](const string& name, const bool ok)
