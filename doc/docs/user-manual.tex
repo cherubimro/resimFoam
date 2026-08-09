@@ -699,6 +699,475 @@ knots.
 % The three implementation sections, maintained as standalone fragments.
 % ============================================================================
 \clearpage
+% ============================================================================
+\section{Changing resolution: the interpolation machinery}
+\label{sec:resolution}
+
+\code{resimInit -refineLevel}~$N$ / \code{-coarsenLevel}~$N$
+(\cref{tab:resiminit}) rebuild the window at a different interior
+resolution while the store stays exactly as extracted, at source
+resolution. Two separate mechanisms bridge the gap: the \emph{boundary
+data} is interpolated at run time by the replay boundary conditions
+(\code{spatialInterpolation2D}), and the \emph{initial fields} are
+mapped once by \code{resimInit} when the mesh is rebuilt. Both are
+conservative by construction, and neither touches the store on disk ---
+one store replays at any supported resolution.
+
+\subsection{Boundary data at run time}
+
+On a refined window every rim face needs values the store does not
+carry. The BC triangulates the source face centers (Delaunay) and
+evaluates each target face by barycentric interpolation inside its
+enclosing triangle (\cref{fig:barycentric-interp}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.1]
+    % Title
+    \node[font=\sffamily\bfseries, color=primarydark] at (3,4.5) {Barycentric Interpolation (Refinement)};
+
+    % Source points (coarse mesh face centers) - triangulated
+    \coordinate (S1) at (0,0);
+    \coordinate (S2) at (2,0.2);
+    \coordinate (S3) at (4,0);
+    \coordinate (S4) at (0.3,2);
+    \coordinate (S5) at (2.2,1.8);
+    \coordinate (S6) at (3.8,2.1);
+    \coordinate (S7) at (0,3.8);
+    \coordinate (S8) at (2,4);
+    \coordinate (S9) at (4,3.9);
+
+    % Draw triangulation (Delaunay triangles)
+    \draw[primaryblue!40, thick] (S1) -- (S2) -- (S4) -- cycle;
+    \draw[primaryblue!40, thick] (S2) -- (S5) -- (S4) -- cycle;
+    \draw[primaryblue!40, thick] (S2) -- (S3) -- (S5) -- cycle;
+    \draw[primaryblue!40, thick] (S3) -- (S6) -- (S5) -- cycle;
+    \draw[primaryblue!40, thick] (S4) -- (S5) -- (S7) -- cycle;
+    \draw[primaryblue!40, thick] (S5) -- (S8) -- (S7) -- cycle;
+    \draw[primaryblue!40, thick] (S5) -- (S6) -- (S8) -- cycle;
+    \draw[primaryblue!40, thick] (S6) -- (S9) -- (S8) -- cycle;
+
+    % Source points (blue circles)
+    \foreach \p in {S1,S2,S3,S4,S5,S6,S7,S8,S9} {
+        \fill[primaryblue] (\p) circle (4pt);
+    }
+
+    % Target point (refined mesh face center) - red X
+    \coordinate (T1) at (1.5,1.2);
+    \draw[secondarygreen, very thick] (T1) ++(-0.15,-0.15) -- ++(0.3,0.3);
+    \draw[secondarygreen, very thick] (T1) ++(-0.15,0.15) -- ++(0.3,-0.3);
+
+    % Highlight enclosing triangle
+    \fill[secondarylight, opacity=0.5] (S2) -- (S5) -- (S4) -- cycle;
+    \draw[secondarygreen, very thick] (S2) -- (S5) -- (S4) -- cycle;
+
+    % Barycentric weight lines (dashed)
+    \draw[secondarygreen, dashed, thick] (T1) -- (S2);
+    \draw[secondarygreen, dashed, thick] (T1) -- (S4);
+    \draw[secondarygreen, dashed, thick] (T1) -- (S5);
+
+    % Weight labels
+    \node[font=\scriptsize\sffamily, color=secondarygreen] at (0.7,0.4) {$w_1$};
+    \node[font=\scriptsize\sffamily, color=secondarygreen] at (1.7,1.7) {$w_2$};
+    \node[font=\scriptsize\sffamily, color=secondarygreen] at (0.6,1.4) {$w_3$};
+
+    % Legend
+    \fill[primaryblue] (5.5,3.5) circle (4pt);
+    \node[right, font=\small\sffamily] at (5.8,3.5) {Source face centers};
+    \draw[secondarygreen, very thick] (5.35,2.9) -- (5.65,3.2);
+    \draw[secondarygreen, very thick] (5.35,3.2) -- (5.65,2.9);
+    \node[right, font=\small\sffamily] at (5.8,3.05) {Target face center};
+    \draw[primaryblue!40, thick] (5.3,2.5) -- (5.7,2.5);
+    \node[right, font=\small\sffamily] at (5.8,2.5) {Delaunay triangles};
+
+    % Formula
+    \node[font=\small, color=bodytext, align=left] at (6.5,1.3) {$v_{\text{target}} = w_1 v_1 + w_2 v_2 + w_3 v_3$\\[2pt]where $w_1 + w_2 + w_3 = 1$};
+\end{tikzpicture}
+\caption{Barycentric interpolation for mesh refinement: source face centers (blue) are triangulated, and each target point (green) is interpolated using barycentric weights from the enclosing triangle}
+\label{fig:barycentric-interp}
+\end{figure}
+
+On a coarsened window several source faces map to one target face: an
+octree over the source points finds every source sample within a search
+radius of the target center and averages them with equal weights,
+expanding the radius when the neighbourhood comes up empty
+(\cref{fig:area-weighted-interp}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.1]
+    % Title
+    \node[font=\sffamily\bfseries, color=primarydark] at (3,4.5) {Area-Weighted Averaging (Coarsening)};
+
+    % Source points (fine mesh face centers) - many points
+    \foreach \x in {0,0.5,1,1.5,2,2.5,3,3.5,4} {
+        \foreach \y in {0,0.5,1,1.5,2,2.5,3,3.5,4} {
+            \fill[primaryblue!70] (\x,\y) circle (2pt);
+        }
+    }
+
+    % Target point (coarse mesh face center)
+    \coordinate (T1) at (2,2);
+
+    % Search radius circle
+    \draw[secondarygreen, thick, dashed] (T1) circle (1.2cm);
+
+    % Highlight contributing source points
+    \foreach \x in {1,1.5,2,2.5,3} {
+        \foreach \y in {1,1.5,2,2.5,3} {
+            \fill[secondarygreen] (\x,\y) circle (3pt);
+        }
+    }
+
+    % Target point marker (large X)
+    \draw[warningorange, very thick, line width=2pt] (T1) ++(-0.2,-0.2) -- ++(0.4,0.4);
+    \draw[warningorange, very thick, line width=2pt] (T1) ++(-0.2,0.2) -- ++(0.4,-0.4);
+
+    % Legend
+    \fill[primaryblue!70] (5.5,3.5) circle (2pt);
+    \node[right, font=\small\sffamily] at (5.8,3.5) {Source face centers};
+    \fill[secondarygreen] (5.5,3.0) circle (3pt);
+    \node[right, font=\small\sffamily] at (5.8,3.0) {Contributing sources};
+    \draw[warningorange, very thick] (5.35,2.4) -- (5.65,2.7);
+    \draw[warningorange, very thick] (5.35,2.7) -- (5.65,2.4);
+    \node[right, font=\small\sffamily] at (5.8,2.55) {Target face center};
+    \draw[secondarygreen, thick, dashed] (5.5,2.0) circle (0.15cm);
+    \node[right, font=\small\sffamily] at (5.8,2.0) {Search radius};
+
+    % Formula
+    \node[font=\small, color=bodytext, align=left] at (6.5,0.8) {$v_{\text{target}} = \frac{1}{N}\sum_{i=1}^{N} v_i$\\[2pt]$N$ = sources in radius};
+\end{tikzpicture}
+\caption{Area-weighted averaging for mesh coarsening: all source face centers (blue) within the search radius of each target point (orange) are averaged with equal weights}
+\label{fig:area-weighted-interp}
+\end{figure}
+
+Both paths operate in 2D: each face of the box window has one constant
+coordinate, which is dropped before triangulation and lookup
+(\cref{fig:2d-projection}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.9]
+    % 3D box representation
+    \coordinate (A) at (0,0);
+    \coordinate (B) at (3,0);
+    \coordinate (C) at (4,1);
+    \coordinate (D) at (1,1);
+    \coordinate (E) at (0,3);
+    \coordinate (F) at (3,3);
+    \coordinate (G) at (4,4);
+    \coordinate (H) at (1,4);
+
+    % Back faces (lighter)
+    \fill[primarylight!50] (A) -- (B) -- (F) -- (E) -- cycle; % -Z face
+    \fill[primarylight!50] (B) -- (C) -- (G) -- (F) -- cycle; % +X face
+    \fill[primarylight!50] (E) -- (F) -- (G) -- (H) -- cycle; % +Y face
+
+    % Draw edges
+    \draw[primaryblue, thick] (A) -- (B) -- (C) -- (D) -- cycle; % bottom
+    \draw[primaryblue, thick] (E) -- (F) -- (G) -- (H) -- cycle; % top
+    \draw[primaryblue, thick] (A) -- (E);
+    \draw[primaryblue, thick] (B) -- (F);
+    \draw[primaryblue, thick] (C) -- (G);
+    \draw[primaryblue, thick] (D) -- (H);
+
+    % Face labels
+    \node[font=\scriptsize\sffamily, color=primarydark] at (1.5,0.3) {$-Y$};
+    \node[font=\scriptsize\sffamily, color=primarydark] at (3.7,2.5) {$+X$};
+    \node[font=\scriptsize\sffamily, color=primarydark] at (2.5,3.7) {$+Z$};
+
+    % Irregular face points on +X face
+    \fill[secondarygreen] (3.5,1.5) circle (2pt);
+    \fill[secondarygreen] (3.6,2.2) circle (2pt);
+    \fill[secondarygreen] (3.4,2.8) circle (2pt);
+    \fill[secondarygreen] (3.7,3.3) circle (2pt);
+
+    % Arrow showing projection
+    \draw[-{Stealth[length=3mm]}, thick, warningorange] (5,2) -- (7,2);
+    \node[above, font=\small\sffamily, color=warningorange] at (6,2.1) {Project to 2D};
+    \node[below, font=\scriptsize\sffamily, color=bodytext] at (6,1.9) {(drop $x$ coord)};
+
+    % 2D projection (Y-Z plane)
+    \draw[primaryblue, thick] (8,0.5) rectangle (11,4);
+    \node[font=\scriptsize\sffamily, color=primarydark] at (9.5,0.2) {2D plane ($y$-$z$)};
+
+    % Projected points
+    \fill[secondarygreen] (8.5,1.5) circle (3pt);
+    \fill[secondarygreen] (9.2,2.2) circle (3pt);
+    \fill[secondarygreen] (8.8,2.8) circle (3pt);
+    \fill[secondarygreen] (9.5,3.3) circle (3pt);
+
+    % Triangulation in 2D
+    \draw[secondarygreen!60, thick] (8.5,1.5) -- (9.2,2.2) -- (8.8,2.8) -- cycle;
+    \draw[secondarygreen!60, thick] (9.2,2.2) -- (8.8,2.8) -- (9.5,3.3) -- cycle;
+
+    % Axis labels for 2D
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (8,0.5) -- (8,-0.2);
+    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (8,-0.2) {$y$};
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (8,0.5) -- (7.3,0.5);
+    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (7.3,0.5) {$z$};
+\end{tikzpicture}
+\caption{Points on each box face are projected to 2D for triangulation. The constant coordinate (perpendicular to the face) is dropped, enabling efficient 2D algorithms}
+\label{fig:2d-projection}
+\end{figure}
+
+\subsection{Initial fields at case build}
+
+The volume fields need the opposite treatment, once, when
+\code{resimInit} rebuilds the mesh. Refinement injects each parent
+value unchanged into its children
+(\cref{fig:piecewise-refinement}); coarsening averages the source
+cells inside each target cell with volume weights
+(\cref{fig:volume-weighted-coarsening}). Both preserve the integral.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.9]
+    % coarse source cells with values
+    \draw[thick, headingcolor] (0,0) rectangle (3,3);
+    \draw[headingcolor] (1.5,0) -- (1.5,3);
+    \draw[headingcolor] (0,1.5) -- (3,1.5);
+    \node[font=\small\sffamily, color=primarydark] at (0.75,2.25) {$v_1$};
+    \node[font=\small\sffamily, color=primarydark] at (2.25,2.25) {$v_2$};
+    \node[font=\small\sffamily, color=primarydark] at (0.75,0.75) {$v_3$};
+    \node[font=\small\sffamily, color=primarydark] at (2.25,0.75) {$v_4$};
+    \node[font=\small\sffamily, color=bodytext] at (1.5,-0.55) {source cells};
+
+    \draw[->, very thick, secondarygreen] (3.6,1.5) -- (5.1,1.5);
+    \node[above, font=\small\sffamily, color=secondarygreen] at (4.35,1.62) {inject};
+
+    % refined target: children share the parent value
+    \begin{scope}[shift={(5.7,0)}]
+        \fill[primarylight] (0,1.5) rectangle (1.5,3);
+        \fill[primarylight!55] (1.5,1.5) rectangle (3,3);
+        \fill[secondarylight] (0,0) rectangle (1.5,1.5);
+        \fill[warninglight] (1.5,0) rectangle (3,1.5);
+        \draw[thick, headingcolor] (0,0) rectangle (3,3);
+        \foreach \xx in {0.75,1.5,2.25} \draw[headingcolor!60] (\xx,0) -- (\xx,3);
+        \foreach \yy in {0.75,1.5,2.25} \draw[headingcolor!60] (0,\yy) -- (3,\yy);
+        \foreach \px/\py in {0.375/2.625, 1.125/2.625, 0.375/1.875, 1.125/1.875}
+            \node[font=\tiny\sffamily, color=primarydark] at (\px,\py) {$v_1$};
+        \node[font=\tiny\sffamily, color=primarydark] at (2.25,2.25) {$v_2 \cdots$};
+        \node[font=\tiny\sffamily, color=primarydark] at (0.75,0.75) {$v_3 \cdots$};
+        \node[font=\tiny\sffamily, color=primarydark] at (2.25,0.75) {$v_4 \cdots$};
+        \node[font=\small\sffamily, color=bodytext] at (1.5,-0.55) {refined cells};
+    \end{scope}
+\end{tikzpicture}
+\caption{Initial-field refinement is piecewise constant and conservative:
+every refined child cell inherits its parent's value unchanged, so the
+integral is preserved exactly. Smoothness is recovered by the solver
+within a few steps; the boundary data is interpolated separately, at run
+time, by the barycentric machinery of \cref{fig:barycentric-interp}.}
+\label{fig:piecewise-refinement}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.0]
+    % Title
+    \node[font=\sffamily\bfseries, color=primarydark] at (3,5.2) {Volume-Weighted Averaging (Coarsening)};
+
+    % Source mesh (fine) - left side
+    \foreach \x in {0,1,2,3} {
+        \foreach \y in {0,1,2,3} {
+            \draw[primaryblue, thick] (\x,\y) rectangle (\x+1,\y+1);
+        }
+    }
+
+    % Source cell centers with values
+    \foreach \x in {0.5,1.5,2.5,3.5} {
+        \foreach \y in {0.5,1.5,2.5,3.5} {
+            \fill[primaryblue] (\x,\y) circle (3pt);
+        }
+    }
+
+    % Highlight a group that will be averaged
+    \fill[secondarylight, opacity=0.4] (0,0) rectangle (2,2);
+    \draw[secondarygreen, very thick, dashed] (0,0) rectangle (2,2);
+
+    % Arrow
+    \draw[-{Stealth[length=3mm]}, thick, warningorange] (4.5,2) -- (6,2);
+    \node[above, font=\small\sffamily, color=warningorange] at (5.25,2.1) {Coarsen};
+
+    % Target mesh (coarse) - right side
+    \draw[secondarygreen, thick] (6.5,0) rectangle (8.5,4);
+    \draw[secondarygreen, thick] (6.5,2) -- (8.5,2);
+    \draw[secondarygreen, thick] (8.5,0) rectangle (10.5,4);
+    \draw[secondarygreen, thick] (8.5,2) -- (10.5,2);
+
+    % Target cell centers
+    \fill[secondarygreen] (7.5,1) circle (5pt);
+    \fill[secondarygreen] (7.5,3) circle (5pt);
+    \fill[secondarygreen] (9.5,1) circle (5pt);
+    \fill[secondarygreen] (9.5,3) circle (5pt);
+
+    % Show averaging arrows from source to target
+    \draw[primaryblue!60, thick, -{Stealth[length=2mm]}] (0.5,0.5) to[out=0,in=180] (7.5,1);
+    \draw[primaryblue!60, thick, -{Stealth[length=2mm]}] (1.5,0.5) to[out=0,in=180] (7.5,1);
+    \draw[primaryblue!60, thick, -{Stealth[length=2mm]}] (0.5,1.5) to[out=0,in=180] (7.5,1);
+    \draw[primaryblue!60, thick, -{Stealth[length=2mm]}] (1.5,1.5) to[out=0,in=180] (7.5,1);
+
+    % Labels
+    \node[below, font=\small\sffamily, color=primarydark] at (2,-0.3) {Source (fine)};
+    \node[below, font=\small\sffamily, color=secondarygreen] at (8.5,-0.3) {Target (coarse)};
+
+    % Formula
+    \node[font=\small, color=bodytext, align=center] at (5.25,-1.2) {$v_{\text{target}} = \frac{\sum_i V_i \cdot v_i}{\sum_i V_i}$};
+\end{tikzpicture}
+\caption{Initial field coarsening using volume-weighted averaging: source cell values within each target cell region are averaged weighted by their volumes}
+\label{fig:volume-weighted-coarsening}
+\end{figure}
+
+\subsection{Stepping off the store grid: time interpolation}
+\label{sec:time-practice}
+
+The same store-is-immutable rule holds in time. Replay-side consumers
+default to \code{allowTimeInterpolation false}: the solver time must
+land exactly on a stored sample or the run fails FATAL --- the guard
+that keeps a strict-0 replay honest. With
+\code{allowTimeInterpolation true} the tables are evaluated between
+samples using \code{timeInterpolationScheme} \code{linear} or
+\code{cubic} (centripetal Catmull--Rom, \cref{sec:time}); cubic is the
+production choice for subsampled stores ($N>1$) because it keeps the
+imposed boundary forcing $C^1$ in time
+(\cref{fig:linear-vs-cubic}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.95]
+    % Title
+    \node[font=\sffamily\bfseries, color=primarydark] at (6,5.5) {Linear vs Cubic Interpolation};
+
+    % === Left side: Linear ===
+    \node[font=\small\sffamily\bfseries, color=primarydark] at (2.5,4.8) {Linear Interpolation};
+
+    % Axes
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (0,0) -- (5.2,0);
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (0,0) -- (0,4.2);
+    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (5.2,-0.1) {$t$};
+    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (-0.1,4.2) {$v$};
+
+    % Data points with values (non-uniform spacing)
+    \coordinate (P0) at (0.5,1.5);
+    \coordinate (P1) at (1.8,3.2);
+    \coordinate (P2) at (3.5,2.0);
+    \coordinate (P3) at (4.5,2.8);
+
+    % Draw linear segments
+    \draw[primaryblue, thick] (P0) -- (P1) -- (P2) -- (P3);
+
+    % Data points
+    \fill[primaryblue] (P0) circle (4pt);
+    \fill[primaryblue] (P1) circle (4pt);
+    \fill[primaryblue] (P2) circle (4pt);
+    \fill[primaryblue] (P3) circle (4pt);
+
+    % Query point
+    \fill[secondarygreen] (2.5,2.72) circle (4pt);
+    \draw[secondarygreen, dashed] (2.5,0) -- (2.5,2.72);
+
+    % Highlight discontinuity in derivative
+    \draw[red, thick, ->] (1.8,3.4) -- (2.2,3.8);
+    \node[font=\tiny\sffamily, color=red, anchor=west] at (2.3,3.7) {$C^0$ only};
+
+    % === Right side: Cubic ===
+    \node[font=\small\sffamily\bfseries, color=primarydark] at (9,4.8) {Cubic (Catmull-Rom)};
+
+    % Axes
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (6.5,0) -- (11.7,0);
+    \draw[-{Stealth[length=2mm]}, thick, headingcolor] (6.5,0) -- (6.5,4.2);
+    \node[below, font=\scriptsize\sffamily, color=headingcolor] at (11.7,-0.1) {$t$};
+    \node[left, font=\scriptsize\sffamily, color=headingcolor] at (6.4,4.2) {$v$};
+
+    % Data points (same positions, shifted right)
+    \coordinate (Q0) at (7,1.5);
+    \coordinate (Q1) at (8.3,3.2);
+    \coordinate (Q2) at (10,2.0);
+    \coordinate (Q3) at (11,2.8);
+
+    % Draw smooth Catmull-Rom spline
+    \draw[accentpurple, thick, smooth, tension=0.4] plot coordinates {(Q0) (Q1) (Q2) (Q3)};
+
+    % Data points
+    \fill[primaryblue] (Q0) circle (4pt);
+    \fill[primaryblue] (Q1) circle (4pt);
+    \fill[primaryblue] (Q2) circle (4pt);
+    \fill[primaryblue] (Q3) circle (4pt);
+
+    % Query point (on smooth curve)
+    \fill[secondarygreen] (9,2.85) circle (4pt);
+    \draw[secondarygreen, dashed] (9,0) -- (9,2.85);
+
+    % Highlight smooth derivative
+    \draw[secondarygreen, thick, ->] (8.3,3.4) -- (8.7,3.6);
+    \node[font=\tiny\sffamily, color=secondarygreen, anchor=west] at (8.8,3.5) {$C^1$ smooth};
+
+    % Labels below
+    \node[font=\scriptsize\sffamily, color=bodytext, align=center] at (2.5,-0.8) {Sharp corners at data points\\(derivative discontinuous)};
+    \node[font=\scriptsize\sffamily, color=bodytext, align=center] at (9,-0.8) {Smooth transitions\\(continuous derivative)};
+\end{tikzpicture}
+\caption{Comparison of linear and cubic interpolation: linear interpolation creates $C^0$ continuous curves with sharp corners at data points, while Catmull-Rom cubic splines provide $C^1$ continuity with smooth transitions}
+\label{fig:linear-vs-cubic}
+\end{figure}
+
+Interpolation needs bracketing samples, so each scheme trims the
+usable replay interval (\cref{fig:time-buffer}); extrapolation beyond
+the store is always refused.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.0]
+    % Title
+    \node[font=\sffamily\bfseries, color=primarydark] at (5.5,4.8) {Time Buffer Requirements};
+
+    % Timeline
+    \draw[thick, headingcolor] (0,0) -- (11,0);
+
+    % All timesteps
+    \foreach \x in {0,1,2,3,4,5,6,7,8,9,10,11} {
+        \draw[primaryblue!50] (\x,-0.1) -- (\x,0.1);
+    }
+
+    % Labels for key timesteps
+    \node[below, font=\tiny\sffamily, color=primarydark] at (0,-0.2) {$t_0$};
+    \node[below, font=\tiny\sffamily, color=primarydark] at (1,-0.2) {$t_1$};
+    \node[below, font=\tiny\sffamily, color=primarydark] at (2,-0.2) {$t_2$};
+    \node[below, font=\tiny\sffamily, color=primarydark] at (9,-0.2) {$t_{n-2}$};
+    \node[below, font=\tiny\sffamily, color=primarydark] at (10,-0.2) {$t_{n-1}$};
+    \node[below, font=\tiny\sffamily, color=primarydark] at (11,-0.2) {$t_n$};
+
+    % === Exact mode ===
+    \fill[secondarylight] (0,0.8) rectangle (11,1.4);
+    \draw[secondarygreen, thick] (0,0.8) rectangle (11,1.4);
+    \node[font=\small\sffamily, color=secondarygreen] at (5.5,1.1) {exact match: full range $[t_0, t_n]$};
+
+    % === Linear mode ===
+    \fill[primarylight] (1,1.8) rectangle (11,2.4);
+    \draw[primaryblue, thick] (1,1.8) rectangle (11,2.4);
+    \fill[warninglight] (0,1.8) rectangle (1,2.4);
+    \draw[warningorange, thick, pattern=north east lines, pattern color=warningorange!50] (0,1.8) rectangle (1,2.4);
+    \node[font=\small\sffamily, color=primarydark] at (6,2.1) {\texttt{linear}: Start at $t_1$};
+    \node[font=\tiny\sffamily, color=warningorange] at (0.5,2.5) {buffer};
+
+    % === Cubic mode ===
+    \fill[accentlight] (2,2.8) rectangle (9,3.4);
+    \draw[accentpurple, thick] (2,2.8) rectangle (9,3.4);
+    \fill[warninglight] (0,2.8) rectangle (2,3.4);
+    \draw[warningorange, thick, pattern=north east lines, pattern color=warningorange!50] (0,2.8) rectangle (2,3.4);
+    \fill[warninglight] (9,2.8) rectangle (11,3.4);
+    \draw[warningorange, thick, pattern=north east lines, pattern color=warningorange!50] (9,2.8) rectangle (11,3.4);
+    \node[font=\small\sffamily, color=accentpurple] at (5.5,3.1) {\texttt{cubic}: $[t_2, t_{n-2}]$};
+    \node[font=\tiny\sffamily, color=warningorange] at (1,3.5) {buffer};
+    \node[font=\tiny\sffamily, color=warningorange] at (10,3.5) {buffer};
+
+    % Legend
+    \node[font=\scriptsize\sffamily, color=bodytext, align=left] at (5.5,-1.0) {Hatched regions = buffer timesteps (data available but simulation cannot start/end there)};
+\end{tikzpicture}
+\caption{Time buffer requirements for each interpolation scheme: exact matching (\code{allowTimeInterpolation false}) can use the full stored range, \code{linear} needs one buffer sample at the start, and \code{cubic} (Catmull--Rom) needs two buffer samples at both start and end --- exactly the trimming \code{resimInit} applies to the usable replay interval}
+\label{fig:time-buffer}
+\end{figure}
+
+
 \input{implementation-mode1}
 \clearpage
 \input{implementation-mode2}
@@ -776,12 +1245,90 @@ mean.
 \label{sec:crypto}
 
 With \code{FOAM\_USE\_SODIUM=1}, stores can be encrypted at rest using
-libsodium sealed boxes~\cite{libsodium}: extraction encrypts to a public
-key, and only the private-key holder can replay. \code{resimCryptoTest}
-self-tests the machinery, and \code{tools/validate-crypto.sh} gates two
-properties: the round trip recovers the plaintext byte-for-byte, and a
-decrypt with the wrong key is refused (hard abort). Without a sodium
-build, \code{resimCryptoTest} exits 2 and the validator reports SKIP.
+libsodium sealed boxes~\cite{libsodium}: extraction encrypts every
+boundary-data file to a \emph{public} key, and only the private-key
+holder can replay. The workflow is self-contained --- keypair
+generation, encrypted extraction and decrypting replay all use the
+shipped tools.
+
+\subsection{Generating a keypair}
+
+\begin{lstlisting}[language=bash]
+resimCryptoTest -genkey
+# Public key:  fqzYQ0U8j27tFEr5WzEMylbvXYP+9CAyk0JhwwZ2rwg=
+# Private key: [base64 -- shown once, never written to disk]
+\end{lstlisting}
+
+\begin{warningbox}
+The private key is printed once and never stored anywhere. Anyone
+holding it can decrypt every store encrypted to the matching public
+key; never commit it to version control.
+\end{warningbox}
+
+Store the private key in a hardware token (YubiKey, Nitrokey), a
+password manager (KeePassXC, Bitwarden, \dots) or a GPG-encrypted
+vault. For maximum security, generate the keypair on an air-gapped
+machine and transfer only the \emph{public} key to the HPC system.
+
+\subsection{Encrypted extraction}
+
+Add two keywords to the \code{resimExtract} function object on the
+source case (\cref{sec:extract}):
+
+\begin{lstlisting}[language=OpenFOAM]
+resimWindow
+{
+    type        resimExtract;
+    // ... window, fields, writers as usual ...
+
+    encrypt     true;
+    publicKey   "fqzYQ0U8j27tFEr5WzEMylbvXYP+9CAyk0JhwwZ2rwg=";
+}
+\end{lstlisting}
+
+Every boundary-data file is then written as a libsodium sealed box
+with \code{.enc} appended to its name, and the store metadata records
+\code{encrypted true}. The HPC side holds only the public key: a
+compromised cluster or archive cannot read the data it wrote.
+
+\subsection{Decrypting replay}
+
+\code{resimInit} detects the \code{encrypted} flag in the store
+metadata and prompts for the private key (input is not echoed):
+
+\begin{lstlisting}[language=bash]
+resimInit -sourceCase ../source-case ...
+# *** Boundary data is ENCRYPTED ***
+# Enter private key (base64): [not echoed]
+\end{lstlisting}
+
+It derives the public key from the private key, decrypts the boundary
+data while building the window case, and nothing else in the replay
+chain changes.
+
+\subsection{Security properties and operational notes}
+
+Sealed boxes (X25519 key exchange with XSalsa20-Poly1305) provide
+$\approx$128-bit security with an anonymous sender: the extraction
+host needs no secret, and every file is integrity-protected ---
+tampering is detected at decrypt time. Two operational notes:
+
+\begin{itemize}
+\item \textbf{HPC transparency.} Encrypting extracted data on a shared
+  cluster must respect the site's acceptable-use policy --- tell the
+  operators what the sealed files are. The encryption protects the
+  flow data (often export-controlled or pre-publication), not misuse
+  of the machine.
+\item \textbf{Secure archival.} A sealed store can be archived on
+  untrusted storage; keep the private key \emph{off} that storage, and
+  exercise the decrypt path before relying on the archive.
+\end{itemize}
+
+\code{resimCryptoTest} self-tests the machinery, and
+\code{tools/validate-crypto.sh} gates two properties: the round trip
+recovers the plaintext byte-for-byte, and a decrypt with the wrong key
+is refused (hard abort). Without a sodium build,
+\code{resimCryptoTest} exits 2 and the validator reports SKIP.
 
 % ============================================================================
 \section{Validation campaigns}
