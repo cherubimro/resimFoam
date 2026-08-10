@@ -1,0 +1,51 @@
+cff-version: 1.2.0
+message: "If you use this software and publish, please cite it as below."
+type: software
+title: "resimFoam"
+abstract: >-
+  Minimal boundary-data extraction and re-simulation of 4D flow regions of
+  interest (space-time windows) for OpenFOAM v2606. Three replay modes trade
+  storage for fidelity: bit-exact (strict-0) replay through congruent
+  PETSc-MUMPS direct solves, a sponge-blended cell-layers band, and mixed
+  value/normal-gradient boundary conditions on stock solvers, with validated
+  conservation-safe store compression and optional sealed-box store
+  encryption.
+authors:
+  - family-names: "Anton"
+    given-names: "Alin-Adrian"
+    email: "alin.anton@upt.ro"
+    affiliation: "Politehnica University of Timișoara, Romania"
+repository-code: "https://github.com/cherubimro/resimFoam"
+license: GPL-3.0-or-later
+version: "1.0"
+date-released: "2026-08-10"
+keywords:
+  - OpenFOAM
+  - computational fluid dynamics
+  - large-eddy simulation
+  - space-time window
+  - re-simulation
+  - boundary-data extraction
+  - bit-exact reproducibility
+  - data compression
+references:
+  - type: thesis
+    authors:
+      - family-names: "Anton"
+        given-names: "Alin-Adrian"
+    title: "Space-Time Window Reconstruction in High-Performance Numeric Simulations: Application for CFD"
+    institution:
+      name: "Universitatea Politehnica Timișoara"
+    year: 2011
+    url: "https://dspace.upt.ro/jspui/handle/123456789/643"
+  - type: conference-paper
+    authors:
+      - family-names: "Anton"
+        given-names: "Alin-Adrian"
+    title: "A Method for Submodelling Inside Transient Flows"
+    conference:
+      name: "2011 13th International Symposium on Symbolic and Numeric Algorithms for Scientific Computing (SYNASC)"
+    year: 2011
+    start: 75
+    end: 82
+    doi: "10.1109/SYNASC.2011.48"
