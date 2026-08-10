@@ -247,3 +247,39 @@ Two routes:
 They compose — Spack can build the PETSc that goes into an image. Whichever you
 use, `Allwmake`'s checks and the mode-1 testcase (`COARSE=1 ./Allrun`, gating on
 exact 0.0) are what tell you the result is sound.
+
+## Citing this work and license
+
+resimFoam implements the space-time window method developed in the references
+below; the companion paper, *"resimFoam: Minimal boundary-data extraction for
+re-simulation of 4D flow regions of interest"*, is in preparation. Until it
+appears, if you publish please consider citing the references below alongside
+the repository URL:
+
+* A.-A. Anton, *Space-Time Window Reconstruction in High-Performance Numeric
+  Simulations: Application for CFD*. PhD thesis, Universitatea Politehnica
+  Timișoara, Editura Politehnica, Timișoara, Romania, November 2011.
+  <https://dspace.upt.ro/jspui/handle/123456789/643>
+* A.-A. Anton, "A Method for Submodelling Inside Transient Flows", *2011 13th
+  International Symposium on Symbolic and Numeric Algorithms for Scientific
+  Computing (SYNASC)*, 2011, pp. 75–82. doi:10.1109/SYNASC.2011.48
+* A.-A. Anton, V. Cretu, A. Ruprecht, S. Muntean, "Traffic Replay Compression
+  (TRC): a highly efficient method for handling parallel numerical simulation
+  data", *Proceedings of the Romanian Academy – Series A: Mathematics, Physics,
+  Technical Sciences, Information Science* 14 (2013) 385–392.
+
+resimFoam is free software under the GNU GPL v3 (see `COPYING` at the
+repository root); it builds on OpenFOAM (GPLv3) and links PETSc (BSD-2), MUMPS
+(CeCILL-C), OpenBLAS and ScaLAPACK (BSD), and optionally libsodium (ISC). The
+user manual (`doc/docs/user-manual.pdf`) is licensed CC BY-SA 4.0. OPENFOAM®
+is a registered trademark of OpenCFD Limited; this offering is not approved or
+endorsed by OpenCFD Limited.
+
+This work is based on the PhD thesis *Space-Time Window Reconstruction in
+High-Performance Numeric Simulations: Application for CFD*, where the ideas
+were first demonstrated and explored. Life depends on water, and modern life
+depends on moving it — computational fluid dynamics is the science that makes
+that movement efficient, safe, and possible at scale. Made with ❤️ at
+Politehnica University of Timișoara, Romania, as libre software. A warm thank
+you goes to The Institute of Fluid Mechanics and Hydraulic Machinery,
+University of Stuttgart.
