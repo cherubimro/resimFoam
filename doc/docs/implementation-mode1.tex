@@ -1,12 +1,12 @@
 % ======================================================================
 % implementation-mode1.tex — fragment, \input by the master document.
-% Mode 1: bit-exact serial replay (strict-0), resimFoam 4D window.
+% Mode 1: bit-exact single-process replay (strict-0), resimFoam 4D window.
 % All claims grounded in applications/pimpleFoamPrecise/ (branch main)
 % and tutorials/squareCylinderFace/resim/mode1-ghost/strict0-recipe.md.
 % ======================================================================
 \setlength{\emergencystretch}{1.6em}
 
-\section{Mode 1 implementation: bit-exact serial replay (strict-0)}
+\section{Mode 1 implementation: bit-exact single-process replay (strict-0)}
 \label{sec:m1}
 
 Mode 1 replays the interior of a stored 4D window so that every
@@ -884,7 +884,7 @@ binary)}}
 \item frozen-$G_3$ read scheduling within the PIMPLE loop
   (first-outer old-band semantics);
 \item same machine, same binary, same \code{OMP\_NUM\_THREADS},
-  serial execution.
+  single-process execution.
 \end{itemize}
 \end{minipage}\\[6pt]
 \footnotesize The store is portable; \emph{strict-0 is a property of

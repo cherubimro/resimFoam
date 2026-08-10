@@ -396,8 +396,11 @@ the implementations.
 OpenFOAM v2606 (openfoam.com line) with its \code{wmake} toolchain, plus
 \code{gcc}/\code{g++}. PETSc is optional: without it everything builds
 except \code{pimpleFoamPrecise} (needs PETSc + MUMPS) and
-\code{resimPotential} (needs plain PETSc) --- enough for modes
-1-functional, 2 and 3. Mode-1 \emph{strict-0} needs PETSc.
+\code{resimPotential} (needs plain PETSc) --- enough for mode 3 and
+for the sponge-only mode-2 configuration on stock solvers. Mode 1 and
+the full mode-2 recipe (its active pressure band needs
+\code{pimpleFoamPrecise}'s constraining \code{pEqn}) need PETSc, as
+does the \code{resimPotential} codec.
 
 \begin{lstlisting}[language=bash]
 # Ubuntu/Debian:
@@ -703,7 +706,10 @@ two axis endpoints and the radius. Cell selection for the cylinder is the
 exact axial-projection + radial-distance test --- not a bounding box. A
 cylinder whose radius exceeds the local wall radius (as in the TSG
 draft-tube cone) is clipped by the walls, giving a wall-bounded cylindrical
-slab. The region must be fully internal to the domain. The chosen region
+slab. The region may meet or overshoot the domain boundary: window
+surfaces that coincide with a physical patch carry the original
+boundary condition over verbatim and store nothing
+(\cref{sec:window}). The chosen region
 and its parameters are recorded in \code{extractionMetadata}
 (\cref{sec:extract:store}) and read back by \code{resimInit} and by
 \code{pimpleFoamPrecise}'s dump machinery.
