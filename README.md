@@ -100,17 +100,6 @@ notably: initial-field extraction never constructs a live submesh as a side effe
 evaluations); master-gathers use `globalIndex`; processor-cyclic patches are
 excluded from window exchanges; CI must smoke at production-like rank counts.
 
-## License
-
-resimFoam is free software under the **GNU GPL v3** — see [`COPYING`](COPYING).
-Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.
-
-It builds on **OpenFOAM** (GPLv3), and a few files in
-`applications/pimpleFoamPrecise/` derive from OpenFOAM's `pimpleFoam` and keep
-its copyright alongside ours. It links PETSc (BSD-2), MUMPS (CeCILL-C), OpenBLAS
-and ScaLAPACK (BSD), and optionally libsodium (ISC) — all GPLv3-compatible. See
-[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for the full acknowledgments.
-
 ## API reference (Doxygen)
 
 `doxygen` at the repo root builds the API reference into
@@ -268,12 +257,16 @@ the repository URL:
   data", *Proceedings of the Romanian Academy – Series A: Mathematics, Physics,
   Technical Sciences, Information Science* 14 (2013) 385–392.
 
-resimFoam is free software under the GNU GPL v3 (see `COPYING` at the
-repository root); it builds on OpenFOAM (GPLv3) and links PETSc (BSD-2), MUMPS
-(CeCILL-C), OpenBLAS and ScaLAPACK (BSD), and optionally libsodium (ISC). The
-user manual (`doc/docs/user-manual.pdf`) is licensed CC BY-SA 4.0. OPENFOAM®
-is a registered trademark of OpenCFD Limited; this offering is not approved or
-endorsed by OpenCFD Limited.
+resimFoam is free software under the GNU GPL v3 — see
+[`COPYING`](COPYING). Copyright (C) 2024-2026 Alin-Adrian Anton
+<alin.anton@upt.ro>. It builds on OpenFOAM (GPLv3) — a few files in
+`applications/pimpleFoamPrecise/` derive from OpenFOAM's `pimpleFoam` and keep
+its copyright alongside ours — and links PETSc (BSD-2), MUMPS (CeCILL-C),
+OpenBLAS and ScaLAPACK (BSD), and optionally libsodium (ISC), all
+GPLv3-compatible; see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for
+the full acknowledgments. The user manual (`doc/docs/user-manual.pdf`) is
+licensed CC BY-SA 4.0. OPENFOAM® is a registered trademark of OpenCFD Limited;
+this offering is not approved or endorsed by OpenCFD Limited.
 
 This work is based on the PhD thesis *Space-Time Window Reconstruction in
 High-Performance Numeric Simulations: Application for CFD*, where the ideas
