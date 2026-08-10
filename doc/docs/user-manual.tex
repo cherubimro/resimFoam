@@ -30,6 +30,7 @@
 \usepackage[libertine]{newtxmath}
 \usepackage[scaled=0.85]{beramono}
 \usepackage{microtype}
+\usepackage{pifont}
 
 \usepackage[margin=2.5cm,inner=3cm,outer=2cm,headheight=24pt]{geometry}
 \usepackage{fancyhdr}
@@ -1877,7 +1878,7 @@ source the environment \emph{before} \code{set -u} \\
 resimFoam implements the space-time window method developed
 in~\cite{Anton2011,Anton2011b,Anton2013}; the companion paper,
 \emph{``resimFoam: Minimal boundary-data extraction for re-simulation
-of 4D flow regions of interest''}, is in preparation. Until it appears, please cite
+of 4D flow regions of interest''}, is in preparation. Until it appears, please consider citing
 the references above alongside the repository URL.
 
 resimFoam is free software under the GNU GPL v3 (see \code{COPYING} at the
@@ -1886,6 +1887,12 @@ links PETSc (BSD-2), MUMPS (CeCILL-C), OpenBLAS and ScaLAPACK (BSD), and
 optionally libsodium (ISC)~\cite{libsodium}. This manual is licensed CC
 BY-SA 4.0. OPENFOAM\textregistered{} is a registered trademark of OpenCFD
 Limited; this offering is not approved or endorsed by OpenCFD Limited.
+
+This work is based on the PhD thesis \emph{Space-Time Window
+Reconstruction in High-Performance Numeric Simulations: Application
+for CFD}, where the ideas were first demonstrated and
+explored~\cite{Anton2011}. Made with {\color{divred}\ding{170}} at
+Politehnica University Timi\c{s}oara.
 
 \bibliography{user-manual}
 
