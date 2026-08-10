@@ -2,7 +2,7 @@
   =========                 |
   \\      /  F ield         | resimFoam: 4D simulation-window reconstruction
    \\    /   O peration     | built on OpenFOAM
-    \\  /    A nd           | https://dev.cs.upt.ro/alin.anton/resimFoam
+    \\  /    A nd           | https://github.com/cherubimro/resimFoam
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>

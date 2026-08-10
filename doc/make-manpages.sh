@@ -38,9 +38,9 @@ for t in $tools; do
     [ -f "$f" ] || continue
     sed -i \
         -e 's/"OpenFOAM Commands Manual"/"resimFoam Manual"/' \
-        -e 's#"www\.openfoam\.com"#"dev.cs.upt.ro/alin.anton/resimFoam"#' \
+        -e 's#"www\.openfoam\.com"#"github.com/cherubimro/resimFoam"#' \
         -e 's/- part of \\fBOpenFOAM\\fR (The Open Source CFD Toolbox)\./- part of \\fBresimFoam\\fR (4D simulation-window reconstruction, GPLv3)./' \
-        -e 's#Online documentation https://www\.openfoam\.com/documentation/#Online documentation https://dev.cs.upt.ro/alin.anton/resimFoam#' \
+        -e 's#Online documentation https://www\.openfoam\.com/documentation/#Online documentation https://github.com/cherubimro/resimFoam#' \
         -e 's/Copyright \\(co .* OpenCFD Ltd\./Copyright \\(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3./' \
         "$f"
 done
