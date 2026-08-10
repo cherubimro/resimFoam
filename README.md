@@ -127,7 +127,7 @@ sudo apt install openfoam2606-dev            # -dev = wmake toolchain included
 source /usr/lib/openfoam/openfoam2606/etc/bashrc
 
 # 2) clone + build (no PETSc needed unless you want mode-1 strict-0)
-git clone --branch main-updated https://dev.cs.upt.ro/alin.anton/resimFoam.git
+git clone --branch main-updated https://github.com/cherubimro/resimFoam.git
 cd resimFoam && ./Allwmake
 
 # 3) run the one-command functional test (~10-20 min, serial)
