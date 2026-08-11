@@ -1,5 +1,7 @@
 # resimFoam
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21880125.svg)](https://doi.org/10.5281/zenodo.21880125)
+
 **Minimal boundary-data extraction and re-simulation of 4D flow regions of
 interest** for OpenFOAM (v2606). GPLv3.
 
@@ -243,7 +245,8 @@ resimFoam implements the space-time window method developed in the references
 below; the companion paper, *"resimFoam: Minimal boundary-data extraction for
 re-simulation of 4D flow regions of interest"*, is in preparation. Until it
 appears, if you publish please consider citing the references below alongside
-the repository URL:
+the repository URL and the archived release
+(DOI: [10.5281/zenodo.21880125](https://doi.org/10.5281/zenodo.21880125)):
 
 * A.-A. Anton, *Space-Time Window Reconstruction in High-Performance Numeric
   Simulations: Application for CFD*. PhD thesis, Universitatea Politehnica
