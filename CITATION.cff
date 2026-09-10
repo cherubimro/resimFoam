@@ -17,8 +17,8 @@ authors:
     affiliation: "Politehnica University of Timișoara, Romania"
 repository-code: "https://github.com/cherubimro/resimFoam"
 license: GPL-3.0-or-later
-version: "1.0"
-date-released: "2026-08-10"
+version: "1.1"
+date-released: "2026-09-10"
 keywords:
   - OpenFOAM
   - computational fluid dynamics

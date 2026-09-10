@@ -2,220 +2,222 @@
 .\" Render locally:  man -l man/man1/pimpleFoamPrecise.1
 .TH PIMPLEFOAMPRECISE 1 "July 2026" "resimFoam" "resimFoam Manual"
 .SH NAME
-pimpleFoamPrecise \- pimpleFoam variant for strict\-0 (bit\-exact) window
-re\-simulation
+pimpleFoamPrecise \- a variant of pimpleFoam for resimulating the
+strict-0 window (bit-exact)
 .SH SYNOPSIS
 .B pimpleFoamPrecise
 .RI [ OPTIONS ]
 .SH DESCRIPTION
-Transient solver for incompressible, turbulent flow of Newtonian fluids,
-modified from pimpleFoam for the resimFoam mode\-1 strict\-0 pipeline:
+Transient solver for turbulent, incompressible flow of Newtonian fluids,
+modified from pimpleFoam for the resimFoam mode\-1 strict-0 pipeline:
 .IP \(bu 3
-registers the intermediate velocity HbyA (u*) in the objectRegistry so
-function objects can extract the pre\-pressure\-correction velocity
+records the intermediate velocity HbyA (u*) in objectRegistry, so that
+function objects can extract the velocity before pressure correction
 (Wu, Zaki, Meneveau, Phys. Rev. Fluids 5, 064607, 2020);
 .IP \(bu 3
-optionally replaces the iterative pressure/momentum solves with exact
+optionally replaces iterative pressure/momentum solves with exact
 PETSc/MUMPS direct solves
 .RB ( directSolver ),
-including reduced subset\-size systems whose factorization trees match
-the subset run bitwise;
+, including reduced subset\-size systems whose factorization trees match
+the subset run bit\-for\-bit;
 .IP \(bu 3
-implements the G3 cell\-layers\-band dump/replay machinery that makes a window
-re\-simulation reproduce the source trajectory to max |diff| = 0.0 in
-double precision.
+implements the G3 cell\-layers\-band dump/replay machinery, which
+ensures that a window re\-simulation reproduces the source trajectory up
+to a maximum |diff| of 0.0 in double precision.
 .PP
-Building requires PETSc with MUMPS (set PETSC_DIR/PETSC_ARCH; see
-applications/pimpleFoamPrecise/Make/options for the defaults). The
-top\-level ./Allwmake skips this solver when PETSC_DIR is not set.
-Modes 2 and 3 do not need it.
+Compilation requires PETSc with MUMPS (set PETSC_DIR/PETSC_ARCH; see
+applications/pimpleFoamPrecise/Make/options for default values). The
+top-level command ./Allwmake skips this solver when PETSC_DIR is not
+set. Modes 2 and 3 do not require it.
 .SH OPTIONS
 .TP
 .BI \-case " dir"
-Case directory (instead of the current directory).
+The case directory (instead of the current directory).
 .TP
 .B \-parallel
-Run in parallel (note: strict\-0 dump/replay is single\-rank by
+Parallel execution (note: strict\-0 dump/replay is single\-rank by
 construction; see THREADING below).
 .TP
 .BI \-decomposeParDict " file"
-Alternative decomposePar dictionary file.
+Alternative dictionary file for decomposePar.
 .TP
 .B \-dry\-run, \-dry\-run\-write
-Check case set\-up using a single time step (optionally with write).
+Verifying the case configuration using a single time step (optionally
+with writing).
 .TP
 .B \-postProcess
-Execute functionObjects only.
+Execute only functionObjects.
 .TP
 .B \-help
-Display short help and exit;
+Display the quick help and exit;
 .B \-help\-full
-for the full list.
+for the complete list.
 .SH PIMPLE DICTIONARY FLAGS
-The strict\-0 machinery is controlled from the PIMPLE subdictionary of
+The strict-0 mechanism is controlled from the PIMPLE subdictionary in
 .BR system/fvSolution .
-All flags default to false / empty unless stated.
+All flags have a default value of false / empty, unless otherwise
+specified.
 .TP
 .BI ghostPerIterationDir " path"
-Source side: path to the subset store's ghostCells directory
-(e.g. "../<subset>/constant/boundaryData/ghostCells"). Enables
-cell\-layers\-band dump writing; the solver reads sourceGhostCells from that
-directory or computes the band from the controlDict extraction
+Source: the path to the ghostCells directory of the subset store (e.g.,
+"../<subset>/constant/boundaryData/ghostCells"). Enables
+cell\-layers\-band dump writing; the solver reads sourceGhostCells from
+that directory or calculates the band from the controlDict extraction
 function object (box + nGhostLayers).
 .TP
 .B g3OnlyDump
-Dump ONLY the converged end\-of\-step band state, at the top\-level
-<time>/ directory (no pimple_<N> subdirectories). Both the pinned
-source re\-run and the subset then read the same G3 state at every
-outer iteration \(em fixed\-point identity instead of trajectory
-identity. Requires
+ONLY the converged end\-of\-step band state is dumped, at the top\-level
+<time>/ directory (no pimple_<N> subdirectories). Both the pinned source
+re\-run and the subset then read the same G3 state at each outer
+iteration\(emfixed\-point identity instead of trajectory identity.
+Requires
 .BR ghostPerIterationDir .
 .TP
 .B directSolver
-Use PETSc/MUMPS exact direct solves instead of the iterative solvers.
-MUMPS solves exactly in one pass \(em keep nOuterCorrectors as in the
-recipe and expect a warning if extra outer iterations are redundant.
-resimInit auto\-sets the matching subset flags when the source used
-directSolver.
+Use the exact PETSc/MUMPS direct solvers instead of the iterative
+solvers. MUMPS solves exactly in a single pass\(emkeep nOuterCorrectors
+as specified in the recipe and expect a warning if the additional outer
+iterations are redundant. resimInit automatically sets the appropriate
+subset flags when the source used directSolver.
 .TP
 .B sourceGhostDirichlet
 Source re\-run only (requires
 .B directSolver
-and no band zone of its own): pin the sourceGhostCells as Dirichlet
-rows in the direct solver, reading band data from the store. The
-interior then reproduces the subset's direct solve exactly.
+and no band zone of its own): pin the sourceGhostCells as Dirichlet rows
+in the direct solver, reading the band data from the store. The interior
+then exactly reproduces the subset's direct solve.
 .TP
 .B restoreNonSubset
-Restore non\-subset (exterior) cells to their pre\-solve values after
-the MUMPS overwrite, freezing the exterior so the reduced solve is
-post\-processing with no feedback into the time marching (re\-run
-convention). When false, the MUMPS correction propagates outward
-through the old\-time fields.
+Restores non\-subset (exterior) cells to their pre\-solve values after
+the MUMPS overwrite, freezing the exterior so that the reduced solve is
+post\-processing with no feedback into the time marching (the re\-run
+convention). When false, the MUMPS correction propagates outward through
+the old-time fields.
 .TP
 .B g3FluxReset
-Variant\-C closure convention: reset band\-internal face fluxes from
-the pinned band velocities before every momentum assembly, so source
-and subset see identical band\-internal phi without storing
-HbyA/rAU. Together with 3 pinned layers this gives the minimal
-bit\-exact store {U, p, nut} for algebraic LES (with 4 pinned layers
-even nut becomes redundant \(em its gradient stencil then closes).
+Variant\-C closure convention: resets the band\-internal face fluxes
+from the pinned band velocities before every momentum assembly, so that
+the source and subset see the same band\-internal phi without storing
+HbyA/rAU. Together with 3 pinned layers, this gives the minimal
+bit\-exact store {U, p, nut} for algebraic LES (with 4 pinned layers,
+even nut becomes redundant\(emits gradient stencil then closes).
 .TP
 .B g3Congruent
 Source re\-run: keep branch\-1 (subset\-identical assembly, band
-handling, write\-backs) but swap the solves to the reduced
-subset\-size systems so the MUMPS factorization trees match bitwise.
-The exterior is advanced iteratively after each swap and the ROI is
+handling, write\-backs), but swap the solves to the reduced subset\-size
+systems so that the MUMPS factorization trees match bit\-for\-bit. The
+exterior is advanced iteratively after each swap, and the ROI is
 re\-imposed.
 .TP
 .B perIterationGhost
-Subset side (band mode): read band data from pimple_<N>/
-subdirectories, one per PIMPLE outer iteration, instead of the
-end\-of\-step state.
+Subset side (band mode): read band data from the pimple_<N>
+subdirectories, one for each PIMPLE outer iteration, instead of the
+state at the end of the step.
 .RB ( perIterationGhostInterval
 selects every N\-th iteration; default 1.)
 .TP
 .B sourceWallDist
-Frozen source wall\-distance (transported\-turbulence strict\-0
-remedy, default false): before the turbulence model is constructed,
-load the SOURCE mesh wall distance from the store
+Frozen source wall distance (strict\-0 remedy for transported
+turbulence, default false): before the turbulence model is constructed,
+the SOURCE mesh wall distance is loaded from the store
 (constant/boundaryData/ghostCells/yWall + yWallCells, written once by
 the resimExtract key
 .BR extractWallDist ,
-default on with extractGhostCells) and overwrite wallDist y at every
-stored window cell, then refresh the boundary values (the zeroGradient
-rim patches pick up the imposed band\-cell values). A window member
-maps through the store's sourceCellMap; a full\-mesh member (no
-sourceCellMap) maps by identity. On a static mesh y is never
+default on with extractGhostCells) and overwrites wallDist y at every
+stored window cell, then refreshes the boundary values (the zeroGradient
+rim patches pick up the imposed band\-cell values). A window member maps
+through the store's sourceCellMap; a full\-mesh member (no
+sourceCellMap) maps by identity. On a static mesh, y is never
 recomputed, so the one\-time overwrite holds for the whole run. See
 WALL\-DISTANCE SHADOWING below.
 .PP
-Related tuning flags accepted in the same dictionary:
+Associated tuning flags accepted in the same dictionary:
 krylovGhostExtract, krylovGhostInject, krylovDIC, krylovDILU,
 krylovGAMG, canonicalAssembly, g3SourceReduced, g3ProbeCell,
 g3ProbeGhost, bitExactGhostOverwrite (default true). The shipped
 strict\-0 recipe sets the krylov*/canonicalAssembly flags to false.
 .SH FACTOR REUSE AND FAILURE HANDLING
-Within one PIMPLE outer iteration the second pressure corrector's
-matrix is bit\-identical to the first (rAU is untouched between the
-correctors); DirectSolver detects this with a bitwise (memcmp)
-comparison of the candidate matrix against the live factored values
-and reuses the existing MUMPS factors \(em back/forward substitution
-only \(em cutting numeric factorizations from 9 to 6 per step.
-The gate has no tolerance, so the solve output is unchanged by
-construction and both members of a congruent pair take the same
-decision. Disable with
+Within a PIMPLE outer iteration, the matrix of the second pressure
+corrector is bitwise identical to that of the first (rAU remains
+unchanged between correctors); DirectSolver detects this through a
+bit-by-bit comparison (memcmp) of the candidate matrix with the active
+factored values and reuses existing MUMPS factors\(emonly
+forward/backward substitution\(emreducing the number of numerical
+factorizations from 9 to 6 per step. The gate has no tolerance, so the
+solve output remains unchanged by design, and both members of a
+congruent pair make the same decision. It is disabled with
 .B directFactorReuse false;
-in the PIMPLE dictionary (default true). Per\-call census lines
-(factor+solve #N / reused factor #N and the first\-factor
-RINFOG/INFOG stats) are printed only with
+in the PIMPLE dictionary (default is true). The per-call census lines
+(factor+solve #N / reused factor #N and the RINFOG/INFOG statistics of
+the first factor) are displayed only with
 .B directSolverCensus true;
-in the PIMPLE dictionary (default false \(em they amount to roughly
-ten lines per time step). The end\-of\-run timing summary per MUMPS
-instance is always printed; its counters run regardless of the
+in the PIMPLE dictionary (default false\(emthese amount to approximately
+ten lines per time step). The end\-of\-run timing summary for each MUMPS
+instance is always displayed; its counters operate regardless of the
 switch.
 .PP
-A failed direct solve (KSP diverged; typically MUMPS out of
-workspace/memory, INFOG(1) = \-9 or \-19) is FATAL: the run aborts
-with the MUMPS INFOG codes instead of continuing with invalid (NaN)
-fields. Provide memory headroom \(em factor storage grows
-superlinearly with window size; run one pair member per node at large
-windows. Under memory pressure PETSc's silent workspace retry can
-also perturb bit\-exactness.
+A failed direct solution (KSP diverged; typically, MUMPS ran out of
+working space/memory, INFOG(1) = -9 or -19) is FATAL: execution
+terminates with MUMPS INFOG codes instead of continuing with invalid
+fields (NaN). Make sure you have sufficient free memory\(emthe storage
+of factors increases superlinearly with the window size; run one member
+of the pair per node for large windows. Under memory pressure, PETSc's
+silent retrying of the workspace can also perturb bit\-exactness.
 .SH THREADING (SAME\-WIDTH LAW)
-Strict\-0 parallelism comes from OpenMP threads only, via the threaded
-OpenBLAS inside MUMPS and bit\-safe per\-element loops:
+Strict-0 parallelism stems exclusively from OpenMP threads, via the
+threaded OpenBLAS inside MUMPS and bit-safe per-element loops:
 .IP \(bu 3
-the dump run executes on a single rank, at any
+The dump run executes on a single rank, at any
 .BR OMP_NUM_THREADS ;
 .IP \(bu 3
-the replay pair must run as single processes at the SAME
+the replay pair must run as single processes on the SAME
 .B OMP_NUM_THREADS
 with the same OpenMP/OpenBLAS library (openblas\-pthreads reads
-OMP_NUM_THREADS at process start);
+OMP_NUM_THREADS at process startup);
 .IP \(bu 3
-the solver prints an "OpenMP width" banner at startup \(em check it
-matches across the pair; MUMPS ICNTL(13)=1 is set for operation\-order
-stability.
+the solver displays an "OpenMP width" banner upon startup\(emverify that
+it is identical in both processes; MUMPS ICNTL(13)=1 is set for
+execution order stability.
 .PP
-Verified: replay pair bit\-exact 0.0 at widths 2 and 4; dump
-byte\-deterministic at fixed width. Always export OMP_NUM_THREADS
-explicitly \(em OpenBLAS grabs every core otherwise. Multi\-rank
-sources are incompatible with strict\-0 by construction.
+Verified: the replay pair is bit-exact at 0.0 for widths 2 and 4; the
+dump is byte-deterministic at fixed width. Always explicitly export
+OMP_NUM_THREADS\(emotherwise, OpenBLAS grabs every core. Multi-rank
+sources are incompatible with strict-0 by design.
 .SH PAIR STATE LAW (STEP\-1 DDT SYMMETRY)
 With the
 .B backward
-ddt scheme, the step\-1 operator is selected from the ABSOLUTE
+ddt scheme, the step\-1 operator is selected from the ABSOLUTE value
 .I timeIndex
 read from
 .IR <t0>/uniform/time :
-index < 2 degenerates to Euler; a restarted case (index carried from the
-source) takes the full backward step. Both pair members MUST therefore
-start from the same time state:
+; an index < 2 degenerates to Euler; a restarted case (index carried
+from the source) takes the full backward step. Therefore, both members
+of the pair MUST start from the same time state:
 .B resimInit
-mirrors the source's
+automatically mirrors the source's
 .I uniform/time
-into the window start directory automatically; on the congruent re\-run
-member keep
+into the window start directory; on the congruent re\-run member, keep
 .IR uniform/ ,
 and delete the old\-time fields
 .RI ( *_0 )
 and
 .I phi
 on BOTH members (or on neither). An asymmetric step\-1 state injects a
-decaying pressure impulse (measured: 8.1e\-3 at step 1, 1e\-5 plateau)
-while the pinned band stays exactly zero. Euler\-ddt cases are immune.
+decaying pressure impulse (measured: 8.1e\-3 at step 1, plateau of
+1e\-5), while the pinned band stays exactly zero. Euler\-ddt cases are
+immune.
 .SH WALL\-DISTANCE SHADOWING (TRANSPORTED TURBULENCE)
-SST\-family models evaluate their blending functions F1/F2 on the
-wall distance y, and the window's own meshWave cannot see walls
-OUTSIDE the window: band cells whose nearest wall lies outside are
-SHADOWED and get a different y than the source (measured on the TSG
-cylinder window: 6278 of 36639 band cells, y off by up to 3.0 mm,
-interior y bit\-identical). F1/F2(y) at those band cells enters the
-SHARED interior\-band face diffusivities DkEff/DomegaEff, so even a
-perfectly pinned band leaks a ~1e\-11\-relative interior k/omega
-residual that the omega equation amplifies over the window
-(3.1e\-7 \-> 9.2e\-7 abs over 3 steps; U/p follow at 1e\-13/1e\-12).
-Algebraic\-LES sources are immune (no y in the closure).
+Models in the SST family evaluate their F1/F2 blending functions on the
+wall distance y, and the window's own meshWave cannot see walls OUTSIDE
+the window: band cells whose nearest wall lies outside are SHADOWED and
+get a different y than the source (measured on the TSG cylinder window:
+6278 of 36639 band cells, y off by up to 3.0 mm, interior y
+bit\-identical). F1/F2(y) at those band cells enters the SHARED
+interior\-band face diffusivities DkEff/DomegaEff, so even a perfectly
+pinned band leaks a ~1e\-11\-relative interior k/omega residual that the
+omega equation amplifies over the window (3.1e\-7 → 9.2e\-7 absolute
+over 3 steps; U/p follow at 1e\-13/1e\-12). Algebraic\-LES sources are
+immune (there is no y in the closure).
 .PP
 Remedy: dump the source's y once per store
 .RB ( "resimExtract extractWallDist" ,
@@ -224,51 +226,53 @@ Remedy: dump the source's y once per store
 .B sourceWallDist true;
 on the subset member. The congruent full\-mesh re\-run needs no flag:
 its native meshWave y IS the stored y (same mesh, deterministic
-meshWave \(em verify once with resimCompare on a dumped yWallDist
-field; if it ever differs, set the flag on BOTH members \(em
-both\-or\-neither). The band k/omega Dirichlet rows additionally need
+meshWave\(emverify once with resimCompare on a dumped yWallDist field;
+if it ever differs, set the flag on BOTH members\(emboth or neither).
+The band k/omega Dirichlet rows additionally need
 .B unitDiagDirichlet true;
-on the scalarResimBandConstraint fvOptions of BOTH members: without
-it the (diag*v)/diag round trip through member\-different diagonals
-costs 1 ULP at the band. Both measures together close the first
-SST\-SAS strict\-0 pair to exact 0.0 (TSG mode\-1 testcase, fresh
-end\-to\-end gate 2026\-07\-25: all five fields 0.0 at every step plus
-final\-step 64\-bit word identity).
+on the scalarResimBandConstraint fvOptions of BOTH members: without it,
+the (diag*v)/diag round trip through member\-different diagonals costs 1
+ULP at the band. Both measures together close the first SST\-SAS
+strict\-0 pair to exact 0.0 (TSG mode\-1 testcase, fresh end\-to\-end
+gate 2026\-07\-25: all five fields 0.0 at every step plus final\-step
+64\-bit word identity).
 .PP
-BINARY\-IMAGE CONGRUENCE LAW (measured on that testcase): strict\-0
-pair congruence is a property of the COMPILED solver image. A
-flag\-gated, never\-executed diagnostic write added to the solver
-changed the compiled numerics of the g3Congruent (re\-run\-only) code
-path by ~1 ULP globally while leaving the subset path bit\-identical,
-failing the pair at worst omega 1.3e\-10 until reverted. Any source
-change to this solver \(em even dead code \(em requires re\-running
-the pair gate; keep diagnostic\-only code in standalone tools, never
-in the solver.
+BINARY\-IMAGE CONGRUENCE LAW (measured on that testcase): strict\-0 pair
+congruence is a property of the COMPILED solver image. A flag\-gated,
+never\-executed diagnostic write added to the solver changed the
+compiled numerics of the g3Congruent (re\-run\-only) code path by ~1 ULP
+globally, while leaving the subset path bit\-identical, failing the pair
+at worst omega 1.3e\-10 until reverted. Any source change to this
+solver\(emeven dead code\(emrequires re\-running the pair gate; keep
+diagnostic\-only code in standalone tools, never in the solver.
 .SH STRICT\-0 RECIPE (SUMMARY)
-1. Dump run (source case, iterative solvers): PIMPLE flags
-g3OnlyDump true; ghostPerIterationDir "../<subset>/constant/boundaryData/ghostCells";
-with the resimExtract function object storing extractGhostCells true;
-nGhostLayers 3.
+1. Dump run (source case, iterative solvers): PIMPLE flags g3OnlyDump
+true; ghostPerIterationDir
+"../<subset>/constant/boundaryData/ghostCells"; with the resimExtract
+function object set to extractGhostCells true; nGhostLayers 3.
 .PP
 2. Subset build:
 .B "resimInit \-sourceCase ../<source> \-ghostCells \-nGhostLayers 3 \-overwrite"
-(keep timeFormat general; startTime = one deltaT before the first
+(keep the general timeFormat; startTime = one deltaT before the first
 band frame).
 .PP
 3. Congruent pair, both serial with pimpleFoamPrecise: the subset runs
 directSolver true; sourceGhostDirichlet true; g3FluxReset true;
-restoreNonSubset true; the source re\-run additionally
-g3Congruent true; perIterationGhost false; and the same
-ghostPerIterationDir.
+restoreNonSubset true; the source re\-run additionally runs g3Congruent
+true; perIterationGhost false; and the same ghostPerIterationDir.
 .PP
-4. Verdict: compare subset fields against source fields restricted
-through the store's sourceCellMap at the final time; expect
-max |diff| = 0.0.
+4. Verdict: Compare the subset fields with the source fields restricted
+by the store's sourceCellMap at the final time step; the maximum |diff|
+is expected to be equal to 0.0.
 .PP
-The full recipe with the pRefPoint/pRefValue and startTime traps is
+The complete recipe, including the pRefPoint/pRefValue and startTime
+pitfalls, can be found in
 tutorials/squareCylinderFace/resim/mode1\-ghost/strict0\-recipe.md.
 .SH SEE ALSO
 .BR resimInit (1),
-tutorials/squareCylinderFace/Alltest, the repository README.md.
+tutorials/squareCylinderFace/Alltest, the README.md file in the
+repository.
 .SH NOTES
-Built against OpenFOAM v2512; the binary lands in $FOAM_USER_APPBIN.
+Compiled with OpenFOAM v2512; the binary file is located in
+$FOAM_USER_APPBIN. ------------------------[ resimCompare.1
+]------------------------

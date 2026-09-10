@@ -1,0 +1,77 @@
+.TH RESIMCRYPTOTEST 1 "September 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimCryptoTest \- round-trip self-test and keypair generator for the
+sodiumCrypto "sealed-box" store encryption
+.SH SYNOPSIS
+.B resimCryptoTest
+.RB [ \-genkey ]
+.RB [ \-wrongkey ]
+.SH DESCRIPTION
+.B resimCryptoTest
+exercises the optional
+.I sodiumCrypto
+codec (libsodium
+.IR crypto_box_seal ,
+X25519 sealed boxes) that encrypts resimFoam extraction stores at rest.
+The self-test is deterministic and needs no golden file; it passes if
+and only if every gate passes:
+.IP 1. 4
+.I generateKeypair
+generates a 32\-byte X25519 keypair;
+.IP 2. 4
+base64 encode/decode of the public key round-trips;
+.IP 3. 4
+.I encryptToFile
+writes a recognisable sealed box;
+.IP 4. 4
+.I decryptFromFile
+with the right keypair recovers the plaintext BYTE\-FOR\-BYTE;
+.IP 5. 4
+Decryption with the WRONG keypair does NOT recover it (confidentiality).
+.PP
+Encrypted store files are written next to their plain names, with the
+.I .enc
+extension. The tool runs serially and does not load function objects.
+.SH OPTIONS
+.TP
+.B \-genkey
+Skips the self\-test; generates a fresh X25519 keypair and prints both
+halves base64\-encoded, once, never written to disk. The PUBLIC key goes
+into the
+.BR resimExtract (5)
+dictionary
+.RI ( encrypt / publicKey )
+on the source case; the PRIVATE key is what
+.BR resimInit (1)
+prompts for when it meets an encrypted store. Keep the private key safe:
+without it, the store is unreadable.
+.TP
+.B \-wrongkey
+Confidentiality sub\-check: after the round\-trip, decrypt with the
+WRONG keypair.
+.I sodiumCrypto
+hard\-aborts on failure (uncatchable), so
+.I tools/validate\-crypto.sh
+runs this as a subprocess and treats the non\-zero abort exit as the
+PASS.
+.SH EXIT STATUS
+.TP
+.B 0
+every gate passed.
+.TP
+.B 2
+libresimFoam was built without
+.BR FOAM_USE_SODIUM :
+the encryption layer is compiled to no\-ops. Rebuild with
+.B FOAM_USE_SODIUM=1
+(requires libsodium\-dev).
+.TP
+other non-zero
+a gate failed (or, under
+.BR \-wrongkey ,
+the deliberate hard-abort \(em the expected outcome).
+.SH SEE ALSO
+.BR resimInit (1),
+.BR resimExtract (5),
+tools/validate-crypto.sh, the README.md file in the repository.
+------------------------[ resimInit.1 ]------------------------

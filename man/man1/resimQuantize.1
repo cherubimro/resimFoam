@@ -18,25 +18,25 @@ extraction-store table, in place
 .IR n ]
 .SH DESCRIPTION
 .B resimQuantize
-compresses one stored time-series table of a resimFoam extraction store,
+compresses a time series table stored in a resimFoam extraction store,
 .IR boundaryData/<patch>/<time>/<field> ,
-by block-floating-point quantization, rewriting every time frame in
-place.  It is the bit-exact C++ replacement for the retired Python
-reference tools
+by performing block\-floating\-point quantization, rewriting each time
+frame in place. It is the bit\-exact C++ replacement for the deprecated
+Python reference tools
 .I tools/quantize_field.py
 (rim face tables,
 .B \-patch
 oldInternalFaces) and
 .I tools/quantize_ghost_field.py
-(mode-2 cell-layers band,
+(mode\-2 cell\-layers band,
 .B \-patch
 ghostCells).
 .PP
-The flat stream of stored doubles (vector components interleaved, not
-separated) is cut into blocks of
+The flat stream of stored double values (vector components interleaved,
+not separated) is divided into blocks of
 .B \-block
-consecutive values (default 64).  Each block is scaled by its own
-maximum magnitude
+consecutive values (default 64). Each block is scaled to its own maximum
+magnitude
 .I s
 = max|x| and rounded to a signed mantissa of
 .I mant\-1
@@ -48,28 +48,29 @@ bits:
 .fi
 .PP
 .B \-mant
-1 degenerates to sign-only coding: every value becomes sign(x) times
-the mean magnitude of its block.  A block whose maximum is zero is left
-at zero (scale 1 is substituted).
+1 reduces to a sign-only encoding: each value becomes the sign(x)
+multiplied by the average magnitude of its block. A block whose maximum
+is zero remains at zero (the scale 1 is substituted).
 .PP
 Frames are treated as byte streams: the payload is the run of
 .I count*ncomp*8
 bytes following the first
 .RI ' \en<count>\en( '
-list-count marker, reinterpreted as little-endian IEEE-754 doubles;
-every byte before and after the payload window (FoamFile header, list
-delimiters, trailing content) is preserved verbatim.  This is correct
-for binary-format stores \(em the validated configuration \(em and for
-raw headerless numeric bodies.  Ascii-format frames are transformed
-blindly the same way (the reference-tool behaviour, kept for parity);
+list\-count marker, reinterpreted as little\-endian IEEE\-754 doubles;
+every byte before and after the payload window (the FoamFile header,
+list delimiters, trailing content) is preserved verbatim. This is
+correct for binary\-format stores\(emthe validated configuration\(emand
+for raw headerless numeric bodies. Ascii\-format frames are transformed
+blindly the same way (the reference\-tool behaviour, kept for parity);
 quantize binary stores.
 .PP
-Rounding parity: rounding uses round-half-to-even (C
+Rounding parity: rounding uses round\-half\-to\-even (C
 .BR rint (3)
-under the default FE_TONEAREST mode), matching numpy.round; per-block
-mean magnitudes replicate numpy's pairwise summation bit for bit.
+under the default FE_TONEAREST mode), matching numpy.round; the
+per\-block mean magnitudes replicate numpy's pairwise summation bit for
+bit.
 .SS Safety guards
-Before any file is modified it must
+Before any file is modified, it must
 .IP \(bu 3
 realpath-resolve inside the case directory,
 .IP \(bu 3
@@ -93,28 +94,29 @@ Defaults to the current directory.
 Table directory below
 .IR constant/boundaryData :
 .B oldInternalFaces
-for the mode-3 rim face tables or
+for the mode\-3 rim face tables or
 .B ghostCells
-for the mode-2 cell-layers band.  Required.
+for the mode\-2 cell\-layers band. Required.
 .TP
 .BI \-field " name"
-Table (field file) name to quantize: U, p, gradp, gradU, ...  Required.
+Name of the table (field file) to be quantized: U, p, gradp, gradU, ...
+Required.
 .TP
 .BI \-ncomp " n"
 Number of components per face value: 1 scalar, 3 vector, 9 tensor.
 Required.
 .TP
 .BI \-mant " bits"
-Mantissa bits; 1 selects sign-only coding with per-block mean
-magnitude.  Required.
+Mantissa bits; 1 selects sign-only encoding with average magnitude per
+block. Required.
 .TP
 .BI \-block " n"
-Block length in stored doubles (default: 64).
+Block length in stored double values (default: 64).
 .TP
 .B \-help
 Print usage.
 .SH EXAMPLES
-Validated mode-3 rim recipe 6/3/static/static (with
+Validated mode\-3 rim recipe 6/3/static/static (with
 .BR resimStatic (1)
 for both gradients):
 .PP
@@ -127,8 +129,8 @@ for both gradients):
     resimStatic -case store -field gradU -ncomp 3
 .fi
 .PP
-Validated mode-2 band pressure (A12 + p8; the band velocity is carried
-by the quantized vector potential, never by direct U rounding):
+Validated mode\-2 band pressure (A12 + p8; the band velocity is carried
+by the quantized vector potential, never by directly rounding U):
 .PP
 .nf
     resimQuantize -case store -patch ghostCells \e
@@ -142,7 +144,7 @@ Sign-only pressure experiment:
         -field p -ncomp 1 -mant 1
 .fi
 .SH EXIT STATUS
-0 on success; non-zero after any guard failure, unparseable frame, or
+0 on success; non\-zero after any guard failure, unparseable frame, or
 I/O error (processing stops at the offending file).
 .SH SEE ALSO
 .BR resimStatic (1),
@@ -150,4 +152,5 @@ I/O error (processing stops at the offending file).
 .I tools/README.md
 (solver-validated recipes),
 .I tools/potential/
-(divergence-safe band-velocity route).
+(the divergence\-safe band\-velocity route). ------------------------[
+resimStatic.1 ]------------------------

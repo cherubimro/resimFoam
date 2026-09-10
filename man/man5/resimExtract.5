@@ -1,0 +1,143 @@
+.TH RESIMEXTRACT 5 "September 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimExtract \- controlDict function-object dictionary for space-time
+window extraction
+.SH SYNOPSIS
+In
+.IR system/controlDict ,
+under
+.IR functions :
+.PP
+.nf
+resimWindow
+{
+    type            resimExtract;
+    libs            (resimFoam);
+
+    // region: box OR cylinder, fully internal to the domain
+    box             ( (x0 y0 z0) (x1 y1 z1) );
+    // or: cylinder ( (p1x p1y p1z) (p2x p2y p2z) R );  // axis p1->p2 + radius
+
+    fields          ( U p k omega );
+    gradientFields  ( p k omega );
+    extractGradients true;
+    extractVectorGradients true;
+    vectorGradientFields ( U );
+    extractGhostCells true;    // band mode data (layers + phi)
+    nGhostLayers    3;
+    initialFields   ( );       // default; resim ICs come from source checkpoints
+    outputDir       "<store path>";
+    writeFormat     binary;
+    writeControl    timeStep;
+    writeInterval   1;
+    timeStart       <t0>;
+    timeEnd         <t1>;
+}
+.fi
+.SH DESCRIPTION
+.B resimExtract
+is the extraction side of resimFoam: during the source run, it records,
+at solver cadence, the boundary data of a user\-defined window\(emface
+tables (values and normal gradients) on the cut surface and/or a
+cell\-layers band with the interface flux. Face values are linearly
+interpolated between adjacent cell centres, which is exact for
+OpenFOAM's cell\-centred FVM. It writes, once, the subset mesh, and, per
+frame, the
+.I boundaryData
+tables:
+.PP
+.nf
+outputDir/
+    constant/
+        polyMesh/                    # subset mesh (once)
+        boundaryData/
+            oldInternalFaces/
+                points               # face centres (reference only)
+                <time>/U p ...       # face-interpolated values
+    <startTime>/                     # initial subset fields, if requested
+.fi
+.SH KEYWORDS
+.TP
+.B box
+two opposite corners of an axis-aligned box, located entirely within the
+domain. Exactly one of
+.B box
+or
+.B cylinder
+is required.
+.TP
+.B cylinder
+the endpoints of the axis p1, p2 plus the radius R.
+.TP
+.B fields
+fields written per frame to
+.I boundaryData
+(time-varying boundary data).
+.TP
+.BR extractGradients " (default false), " gradientFields
+also stores the normal gradients of the listed scalar fields (the face
+mode requires value + gradient pairs).
+.TP
+.BR extractVectorGradients " (default false), " vectorGradientFields
+the normal gradients of the listed vector fields.
+.TP
+.B extractFullGradientTensor
+(default false) stores the full gradient tensor instead of just the
+normal component.
+.TP
+.BR extractGhostCells " (default false), " nGhostLayers " (default 1)"
+band mode: also records the cell\-layers band adjacent to the cut
+surface, including the interface flux phi. Validated configurations of
+the band mode use 3 layers; two-layer bands are known to fail at the
+first strong wake crossing.
+.TP
+.B extractWallDist
+(default: the value from
+.BR extractGhostCells )
+) freeze and store the distance from the wall for the band.
+.TP
+.B initialFields
+subset fields written at the start time. Default EMPTY\(emre\-simulation
+initial conditions come from source checkpoints, and on parallel
+AMI\-bearing meshes the empty default also avoids constructing a live
+submesh as a side effect (which corrupts cyclicAMI state).
+.TP
+.B outputDir
+the store root (the window case skeleton).
+.TP
+.BR writeFormat " (default binary), " writeCompression " (default off)"
+encoding the table on disk.
+.TP
+.BR writeControl ", " writeInterval ", " timeStart ", " timeEnd
+standard OpenFOAM function\-object output controls; the extraction
+cadence is the store cadence the replay will see.
+.TP
+.B adjustTimeStep
+(default false; read from controlDict when present) the extraction
+expects a fixed time step throughout the window.
+.TP
+.BR encrypt " (default false), " publicKey
+encrypts every store file at rest with libsodium sealed boxes (X25519);
+files gain the
+.I .enc
+extension.
+.B publicKey
+is the base64\-encoded 32\-byte public key from
+.BR resimCryptoTest (1)
+.BR \-genkey ;
+the private key is asked for by
+.BR resimInit (1)
+at replay. Requires a build with
+.BR FOAM_USE_SODIUM=1 .
+.SH NOTES
+Keep ALL source checkpoints in the extraction interval
+.RB ( "purgeWrite 0" ):
+they are the re\-simulation initial conditions and the interior ground
+truth.
+.SH SEE ALSO
+.BR resimInit (1),
+.BR resimCryptoTest (1),
+.BR resimQuantize (1),
+.BR resimStatic (1),
+the README.md file in the repository. ------------------------[
+README.md ]------------------------
