@@ -1,0 +1,9 @@
+/* -ffp-contract=off: bit parity with the Python reference (no fused multiply-add) */
+EXE_INC = \
+    -ffp-contract=off \
+    -Wno-old-style-cast \
+    -I../core \
+    -I$(LIB_SRC)/meshTools/lnInclude
+
+EXE_LIBS = \
+    -lmeshTools

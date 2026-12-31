@@ -1,8 +1,8 @@
 # resimFoam 4D window — API reference. Build: doxygen  -> doc/doxygen/html/index.html
 PROJECT_NAME           = "resimFoam 4D window"
-PROJECT_BRIEF          = "Space-time window extraction and re-simulation for OpenFOAM v2512"
+PROJECT_BRIEF          = "Space-time window extraction and re-simulation for OpenFOAM (v2606, v2512)"
 OUTPUT_DIRECTORY       = doc/doxygen
-INPUT                  = README.md src applications tools
+INPUT                  = README.md src applications tools tests
 FILE_PATTERNS          = *.H *.C *.md
 RECURSIVE              = YES
 EXCLUDE_PATTERNS       = */lnInclude/* */Make/* */Alltest-run/*

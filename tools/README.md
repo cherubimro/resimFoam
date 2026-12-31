@@ -39,7 +39,36 @@ more DOF than face velocity) — quantize U directly.
     resimStatic   -case CASE -field gradp -ncomp 1
     resimStatic   -case CASE -field gradU -ncomp 3
 
-**mode 2 (cell-layers band): `A12 + p8` — 590 KB/frame = 24.2x interior at N=50.**
+**v1.2 -- the recipe to use with variant C (the default mode-3 rule): `6/3/static/static`.**
+Variant C (`resimValue outflowMemory false`, what `resimInit -mode3BC` writes
+since v1.2) makes an outflow face from the window cell and the STORED normal
+gradient instead of the face's own old values. Measured on the article's
+window (12 s, 3 realizations per rule, the same stores):
+
+| store | rule | peak u'v' at x/H = 4 vs source | p' at the outlet plane / source |
+|---|---|---|---|
+| `6/3/static/static` | v1.1 | +1.72 % +- 0.65 | 5.05 x |
+| `6/3/static/static` | variant C | +0.54 % +- 1.02 | 1.24 x |
+| `6/3/1/1` | v1.1 | +0.45 % +- 0.46 | 5.31 x |
+| `6/3/1/1` | variant C | +0.60 % +- 1.15 | 2.41 x |
+
+With `6/3/static/static` variant C leaves the published quantity within the
+realization spread and removes the pressure-fluctuation defect of the v1.1 rule
+next to the outlet plane.
+
+**Warning -- `6/3/1/1` with variant C.** A sign-only (1-bit) gradient per frame
+is a poor outflow gradient: the outlet pressure fluctuation stays at 2.41 x the
+source's, and two quantities next to the outlet come out worse than with the
+v1.1 rule (mean velocity outside the wake 2.22 % against 1.37 % of the
+reference velocity; largest deviation of the u'v' profile 8.06 % against
+3.79 %). With variant C keep the gradients static (`resimStatic`), or keep the
+v1.1 rule (`outflowMemory true`) on a `6/3/1/1` store. The 3-bit pressure
+table of these recipes was validated on the square cylinder only; on the rotor
+window of a turbine it was too coarse for both rules (30-33 % pressure
+deviation next to the window faces): use the unquantized tables or the codecs
+(`resimCodec3p`, `resimCodec3n`) there.
+
+**mode 2 (cell-layers band): `A12 + p8` — 590 KB/frame = 24x interior at N=50.**
 The band velocity is stored as a discrete vector potential A (one circulation
 per edge, LSMR fit of curl A to the source band fluxes), quantized block-float
 12-bit, and reconstructed as U = curl A (Green-Gauss): div U stays at machine
@@ -67,49 +96,54 @@ fail in precessing flows.
 
 Entropy coding on top of block-float buys ~2% (per-block scaling whitens the
 blocks) — not worth the pipeline. Stores are written `binary`; the two recipes
-above are the only validated compression paths.
+above are the validated compression paths of v1.1.
 
-## Validating the winner recipes
+## Store codecs (v1.2)
 
-`tools/validate-recipes.sh` exercises the three codec tools on real testcase
-stores, gating each on a deterministic property of the **winner config only**
-(not a mantissa sweep):
+Three codecs come with v1.2 (plain C++, built by `./Allwmake`, no PETSc; the
+sources are in `applications/resimCodec`). They write coded sidecars into the
+knot frames of a store (`-encode`) and decode into a regular store (`-decode
+-out DIR`) that the replay reads as any other:
 
-| tool / config | property gated |
-|---|---|
-| `resimPotential -mant 12` (A12) | `div(U)` of the reconstruction stays at machine zero (< 1e-9), and `>> ` better than direct float32 flux rounding — the divergence lock that makes A load-bearing |
-| `resimQuantize` p8 / U6 / p3 | block-float is a true projection: lossy (store changes) yet idempotent (re-quantize is byte-identical) |
-| `resimStatic` gradU / gradp | every frame becomes the one time-mean field (a second pass reports exactly zero fluctuation) |
+| codec | store | what it codes |
+|---|---|---|
+| `resimCodec3p` | mode 3, the v1.1 faces / variant C | the face tables of U and p at knots and nodes (hierarchical block float, 8-bit log scales, rANS, net-flux correction of U); gradU as its sign at every knot (1 bit), gradp as the time mean |
+| `resimCodec2a` | mode 2, the cell-layers band | the vector potential A of `resimPotential` on the inner layers (12 / 13 bits), the band p (8 bits), the outer layer's time mean |
+| `resimCodec3n` | mode 3, the internal face | U, p and the neighbour tables nbrU, nbrp (nbrk, nbromega in log space), with a per-step pressure-level table; `-decode -everyStep` restores every frame |
 
-Run the mode-2 and mode-3 testcases first (they produce the cell-layers-band and rim
-stores), then:
+Without `-deltaT` the codecs take the time step from the store's
+`extractionMetadata`. `resimCodec3p` keeps the gradient of the velocity only
+as a sign per knot -- the `6/3/1/1` kind of gradient, see the warning above:
+variant C reads exactly that gradient on its outflow faces. Its combination
+with variant C is not validated yet (a test on the rotor window is running);
+until then replay a `resimCodec3p` store with the v1.1 rule (`outflowMemory
+true`), or keep the gradU table uncoded / static with variant C.
 
-```sh
-sh tools/validate-recipes.sh          # exits 0 iff every gate passes
-```
+## Stores of windows that rotate (v1.2)
 
-It is non-destructive (quantize/static run on scratch copies; potential uses the
-read-only `-report` path).  `resimStatic` is deliberately NOT full-file
-idempotent — a second pass shifts the mean by ~1 ULP (FP re-accumulation) and
-rewrites a per-frame header — so the gate is "every frame's data equals the
-time-mean", which is the property the recipe actually relies on.
+- `resimCorotCase` rewrites the vector and tensor tables of the frames
+  (`U`, `gradU`, `nbrU`, ...) in the basis of the window's start time and
+  links everything else. Run it on the store you mean to replay: a store
+  quantized or coded afterwards must be decoded to plain tables first, and a
+  compressed (`.gz`) or encrypted store is refused. Quantizing the
+  co-rotating case's own tables with `resimQuantize` / `resimStatic` works as
+  on any store (they are ordinary tables); note that a time mean of a vector
+  table means something else in the co-rotating basis than in the fixed one.
+- The optional tables of the 1.2 extractor (`extractRimFlux`: `phi` in the
+  frames of `oldInternalFaces`; `extractOuterFlux`: `outerPhi` in the frames
+  of `ghostCells`; `frameAngles`) are not known to the codecs
+  `resimCodec3p` / `2a` / `3n`: they are left as plain tables.
 
-## Validating the store encryption
+## Windows given as a list of cells (v1.2)
 
-`tools/validate-crypto.sh` exercises the optional `sodiumCrypto` sealed-box store
-encryption (`applications/resimCryptoTest`). It needs a **`FOAM_USE_SODIUM=1`**
-build (libsodium-dev); without it `resimCryptoTest` exits 2 and the wrapper SKIPs
-(the encryption is compiled to no-ops). Gates:
+- `cellSetPerProc.py` builds, from a list of cell labels of the undecomposed
+  mesh, the per-processor cellSets of that window for a decomposed case.
+  Since 1.2 `resimExtract` also reads such a list directly
+  (`cellZone <name>; zoneFile "<file>";`); the script remains for making a
+  cellZone on a decomposed case with `topoSet -parallel` or
+  `setsToZones -parallel` (`tests/multiMotionWindow` uses it).
 
-| gate | check |
-|---|---|
-| round-trip | keygen + base64 + encrypt + decrypt recover the plaintext **byte-for-byte** |
-| confidentiality | decrypt with the WRONG key is refused (hard-abort; run as a `-wrongkey` subprocess whose non-zero exit is the pass) |
+## Tests
 
-```sh
-export FOAM_USE_SODIUM=1 && ./Allwmake     # build with libsodium
-sh tools/validate-crypto.sh                # exits 0 iff both gates pass
-```
-
-The container recipes (`container/`) build with `FOAM_USE_SODIUM=1` by default;
-Spack sets it at the `Allwmake` step (see `spack/README.md`).
+The validators of the recipes, the codecs, the window tools, the opt-in
+libraries and the encryption are in `tests/` (see `tests/README.md`).

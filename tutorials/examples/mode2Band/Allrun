@@ -1,0 +1,39 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: mode 2 -- the window with a band of three cell layers around it, held to the source by
+# the band constraints (fvOptions here), replayed with pimpleFoamPrecise.  The square cylinder
+# (coarse, 115 000 cells), box window 0.02 -> 0.03 s.  About 6 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init mode2Band
+
+# 1. the source and the store: the band cells (ghostCells: U, p, nut of three layers outside the
+#    window, extractGhostCells true, nGhostLayers 3 in ../../squareCylinderFace/windows/controlDict.Alltest)
+ex_source
+
+# 2. the window with its band (resimInit -ghostCells -nGhostLayers 3: the window cells plus the band
+#    cells, a cellZone ghostCells, the map to the store)
+ex_window_band resimulation/window -ghostCells -nGhostLayers 3 -initialFields "(U p nut)" -overwrite
+
+# 3. the band constraints (./fvOptions): U and p of the band cells follow the store, time-interpolated
+#    (cubic), with a sponge of 1 cm (the weight falls to 0.3 towards the window)
+cp fvOptions resimulation/window/system/fvOptions
+
+# 4. the replay
+ex_replay resimulation/window pimpleFoamPrecise
+assert_grep resimulation/window/log.replay 'Selecting finite volume options type vectorResimBandConstraint' "the U band constraint active"
+assert_grep resimulation/window/log.replay 'Selecting finite volume options type scalarResimBandConstraint' "the p band constraint active"
+assert_grep resimulation/window/log.replay 'ResimBandConstraint: sponge ENABLED' "the sponge on"
+
+# 5. the window against the source at the end, by zone (band, interior), and the probes
+set +e
+resimCompare -source extraction/source -window resimulation/window -time latestTime -fields "(U p nut)" -zones > validation/report.zones.txt 2>&1
+rc=$?
+set -e
+[ "$rc" -le 1 ] || fail "resimCompare (see validation/report.zones.txt)"
+grep -E 'band|interior' validation/report.zones.txt | sed 's/^/      /' | head -12
+ex_compare resimulation/window 0.0201
+pass "mode 2: band active, sponge on, window replayed, probes track the source"

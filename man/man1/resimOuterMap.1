@@ -1,0 +1,44 @@
+.TH RESIMOUTERMAP 1 "November 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimOuterMap \- map of a mode-2 window's outer faces onto the store's
+outer-flux table
+.SH SYNOPSIS
+.B resimOuterMap
+.RB [ \-case
+.IR dir ]
+.RB [ \-store
+.IR dir ]
+.RB [ \-axis
+.IR vector ]
+.RB [ \-origin
+.IR point ]
+.SH DESCRIPTION
+Run in a mode-2 window case (built by
+.B resimInit \-ghostCells
+from a store extracted with
+.BR "extractOuterFlux true" ).
+It writes constant/boundaryData/ghostOuterMap: for every face of the patch
+oldInternalFaces (the outer edge of the ghost band) the index of the same
+face in the store's list of outer faces, or \-1.  When the file exists,
+.BR pimpleFoamPrecise (1)
+imposes the source's flux on those faces before the pressure equation.
+.PP
+The faces are matched by position; when fewer than 90 % match (a rotating
+window standing at another angle than the store's faces) the rest are matched
+through the band cell that owns them, using quantities that a rotation about
+the axis leaves unchanged.
+.SH OPTIONS
+.TP
+.BI \-store " dir"
+The store case (default: the window case).
+.TP
+.BI \-axis " vector"
+The rotation axis of the owner matching (default (0 0 1)).
+.TP
+.BI \-origin " point"
+A point of that axis (default (0 0 0)).
+.SH SEE ALSO
+.BR resimInit (1),
+.BR pimpleFoamPrecise (1)
+.SH COPYRIGHT
+resimFoam is free software under the GNU General Public License v3.

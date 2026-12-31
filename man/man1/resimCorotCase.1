@@ -1,0 +1,76 @@
+.TH RESIMCOROTCASE 1 "November 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimCorotCase \- the co-rotating replay case of a rotating resimFoam window
+.SH SYNOPSIS
+.B resimCorotCase
+.B \-from
+.I dir
+.B \-to
+.I dir
+.RB [ \-zero ]
+.RB [ \-keepLimiter ]
+.RB [ \-copyTables ]
+.RB [ \-motionZone
+.IR name ]
+.RB [ \-overwrite ]
+.br
+.B resimCorotCase \-toAbsolute
+.RB [ \-case
+.IR dir ]
+.RB [ \-time
+.IR ranges ]
+.SH DESCRIPTION
+.B resimCorotCase
+makes, from a rotating window case built by
+.BR resimInit (1),
+the case that replays the same window without mesh motion: the absolute
+velocity with its components in the basis that turns with the window, on a
+static mesh at the window's start position (no body force).  The rotating
+case is not changed.
+.PP
+The new case is a copy of the rotating one (system, constant, the start-time
+directory) with the mesh points of the start time and without
+dynamicMeshDict.  The store is linked file by file; the tables of the frame
+directories that hold vectors or tensors are written anew, turned into the
+basis of the start time.  The walls of U are retyped from movingWallVelocity
+to corotWallVelocity, grad(U) cellLimited becomes corotCellLimited, and
+constant/corotFrameProperties is written with the motion's omega verbatim.
+.PP
+The motion is read from constant/dynamicMeshDict of the rotating case (a
+solidBody rotatingMotion entry), else from the store's frameRotating.
+.SH OPTIONS
+.TP
+.BI \-from " dir"
+The rotating window case.
+.TP
+.BI \-to " dir"
+The co-rotating case to create.
+.TP
+.B \-zero
+The control with omega = 0: the frame is active and nothing is turned; the
+result must be the static replay bit for bit.
+.TP
+.B \-keepLimiter
+Leave grad(U) cellLimited as it is.
+.TP
+.B \-copyTables
+Copy the store's tables instead of hard links.
+.TP
+.BI \-motionZone " name"
+The cellZone of the rotatingMotion entry to use when dynamicMeshDict has
+several.
+.TP
+.B \-overwrite
+Remove an existing \-to directory first.
+.TP
+.B \-toAbsolute
+In a co-rotating case, after the replay: write for every selected time the
+field Uabs = R(theta(t) \- thetaRef) U, the velocity back in the fixed basis,
+and the angles in the file corotAngles.
+.SH LIMITS
+Compressed or encrypted stores are refused.
+.SH SEE ALSO
+.BR resimInit (1),
+.BR pimpleFoamPrecise (1)
+.SH COPYRIGHT
+resimFoam is free software under the GNU General Public License v3.

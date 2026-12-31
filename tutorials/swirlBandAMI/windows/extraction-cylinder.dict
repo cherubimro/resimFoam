@@ -32,7 +32,7 @@ resimWindow
     initialFields   ( );                    // ICs from source checkpoints
                                             // (keep purgeWrite 0 in the source!)
 
-    outputDir       "/home/bu/nfs/tsg-extract";
+    outputDir       "../tsg-extract";
     writeFormat     binary;
     writeControl    timeStep;
     writeInterval   1;                      // every step; subsample offline

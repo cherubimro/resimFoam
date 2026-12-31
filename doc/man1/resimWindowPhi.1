@@ -1,0 +1,80 @@
+.TH "RESIMWINDOWPHI" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.SH "NAME"
+resimWindowPhi \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
+.SH "SYNOPSIS"
+\fBresimWindowPhi\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+No description available
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-points0\fR
+also the points of a rigidly moving window: <startTime>/polyMesh/points = the
+source points of the start time, constant/polyMesh/points = the source constant
+points (points0 of the solid-body motion) of the same points
+.TP
+\fB\-sourceCase\fR \fIdir\fR
+the source case (its time directory holds phi)
+.TP
+\fB\-sourceTime\fR \fItime\fR
+the source time (default: the window start time)
+.TP
+\fB\-wallBCs\fR \fIwordList\fR
+for a window on a moving source: these fields' wall patches take the source's
+patch fields (type, parameters, the values of the matched faces)
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://github.com/cherubimro/resimFoam
+.SH COPYRIGHT
+Copyright \(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3.

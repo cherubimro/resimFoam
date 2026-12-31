@@ -1,0 +1,5 @@
+EXE_INC = \
+    -I../common \
+    -I../../../applications/resimCompare/src
+
+EXE_LIBS =

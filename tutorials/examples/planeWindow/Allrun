@@ -1,0 +1,132 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+#------------------------------------------------------------------------------
+# Example planeWindow (the testcase sqc-plane-windows) -- a window bounded by ONE or TWO cut planes; the
+# rest of its edge are boundaries of the source, kept.  (The box of the other
+# test cases is the same thing with six cut planes.)
+#
+#   PLANES=1 (default)  one cut plane x = 0.10 behind the cylinder; the window
+#                       is everything downstream of it: it keeps the source's
+#                       outlet, sides and lowerUpper patches
+#   PLANES=2            two cut planes x = 0.10 and x = 0.45: a slab across the
+#                       whole section; it keeps sides and lowerUpper
+#
+# The window is given by its cut planes (resimExtract: planes ( ((point)
+# (outward normal)) ... );).  Mode 3, variant C (the default
+# of resimInit -mode3BC), stock pimpleFoam -- no script touches the fields
+# after resimInit.
+#
+#   extraction   : source run 0 -> 0.03 s, resimExtract window 0.02 -> 0.03
+#   resimulation : resimInit -mode3BC -lInf 0.04 -rebuildMesh (the kept
+#                  patches are classified, their non-uniform values copied
+#                  face by face from the source at the start time)
+#   validation   : every face of the window's edge has a rule; the kept
+#                  patches carry the source's conditions; probes against the
+#                  source
+#
+# Sizes: as the other test cases (COARSE=1 ./Allrun: ~115k cells, minutes).
+#------------------------------------------------------------------------------
+cd "${0%/*}" || exit 1
+set -euo pipefail
+MODE=planeWindow
+TUT=$(cd ../../squareCylinderFace && pwd)
+source "$TUT/testcases/common/testcase-functions.sh"
+COARSE=${COARSE:-1}; export COARSE   # the examples run at the coarse size by default
+
+PLANES=${PLANES:-1}   # this example: one cut plane (PLANES=2: a slab between two)
+case "$PLANES" in
+    1) WIN="planes ( ((0.10 0 0) (-1 0 0)) )";                        KEPT="outlet sides lowerUpper" ;;
+    2) WIN="planes ( ((0.10 0 0) (-1 0 0)) ((0.45 0 0) (1 0 0)) )";   KEPT="sides lowerUpper" ;;
+    3) WIN="planes ( ((0.10 0 0) (-1 0 0)) ((0.45 0 0) (1 0 0)) ((0 0.175 0) (0 1 0)) )";   KEPT="sides lowerUpper" ;;
+    4) WIN="planes ( ((0.10 0 0) (-1 0 0)) ((0.45 0 0) (1 0 0)) ((0 0.175 0) (0 1 0)) ((0 -0.175 0) (0 -1 0)) )";   KEPT="lowerUpper" ;;
+    5) WIN="planes ( ((0.10 0 0) (-1 0 0)) ((0.45 0 0) (1 0 0)) ((0 0.175 0) (0 1 0)) ((0 -0.175 0) (0 -1 0)) ((0 0 0.02) (0 0 -1)) )";   KEPT="lowerUpper" ;;
+    6) WIN="planes ( ((0.10 0 0) (-1 0 0)) ((0.45 0 0) (1 0 0)) ((0 0.175 0) (0 1 0)) ((0 -0.175 0) (0 -1 0)) ((0 0 0.02) (0 0 -1)) ((0 0 0.37) (0 0 1)) )";   KEPT="" ;;
+    *) echo "PLANES=$PLANES: 1 to 6" >&2; exit 1 ;;
+esac
+
+echo "[0/5] environment (window with $PLANES cut plane(s): $WIN)"
+require_tools blockMesh pimpleFoam resimInit
+select_size "~11 h source + replay of a large window" \
+            "~30-60 GB under this directory"
+
+echo "[1/5] extraction: source run + resimExtract (window 0.02 -> 0.03)"
+mkdir -p extraction
+make_source_case extraction/source
+rm -rf extraction/store
+cp "$TUT/windows/controlDict.Alltest" extraction/source/system/controlDict
+# the window; no ghost band (mode 3 only)
+sed -i "s|^\( *\)box  *.*;|\1$WIN;|; s|^\( *extractGhostCells  *\).*;|\1false;|" extraction/source/system/controlDict
+grep -q "^ *planes " extraction/source/system/controlDict || fail "the planes were not set in the source controlDict"
+add_probes_functions extraction/source/system/controlDict ../common/probes.dict
+(
+    cd extraction/source
+    cp -r 0.orig 0
+    run_logged log.blockMesh blockMesh
+    run_logged log.source pimpleFoam
+)
+assert_grep extraction/source/log.source '^End$' "source run reached End"
+NF=$(count_or_zero '^0' <(ls extraction/store/constant/boundaryData/oldInternalFaces/ 2>/dev/null))
+[ "$NF" -gt 90 ] || fail "extraction wrote only $NF frames of the cut surface (expected ~101)"
+# the cut surface is $PLANES plane(s): the x of its face centres takes $PLANES value(s)
+note "extraction: $NF frames of the cut surface"
+
+echo "[2/5] resimulation: resimInit -mode3BC -lInf 0.04 -rebuildMesh"
+rm -rf resimulation/subset
+mkdir -p resimulation validation
+cp -a extraction/store resimulation/subset
+alias_source_times extraction/source 0.02
+(
+    cd resimulation/subset
+    run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
+        -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 -rebuildMesh
+)
+fix_subset_start_face resimulation/subset extraction/source
+RI=resimulation/subset/log.resimInit
+[ -z "$KEPT" ] || assert_grep "$RI" 'Physical boundary patches kept in the window' "resimInit checked the kept patches"
+[ -z "$KEPT" ] || assert_grep "$RI" 'oldInternalFaces .*the cut surface' "the cut surface is listed"
+for pch in $KEPT
+do
+    assert_grep "$RI" "^    $pch (.*kept from the source" "patch $pch kept from the source"
+    for f in U p nut
+    do
+        sed -n "/^    $pch\$/,/^    }\$/p" "resimulation/subset/$T0/$f" | grep -a -c 'type' > /dev/null \
+            || fail "$T0/$f has no entry for the kept patch $pch"
+    done
+done
+grep -aq 'resimValue'    "resimulation/subset/$T0/U" || fail "$T0/U lacks the resimValue condition on the cut surface"
+grep -aq 'resimPressure' "resimulation/subset/$T0/p" || fail "$T0/p lacks the resimPressure condition on the cut surface"
+grep -aq 'outflowMemory   false' "resimulation/subset/$T0/U" || fail "$T0/U is not variant C"
+if [ "$PLANES" = 1 ]
+then
+    # the outlet: the source's own condition, with the source's values at the start time
+    sed -n '/^    outlet$/,/^    }$/p' "resimulation/subset/$T0/U" | grep -a -c 'inletOutlet' > /dev/null \
+        || fail "the outlet of U is not the source's inletOutlet"
+    assert_grep "$RI" 'non-uniform value list(s) copied face by face' "the summary of the copied value lists"
+fi
+note "kept patches ($KEPT): the source's conditions; cut surface: resimValue (variant C) + resimPressure"
+add_probes_functions resimulation/subset/system/controlDict ../common/probes.dict
+
+echo "[3/5] replay $T0 -> $ET (stock pimpleFoam)"
+(
+    cd resimulation/subset
+    run_logged log.replay pimpleFoam
+)
+LOG=resimulation/subset/log.replay
+assert_grep "$LOG" '^End$' "replay reached End"
+[ -d "resimulation/subset/$ET" ] || fail "replay endpoint dir $ET missing"
+
+echo "[4/5] validation: activation evidence + probes"
+assert_grep "$LOG" 'outflow faces without memory (variant C' "variant C active on the cut surface"
+SRCP=$(ls extraction/source/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
+WINP=$(ls resimulation/subset/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
+SRCU=$(ls extraction/source/postProcessing/windowProbes/*/U 2>/dev/null | head -1 || true)
+WINU=$(ls resimulation/subset/postProcessing/windowProbes/*/U 2>/dev/null | head -1 || true)
+TMIN=$(awk -v a="$T0" -v d="$DT" 'BEGIN{printf "%.6g", a+d}')
+probe_report "$SRCP" "$WINP" 1 "$TMIN" "p"    100
+probe_report "$SRCU" "$WINU" 3 "$TMIN" "Umag" 5.4
+probe_gate_meanrel "$SRCU" "$WINU" 3 "$TMIN" "Umag mean-tracking" 0.25
+
+echo "[5/5] verdict"
+pass "window with $PLANES cut plane(s): kept patches classified and taken over, replay complete, probes track the source"

@@ -1,0 +1,4 @@
+#!/bin/sh
+cd "${0%/*}" || exit 1
+rm -rf run
+for t in Test-*; do wclean $t > /dev/null 2>&1; done

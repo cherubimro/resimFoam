@@ -1,0 +1,265 @@
+#!/bin/sh
+#
+# multiMotionWindow — gated testcase for resimExtract on a
+# dynamicMultiMotionSolverFvMesh source (the rotor / guide-vane
+# layout: one solidBody rotatingMotion zone + one displacementLaplacian
+# zone + a static remainder).  Mesh: the 2D mixer of explicitAMIMixer2D
+# (3072 cells, rotor zone r<0.06 with an AMI, scale 0.1), 6 source steps.
+#
+# Verdicts (one line each, grep-able, PASS requires activation evidence):
+#   (a)  cellZone window inside the rotor  -> frame block written, omega
+#        bit-exact, theta0 = omega*t_sel, and resimRotorFrame reads it
+#   (a2) explicit matching 'frame'          -> accepted (bit-exact)
+#   (a3) explicit retyped 'frame'           -> FatalIOError
+#   (b)  cylinder window in the static part -> no frame, no error
+#   (c1) window across rotor+baffleRing     -> FatalError (several entries)
+#   (c2) window across rotor+static         -> FatalError (partly inside)
+#   (c3) window whose ghost band leaves its zone -> FatalError (band)
+#   (d)  legacy top-level solidBody layout  -> header byte-identical to the
+#        baseline library (BASE_LIB) and to the multi-layout header
+#   (e)  (a) and (c2) in parallel (NP ranks) -> same frame block / census
+#
+# Knobs:
+#   RESIM_LIB  dir holding the NEW libresimFoam.so (default FOAM_USER_LIBBIN)
+#   BASE_LIB   dir holding the BASELINE libresimFoam.so (optional; (d) then
+#              also compares old-vs-new headers byte for byte)
+#   NP         ranks for (e) (default 4)
+#   ROTORFRAME resimRotorFrame executable (default: from PATH)
+#
+cd "${0%/*}" || exit
+. "${WM_PROJECT_DIR:?}/bin/tools/RunFunctions"
+
+# default: the user's library directory (./Allwmake), else OpenFOAM's own (the container image relocates it there)
+[ -e "$FOAM_USER_LIBBIN/libresimFoam.so" ] || [ ! -e "$FOAM_LIBBIN/libresimFoam.so" ] && DEFLIB=$FOAM_USER_LIBBIN || DEFLIB=$FOAM_LIBBIN
+RESIM_LIB=${RESIM_LIB:-$DEFLIB}
+echo "library under test: $RESIM_LIB/libresimFoam.so"
+[ "$RESIM_LIB" != "$DEFLIB" ] && echo "  note: RESIM_LIB is set in the environment and differs from the default ($DEFLIB)"
+NP=${NP:-4}
+ROTORFRAME=${ROTORFRAME:-resimRotorFrame}
+OMEGA='-34.8287433552476'
+
+ROOT=$(pwd)
+RUN=$ROOT/run
+rm -rf "$RUN"; mkdir -p "$RUN"
+
+nPass=0; nFail=0
+pass() { echo "  [PASS] $1"; nPass=$((nPass+1)); }
+fail() { echo "  [FAIL] $1"; nFail=$((nFail+1)); }
+
+# --- mesh (once) -------------------------------------------------------
+cp -r "$ROOT/../../tutorials/examples/common/mixer2D" "$RUN/case" && cd "$RUN/case" || exit   # the 2D mixer (shared with the examples), built in run/
+m4 system/blockMeshDict.m4 > system/blockMeshDict
+echo "// placeholder" > system/extract.dict
+runApplication blockMesh
+runApplication topoSet
+cd "$ROOT"
+
+# write_fo <case> <libdir> <window-spec> <store> [extra lines...]
+write_fo()
+{
+    _case=$1; _lib=$2; _win=$3; _store=$4; shift 4
+    {
+        echo "extract"
+        echo "{"
+        echo "    type            resimExtract;"
+        echo "    libs            (\"$_lib/libresimFoam.so\");"
+        echo "    $_win"
+        echo "    outputDir       \"$_store\";"
+        echo "    fields          (U p);"
+        echo "    extractGhostCells true;"
+        echo "    nGhostLayers    3;"
+        echo "    extractGradients true;"
+        echo "    gradientFields  (p);"
+        echo "    extractVectorGradients true;"
+        echo "    vectorGradientFields (U);"
+        echo "    writeFormat     ascii;"
+        echo "    writeControl    timeStep;"
+        echo "    writeInterval   1;"
+        echo "    timeStart       0.002;"
+        echo "    timeEnd         0.006;"
+        for l in "$@"; do echo "    $l"; done
+        echo "}"
+    } > "$_case/system/extract.dict"
+}
+
+# new_case <name> <multi|legacy>  -> fresh copy of case/ with 0/ and dmd
+new_case()
+{
+    _c=$RUN/$1
+    rm -rf "$_c"; cp -r "$RUN/case" "$_c"
+    rm -rf "$_c/0" "$_c"/[1-9]* "$_c"/0.[0-9]* "$_c"/log.*
+    cp -r "$_c/0.orig" "$_c/0"
+    cp "$_c/constant/dynamicMeshDict.$2" "$_c/constant/dynamicMeshDict"
+    echo "$_c"
+}
+
+run_serial() { ( cd "$1" && pimpleFoam > log.pimpleFoam 2>&1 ); }
+run_par()
+{
+    case "$NP" in 2) _n="(2 1 1)";; 4) _n="(2 2 1)";; *) _n="($NP 1 1)";; esac
+    printf 'FoamFile{version 2.0;format ascii;class dictionary;object decomposeParDict;}\nnumberOfSubdomains %s;\nmethod simple;\ncoeffs { n %s; }\n' "$NP" "$_n" > "$1/system/decomposeParDict"
+    ( cd "$1" && decomposePar -force > log.decomposePar 2>&1 \
+        && mpirun -np "$NP" pimpleFoam -parallel > log.pimpleFoam 2>&1 )
+}
+
+META=constant/boundaryData/oldInternalFaces/extractionMetadata
+
+# num_eq <decimal> <decimal> -> both parse (strtod) to the SAME double.
+# The header writes omega/theta0 at max_digits10 (17 significant digits),
+# so a 15-digit input such as -34.8287433552476 is recorded as
+# -34.828743355247603: textual comparison is wrong, double comparison is
+# the bit-exact one.
+num_eq() { python3 -c "import sys; sys.exit(0 if float('$1')==float('$2') else 1)" 2>/dev/null; }
+# entry <store> <key> -> the value of 'key' inside the frame block
+fentry() { frame_block "$1" | sed -n "s/^    $2  *\(.*\);/\1/p"; }
+
+# frame_block <store>  -> the frame{...} block (or nothing)
+frame_block() { sed -n '/^frame$/,/^}/p' "$1/$META" 2>/dev/null; }
+
+echo "== (a) multi layout, cellZone window inside the rotor"
+c=$(new_case a multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        rotorWin;" "$RUN/store-a"
+run_serial "$c"
+if grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "rotating source detected (dynamicMeshDict, entry runnerRotation)" "$c/log.pimpleFoam" \
+    && num_eq "$(fentry "$RUN/store-a" omega)" "$OMEGA" \
+    && frame_block "$RUN/store-a" | grep -q "^    axis            (0 0 1);" \
+    && frame_block "$RUN/store-a" | grep -q "^    origin          (0 0 0);" \
+    && frame_block "$RUN/store-a" | grep -q "^    selectionTime   0.002;" \
+    && frame_block "$RUN/store-a" | grep -q "^    cellZone        rotor;"
+then
+    # theta0 must equal omega*0.002 as the SAME double rotatingMotion forms
+    # ((t-0)*omega): check the recorded decimal round-trips to that product
+    t0=$(fentry "$RUN/store-a" theta0)
+    if python3 -c "
+import sys; om=float('$OMEGA'); t0=float('$t0'); sys.exit(0 if t0==(0.002-0)*om else 1)" 2>/dev/null
+    then pass "(a) frame block: omega bit-exact, theta0 == (t-0)*omega, axis/origin/zone"
+    else fail "(a) theta0 '$t0' != omega*0.002"; fi
+else
+    fail "(a) frame block missing or wrong (see $c/log.pimpleFoam)"
+fi
+frame_block "$RUN/store-a" | sed 's/^/        /'
+
+echo "== (a) resimRotorFrame reads the store (co-rotating transform)"
+rm -rf "$RUN/store-a-rot"
+if "$ROTORFRAME" -store "$RUN/store-a" -out "$RUN/store-a-rot" > "$RUN/log.rotorFrame" 2>&1 \
+    && grep -q "source of truth = the extractionMetadata header" "$RUN/log.rotorFrame" \
+    && grep -q "^omega  *$OMEGA;" "$RUN/store-a-rot/constant/boundaryData/frameTransform" \
+    && [ "$(ls "$RUN/store-a-rot/constant/boundaryData/oldInternalFaces" | grep -c '^0\.')" -ge 4 ]
+then pass "(a) resimRotorFrame: frame from header, omega round-trips, frames transformed"
+else fail "(a) resimRotorFrame failed (see $RUN/log.rotorFrame)"; fi
+
+echo "== (a2) explicit matching frame block"
+c=$(new_case a2 multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        rotorWin;" "$RUN/store-a2" \
+    "frame { type rotating; origin (0 0 0); axis (0 0 1); omega $OMEGA; }"
+run_serial "$c"
+if grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "explicit 'frame' block validated against dynamicMeshDict (bit-exact)" "$c/log.pimpleFoam"
+then pass "(a2) explicit matching frame accepted (bit-exact)"
+else fail "(a2) explicit matching frame not accepted"; fi
+
+echo "== (a3) explicit retyped frame block (omega -34.83)"
+c=$(new_case a3 multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        rotorWin;" "$RUN/store-a3" \
+    "frame { type rotating; origin (0 0 0); axis (0 0 1); omega -34.83; }"
+run_serial "$c"
+if ! grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "Explicit 'frame' disagrees with dynamicMeshDict" "$c/log.pimpleFoam"
+then pass "(a3) retyped omega refused (FatalIOError)"
+else fail "(a3) retyped omega not refused"; fi
+
+echo "== (b) multi layout, cylinder window in the static part"
+c=$(new_case b multi)
+write_fo "$c" "$RESIM_LIB" "cylinder        ((-0.0601 0.0601 -0.01) (-0.0601 0.0601 0.02) 0.012);" "$RUN/store-b"
+run_serial "$c"
+if grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "window lies outside every moving zone of dynamicMeshDict -> static window, no frame block" "$c/log.pimpleFoam" \
+    && [ -f "$RUN/store-b/$META" ] && ! grep -q "^frame$" "$RUN/store-b/$META"
+then pass "(b) static cylinder window: no frame block, no error"
+else fail "(b) static cylinder window"; fi
+
+echo "== (c1) window across rotor + baffleRing (two motion entries)"
+c=$(new_case c1 multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        straddle2;" "$RUN/store-c1"
+run_serial "$c"
+if ! grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "spans several motion entries of dynamicMeshDict" "$c/log.pimpleFoam"
+then pass "(c1) window across two motion entries refused"
+else fail "(c1) window across two motion entries not refused"; fi
+grep -A4 "spans several" "$c/log.pimpleFoam" | sed 's/^/        /'
+
+echo "== (c2) window across rotor + static stator (partly inside)"
+c=$(new_case c2 multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        straddle1;" "$RUN/store-c2"
+run_serial "$c"
+if ! grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "lies only PARTLY inside the moving zone rotor" "$c/log.pimpleFoam"
+then pass "(c2) window partly inside the rotor refused"
+else fail "(c2) window partly inside the rotor not refused"; fi
+grep -A4 "lies only PARTLY" "$c/log.pimpleFoam" | sed 's/^/        /'
+
+echo "== (c3) window inside baffleRing whose ghost band leaves the zone"
+c=$(new_case c3 multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        bandLeave;" "$RUN/store-c3"
+run_serial "$c"
+if ! grep -q "^End" "$c/log.pimpleFoam" \
+    && grep -q "leaves the moving zone baffleRing" "$c/log.pimpleFoam"
+then pass "(c3) ghost band leaving the zone refused"
+else fail "(c3) ghost band leaving the zone not refused"; fi
+
+echo "== (d) legacy top-level solidBody layout: regression"
+c=$(new_case d-new legacy)
+write_fo "$c" "$RESIM_LIB" "cellZone        rotorWin;" "$RUN/store-d-new"
+run_serial "$c"
+if grep -q "^End" "$c/log.pimpleFoam" \
+    && num_eq "$(fentry "$RUN/store-d-new" omega)" "$OMEGA" \
+    && grep -q "rotating source detected (dynamicMeshDict): omega" "$c/log.pimpleFoam" \
+    && ! grep -q "multi-zone motion layout" "$c/log.pimpleFoam"
+then pass "(d) legacy layout still detected at read() (no multi path)"
+else fail "(d) legacy layout detection"; fi
+if cmp -s "$RUN/store-a/$META" "$RUN/store-d-new/$META"
+then pass "(d) header multi-layout == header legacy-layout (byte-identical)"
+else fail "(d) header multi-layout differs from legacy-layout"; diff "$RUN/store-a/$META" "$RUN/store-d-new/$META" | head; fi
+if [ -n "$BASE_LIB" ]
+then
+    c=$(new_case d-base legacy)
+    write_fo "$c" "$BASE_LIB" "cellZone        rotorWin;" "$RUN/store-d-base"
+    run_serial "$c"
+    if grep -q "^End" "$c/log.pimpleFoam" && cmp -s "$RUN/store-d-base/$META" "$RUN/store-d-new/$META"
+    then pass "(d) header new lib == header BASELINE lib (byte-identical)"
+    else fail "(d) header differs between baseline and new library"; diff "$RUN/store-d-base/$META" "$RUN/store-d-new/$META" | head; fi
+    if diff -r "$RUN/store-d-base" "$RUN/store-d-new" > "$RUN/diff-d.txt" 2>&1
+    then pass "(d) whole store new lib == BASELINE lib (diff -r empty)"
+    else fail "(d) store differs between baseline and new library (see $RUN/diff-d.txt)"; fi
+else
+    echo "  [SKIP] (d) BASE_LIB not set: no old-vs-new byte comparison"
+fi
+
+echo "== (e) parallel, $NP ranks: (a) and (c2)"
+c=$(new_case e-a multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        rotorWin;" "$RUN/store-e-a"
+run_par "$c"
+if grep -a -q "^End" "$c/log.pimpleFoam" \
+    && [ "$(frame_block "$RUN/store-e-a")" = "$(frame_block "$RUN/store-a")" ] \
+    && [ -n "$(frame_block "$RUN/store-e-a")" ]
+then pass "(e) parallel frame block == serial frame block"
+else fail "(e) parallel frame block differs"; frame_block "$RUN/store-e-a"; fi
+cs=$(grep -a "lies entirely inside the zone" "$RUN/a/log.pimpleFoam" | head -1)
+cp=$(grep -a "lies entirely inside the zone" "$c/log.pimpleFoam" | head -1)
+if [ -n "$cs" ] && [ "$cs" = "$cp" ]
+then pass "(e) parallel census == serial census ($cs)"
+else fail "(e) parallel census differs: serial '$cs' parallel '$cp'"; fi
+c=$(new_case e-c2 multi)
+write_fo "$c" "$RESIM_LIB" "cellZone        straddle1;" "$RUN/store-e-c2"
+run_par "$c"
+cs=$(grep -a -o "([0-9]* of [0-9]* window cells)" "$RUN/c2/log.pimpleFoam" | head -1)
+cp=$(grep -a -o "([0-9]* of [0-9]* window cells)" "$c/log.pimpleFoam" | head -1)
+if ! grep -a -q "^End" "$c/log.pimpleFoam" && [ -n "$cp" ] && [ "$cs" = "$cp" ]
+then pass "(e) parallel straddle refused with the serial counts"
+else fail "(e) parallel straddle: '$cp' vs serial '$cs'"; fi
+
+echo
+echo "multiMotionWindow: $nPass passed, $nFail failed"
+if [ "$nFail" -eq 0 ]; then echo "TESTCASE multiMotionWindow: PASS"; exit 0
+else echo "TESTCASE multiMotionWindow: FAIL"; exit 1; fi

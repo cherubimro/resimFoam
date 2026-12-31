@@ -43,8 +43,8 @@ so a placed file can always be traced back. Columns used by the plotters:
 `1 = y/H`, `2 = U/Uref`, `4 = u'/Uref`, `5 = v'/Uref`, `6 = u'v'/Uref²`.
 
 Quoted uncertainties (paper p. 291), applied as error bars by
-`plot-profiles.py`: ±0.05 Uref on ⟨u⟩, ⟨v⟩, u′, v′; 15–25 % on ⟨u′v′⟩ (the
-plotters use 20 %, the midpoint).
+`plot-profiles.py`: ±0.05 Uref on ⟨u⟩, ⟨v⟩, u′, v′; 15–25 % of the profile maximum on
+⟨u′v′⟩ (the plotters use 20 % of the maximum, the midpoint).
 
 ## Trias, Gorobets & Oliva 2015 — DNS
 
@@ -52,7 +52,7 @@ plotters use 20 %, the midpoint).
 > *Turbulent flow around a square cylinder at Reynolds number 22 000:
 > A DNS study*, **Computers & Fluids 123, 87–98.**
 
-Re = 22 000, 323 M cells, ≈ 0 % blockage, 67 shedding cycles of averaging.
+Re = 22 000, 323 M cells, blockage ≈ 1.9 % (cross-stream size 54 H), 67 shedding cycles of averaging.
 Column layout, with a `#` header line in each file:
 
 ```

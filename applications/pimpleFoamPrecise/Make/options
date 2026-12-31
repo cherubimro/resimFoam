@@ -1,5 +1,5 @@
-PETSC_DIR ?= /run/media/bu/16f51655-c32f-4840-aca9-e0e94b5bf6de/petsc-3.24.3
-PETSC_ARCH ?= arch-linux-c-opt-sysopenblas
+/* PETSC_DIR and PETSC_ARCH come from the environment (Allwmake builds this
+   part only when PETSC_DIR is set; see the PETSc notes there) */
 
 PETSC_MPI_INC ?= $(MPI_ARCH_PATH)/include
 
@@ -39,6 +39,8 @@ EXE_LIBS = \
     -latmosphericModels \
     -lregionFaModels \
     -lfiniteArea \
+    -L$(FOAM_USER_LIBBIN) \
+    -lresimFoam \
     -L$(FOAM_LIBBIN)/$(FOAM_MPI) \
     -lPstream \
     -L$(PETSC_DIR)/$(PETSC_ARCH)/lib \

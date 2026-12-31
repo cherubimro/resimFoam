@@ -19,8 +19,15 @@ Alin-Adrian Anton <alin.anton@upt.ro>
     resimCompare, resimQuantize, resimStatic and resimPotential utilities,
     and the squareCylinderFace validation campaign.
 
-    Commits in this repository also appear under the addresses
-    <alin.anton@cs.upt.ro> and <dr.bure@gmail.com>; they are the same person.
+    Added in version 1.2: the store codecs resimCodec3p, resimCodec2a and
+    resimCodec3n; the rotating and co-rotating window tools resimCorotCase,
+    resimRotorFrame and resimWindowPhi; resimOuterMap; the test utilities
+    resimCoarsenMesh, resimRimFaceCheck and resimRecipeTest; the opt-in
+    libraries resimRigidRotor and resimFastBC; the test cases
+    multiMotionWindow and corotWindowRefined.
+
+    Commits in this repository also appear under the address
+    <alin.anton@cs.upt.ro>; it is the same person.
 
 
 Code from other projects

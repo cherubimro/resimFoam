@@ -46,6 +46,24 @@ UEqn.relax();
 
 fvOptions.constrain(UEqn);
 
+// OPDUMP (2026-11-18): the operator dump of the first step(s), resimOpDump.H
+if (resimOpDump::on(runTime.timeIndex() - runTime.startTimeIndex()) && pimple.firstIter())
+{
+    const label ods = runTime.timeIndex() - runTime.startTimeIndex();
+    resimOpDump::geo(ods, 0, "U", U);
+    resimOpDump::geo(ods, 0, "U0", U.oldTime());
+    if (U.nOldTimes() >= 2) resimOpDump::geo(ods, 0, "U00", U.oldTime().oldTime());
+    resimOpDump::geo(ods, 0, "p", p);
+    resimOpDump::geo(ods, 0, "phi", phi);
+    { const volScalarField odNu(turbulence->nuEff()); resimOpDump::geo(ods, 0, "nuEff", odNu); }
+    { const volTensorField odG(fvc::grad(U)); resimOpDump::geo(ods, 0, "gradU", odG); }
+    { const fvVectorMatrix odM(fvm::ddt(U)); resimOpDump::matrix(ods, 0, "ddt", odM); }
+    { const fvVectorMatrix odM(fvm::div(phi, U)); resimOpDump::matrix(ods, 0, "div", odM); }
+    { const tmp<fvVectorMatrix> todM(turbulence->divDevReff(U)); resimOpDump::matrix(ods, 0, "lap", todM()); }
+    resimOpDump::matrix(ods, 0, "UEqn", static_cast<const fvVectorMatrix&>(UEqn));
+    { const volVectorField odGp(fvc::grad(p)); resimOpDump::geo(ods, 0, "gradp", odGp); }
+}
+
 // Kahan-summed fvc::grad(p) * V for direct solver paths.
 // Compensated summation eliminates FP accumulation order
 // dependence → identical grad(p) on serial / parallel / subset.
@@ -3855,4 +3873,10 @@ if (pimple.momentumPredictor())
         solve(UEqn == -fvc::grad(p));
     }
     fvOptions.correct(U);
+}
+
+// OPDUMP: after the momentum predictor
+if (resimOpDump::on(runTime.timeIndex() - runTime.startTimeIndex()) && pimple.firstIter())
+{
+    resimOpDump::geo(runTime.timeIndex() - runTime.startTimeIndex(), 0, "Upred", U);
 }

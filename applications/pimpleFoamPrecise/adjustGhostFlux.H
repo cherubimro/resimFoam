@@ -67,7 +67,16 @@ License
     const bool doAdjustGhostFlux = pimple.dict()
         .getOrDefault<bool>("adjustGhostFlux", false);
 
-    if (doAdjustGhostFlux && ghostCells.size() > 0)
+    // Fix (development line, 89241dd): the decision must be GLOBAL -- the
+    // reductions below are collective, and a rank without band cells skipping
+    // them (resimFoam v1.1: ghostCells.size() > 0, a local test) hangs the
+    // other ranks.  No numerical change, so no compatibility key.
+    if
+    (
+        doAdjustGhostFlux
+     && returnReduce(ghostCells.size(), sumOp<label>()) > 0
+     && !outerFlux.active()   // stage 54: the imposed outer flux needs no scaling
+    )
     {
         // OIF face IDs are stored in extractionMetadata. They're the faces
         // separating ghost cells from interior. Reconstructed here by

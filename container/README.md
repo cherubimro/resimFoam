@@ -14,6 +14,37 @@ statistically indistinguishable from v2512 (deltas at the 12th-17th
 significant digit); TSG mode-1 strict-0 exact 0.0 at **OMP=1**. The `.sif` is
 a build artifact (gitignored); the repo tracks only this recipe.
 
+**resimFoam 1.2 (2026-12-01).** The recipe unchanged, checked natively on its
+base image, `ubuntu:24.04`. Apptainer 1.5.5 cannot build there
+(no user namespace: `--fakeroot` and a root build both stop
+before `%post`), so the recipe's sections ran natively, as Apptainer runs
+them: the tree at `/opt/resimFoam` (`%files`), `%post` under `/bin/sh -e`
+(13 minutes on 8 cores: OpenFOAM 2606 from the apt repository, PETSc
+3.25.3 from source, `./Allwmake` with libsodium, the relocation into
+`FOAM_APPBIN` / `FOAM_LIBBIN`), then as another user (a different `$HOME`,
+as at run time) `%test` (passes) and `tests/Alltest -full` under
+`%environment` and `%runscript`: 13 of 13 jobs pass in 8 minutes. The apt
+repository still serves the release candidate (`2606.0~rc2-1`, build
+`_481094f-20260618`).
+
+**The 1.2 image (2026-12-04).** Built with `apptainer build --fakeroot` on a
+cluster node (Apptainer 1.5.3, 48 cores) from the tree of commit `f9a134c`:
+23 minutes, 919 MB, OpenFOAM `2606.0~rc2-1` inside. `apptainer test`
+passes, and `tests/Alltest -full` inside the image (with an empty home,
+see below) passes 13 of 13 jobs in 15 minutes, the encryption and all 37
+codec checks included. The first run had shown two problems, both fixed
+since: an old resimFoam build in the node's home shadowed the image's tools
+(see "A resimFoam build in your home shadows the image's"), and the
+`mode3-shell` test case could stop silently after its source run (a
+`ls | head` under `pipefail`, present since 1.1).
+
+**Strict-0 at production resolution in the 1.2 image (2026-12-06).** The
+`mode1-strict0` test case copied out of the image, `TEND=0.001` at dx=0.001
+(3.3 M cells), run with `apptainer run --home <empty dir>` on the same node
+(serial, OpenMP 1): **exact 0.0 on all 455,394 U values** and on p and nut
+(151,798 each), pair and chain gates, in 89 minutes with a peak of 11.2 GB
+— the same verdict as the July image.
+
 **Provenance note (RC2).** The openfoam.com apt repository currently resolves
 the `openfoam2606` metapackages to `2606.0~rc2-1` — a v2606
 **release-candidate** build (build string `_481094f-20260618`). The definition
@@ -81,10 +112,27 @@ on a 4-core workstation, verdict exact 0.0 on U/p/nut (pair + chain gates).
 `apptainer exec` bypasses it — every command below then dies immediately with
 `blockMesh not in PATH`.
 
+**A resimFoam build in your home shadows the image's.** Apptainer mounts your
+`$HOME`, and OpenFOAM's environment puts `~/OpenFOAM/<user>-v2606/platforms/
+.../bin` and `.../lib` ahead of the image's `FOAM_APPBIN` / `FOAM_LIBBIN`. If
+you ever built resimFoam (any version) for OpenFOAM 2606 on that machine, the
+image then runs *your* old tools and library, silently. Seen on 2026-12-04 on
+a cluster node holding a 1.1 build: 5 of 13 `tests/Alltest -full` jobs failed
+and the encryption looked compiled out; with an empty home they passed. Give
+the image an empty home, and check which tools it sees:
+
+```sh
+mkdir -p /tmp/rf-home
+apptainer run --home /tmp/rf-home --bind $PWD:/work --pwd /work resimFoam.sif \
+    bash -c 'which resimInit'    # must print /usr/lib/openfoam/openfoam2606/...
+```
+
+(`--no-home` works too, but then `$HOME` does not exist inside the image.)
+
 **Building from a tree you have worked in.** `%files` copies the build
 directory verbatim; there is no `.dockerignore` equivalent, and `%post` cleans
-up only *after* the copy. A development tree carrying `.claude/worktrees` (14 GB
-here) therefore fills `/tmp` and the build dies with `No space left on device`.
+up only *after* the copy. A development tree carrying tool state (worktrees of past feature
+branches, 14 GB here) therefore fills `/tmp` and the build dies with `No space left on device`.
 Build from a fresh clone, or point the scratch elsewhere:
 `export APPTAINER_TMPDIR=/some/big/disk`.
 
@@ -169,13 +217,30 @@ base image, same relocate-to-`FOAM_APPBIN` step. Build **from the repo root**
 `.sif`, build artifacts and testcase output):
 
 ```sh
-docker build -f container/Dockerfile -t resimfoam:2512 .
-docker run --rm resimfoam:2512 pimpleFoamPrecise -help
+docker build -f container/Dockerfile -t resimfoam:2606 .
+docker run --rm resimfoam:2606 pimpleFoamPrecise -help
 ```
 
-Status: **built and validated** (image `resimfoam:2512`, 2.65 GB). mode-1
-strict-0 passes inside it at OMP=1 and OMP=4 — exact 0.0, sequential MUMPS
-confirmed.
+Status: **built and validated** before 1.2 (image `resimfoam:2512`, 2.65 GB,
+when the base was `opencfd/openfoam-dev:2512`): mode-1 strict-0 passes inside
+it at OMP=1 and OMP=4 — exact 0.0, sequential MUMPS confirmed.
+
+**The 1.2 image (2026-12-05)** was built with rootless Podman 5.4.2 on a
+cluster node (`podman build -f container/Dockerfile -t resimfoam:2606 .`,
+the same command as `docker build`): 21 minutes, 3.26 GB, OpenFOAM
+`2606.0~rc2-1`. `tests/Alltest -full` inside it passes 13 of 13 jobs in 14
+minutes, the encryption and the 37 codec checks included. Two defects of the
+`Dockerfile`, both present in 1.1, were found and fixed on the way:
+
+- the `ENTRYPOINT` sourced OpenFOAM's `etc/bashrc` with the user's command
+  still in `"$@"`; the bashrc sources every argument that is an existing
+  file, so `docker run ... ./Allrun` ran `Allrun` twice (measured with a
+  counter: 2 runs with the 1.1 `ENTRYPOINT`, 1 with the fixed one). It now
+  stashes the arguments first, as the `.def`'s `%runscript` has done since
+  2026-08-03;
+- the image runs as root, and Open MPI's `mpirun` refuses root: every
+  parallel part of the tests stopped at once. The `Dockerfile` now sets
+  `OMPI_ALLOW_RUN_AS_ROOT=1` and `OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1`.
 
 Running a case (the image runs as root by default; use your uid to keep output
 yours):
@@ -185,7 +250,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
   -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
   -v "$PWD":/work -w /work/tutorials/squareCylinderFace/testcases/mode1-strict0 \
-  resimfoam:2512 bash -c 'COARSE=1 ./Allrun'
+  resimfoam:2606 bash -c 'COARSE=1 ./Allrun'
 ```
 
 Two docker-run notes: mount `/etc/passwd` + `/etc/group` read-only so your uid
@@ -200,6 +265,6 @@ Docker vs Apptainer: Docker needs a root daemon, which HPC compute nodes do not
 allow — so Docker is the **local-dev / CI / registry** artifact, and the `.sif`
 is what runs on the cluster. No need to maintain two images: build the Docker
 one and convert it, `apptainer build resimFoam.sif docker-daemon://resimfoam
-:2512` (or straight from a registry with `docker://`). Threading (two knobs,
+:2606` (or straight from a registry with `docker://`). Threading (two knobs,
 `OMP_NUM_THREADS` + `OPENBLAS_NUM_THREADS`, both default 1) is set in the
 `Dockerfile`'s `ENV` exactly as in the `.def`'s `%environment`.

@@ -1,0 +1,14 @@
+EXE_INC = \
+    -I../common \
+    -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude \
+    -I$(LIB_SRC)/fvOptions/lnInclude \
+    -I../../../src/resimFoam/lnInclude \
+    -I../../../applications/pimpleFoamPrecise
+
+EXE_LIBS = \
+    -lfiniteVolume \
+    -lmeshTools \
+    -lfvOptions \
+    -L$(FOAM_USER_LIBBIN) \
+    -lresimFoam

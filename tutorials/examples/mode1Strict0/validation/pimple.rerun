@@ -1,0 +1,28 @@
+// PIMPLE dictionary for the mode-1 congruent SOURCE RE-RUN member.
+// Branch-1 (subset-identical assembly/ghost handling/write-backs) with the
+// solves swapped to the reduced subset-size MUMPS systems (g3Congruent), so
+// the factorization trees match the subset bitwise; the exterior advances
+// iteratively and the ROI is re-imposed.  Needs the ghostCells cellZone in
+// constant/polyMesh (written by resimCompare -writeSourceZone) and the store
+// copied to constant/boundaryData.  Spliced into
+// validation/rerun/system/fvSolution by Allrun.
+PIMPLE
+{
+    nCorrectors       2;
+    nOuterCorrectors  3;
+    pRefPoint         (0.225 0 0.195);
+    pRefValue         0;
+
+    ghostPerIterationDir "../../resimulation/subset/constant/boundaryData/ghostCells";
+
+    krylovGhostExtract false;
+    krylovDIC          false;
+    krylovDILU         false;
+    canonicalAssembly  false;
+    directSolver       true;
+    restoreNonSubset   true;
+    sourceGhostDirichlet true;
+    g3FluxReset        true;
+    perIterationGhost  false;
+    g3Congruent        true;
+}

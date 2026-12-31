@@ -686,7 +686,68 @@ void Foam::fv::ResimBandConstraint<Type>::constrain
             cellValues[i] = w * srcVal + (1.0 - w) * psi[cells_[i]];
         }
 
-        eqn.setValues(cells_, cellValues);
+        // v1.2 (PIMPLE bandSoftPressure <lambda>, default 0 = the
+        // hard pin of resimFoam v1.1): the band pressure is held by a
+        // penalty instead of eliminated rows.  The row of a band cell keeps
+        // its off-diagonal coefficients and gets (1 + lambda) times its
+        // diagonal and lambda*diag*value in the source: lambda -> infinity
+        // is the hard pin, lambda = 0 a free cell.  Only for the field p.
+        scalar softLambda = 0;
+        if
+        (
+            fieldName == "p"
+         && !mesh_.time().controlDict().getOrDefault<Switch>("resimLegacy", false)
+         && mesh_.solutionDict().found("PIMPLE")
+        )
+        {
+            softLambda = mesh_.solutionDict().subDict("PIMPLE")
+                .getOrDefault<scalar>("bandSoftPressure", 0);
+        }
+        if (softLambda > 0)
+        {
+            // With the sponge on, the sponge weight w of the cell sets the
+            // strength: lambda*w/(1 - w) (w = 1, the outermost layer: hard
+            // pin as before; smaller w towards the interior: softer), and
+            // the target is the stored value itself, not the blend with the
+            // current field that the hard pin uses.
+            scalarField& Dsoft = eqn.diag();
+            Field<Type>& Ssoft = eqn.source();
+            const Field<Type>& psiSoft = eqn.psi().primitiveField();
+            DynamicList<label> hardCells;
+            DynamicList<Type> hardValues;
+            forAll(cells_, i)
+            {
+                const label c = cells_[i];
+                const scalar w = spongeWeight_[i];
+                scalar lam = softLambda;
+                Type target = cellValues[i];
+                if (sponge_)
+                {
+                    if (w > 1 - 1e-6)
+                    {
+                        hardCells.append(c);
+                        hardValues.append(cellValues[i]);
+                        continue;
+                    }
+                    lam = softLambda*w/(1 - w);
+                    if (w > SMALL)
+                    {
+                        target = (cellValues[i] - (1.0 - w)*psiSoft[c])/w;
+                    }
+                }
+                const scalar l = lam*Dsoft[c];
+                Dsoft[c] += l;
+                Ssoft[c] += l*target;
+            }
+            if (hardCells.size())
+            {
+                eqn.setValues(labelList(hardCells), List<Type>(hardValues));
+            }
+        }
+        else
+        {
+            eqn.setValues(cells_, cellValues);
+        }
 
         // Strict-0: normalize the Dirichlet rows so the solve returns the
         // pinned value exactly ((diag*v)/diag costs 1 ULP through a diag
@@ -724,7 +785,68 @@ void Foam::fv::ResimBandConstraint<Type>::constrain
             cellValues[i] = w * ghostValues[i] + (1.0 - w) * psi[cells_[i]];
         }
 
-        eqn.setValues(cells_, cellValues);
+        // v1.2 (PIMPLE bandSoftPressure <lambda>, default 0 = the
+        // hard pin of resimFoam v1.1): the band pressure is held by a
+        // penalty instead of eliminated rows.  The row of a band cell keeps
+        // its off-diagonal coefficients and gets (1 + lambda) times its
+        // diagonal and lambda*diag*value in the source: lambda -> infinity
+        // is the hard pin, lambda = 0 a free cell.  Only for the field p.
+        scalar softLambda = 0;
+        if
+        (
+            fieldName == "p"
+         && !mesh_.time().controlDict().getOrDefault<Switch>("resimLegacy", false)
+         && mesh_.solutionDict().found("PIMPLE")
+        )
+        {
+            softLambda = mesh_.solutionDict().subDict("PIMPLE")
+                .getOrDefault<scalar>("bandSoftPressure", 0);
+        }
+        if (softLambda > 0)
+        {
+            // With the sponge on, the sponge weight w of the cell sets the
+            // strength: lambda*w/(1 - w) (w = 1, the outermost layer: hard
+            // pin as before; smaller w towards the interior: softer), and
+            // the target is the stored value itself, not the blend with the
+            // current field that the hard pin uses.
+            scalarField& Dsoft = eqn.diag();
+            Field<Type>& Ssoft = eqn.source();
+            const Field<Type>& psiSoft = eqn.psi().primitiveField();
+            DynamicList<label> hardCells;
+            DynamicList<Type> hardValues;
+            forAll(cells_, i)
+            {
+                const label c = cells_[i];
+                const scalar w = spongeWeight_[i];
+                scalar lam = softLambda;
+                Type target = cellValues[i];
+                if (sponge_)
+                {
+                    if (w > 1 - 1e-6)
+                    {
+                        hardCells.append(c);
+                        hardValues.append(cellValues[i]);
+                        continue;
+                    }
+                    lam = softLambda*w/(1 - w);
+                    if (w > SMALL)
+                    {
+                        target = (cellValues[i] - (1.0 - w)*psiSoft[c])/w;
+                    }
+                }
+                const scalar l = lam*Dsoft[c];
+                Dsoft[c] += l;
+                Ssoft[c] += l*target;
+            }
+            if (hardCells.size())
+            {
+                eqn.setValues(labelList(hardCells), List<Type>(hardValues));
+            }
+        }
+        else
+        {
+            eqn.setValues(cells_, cellValues);
+        }
 
         // Strict-0 Dirichlet-row normalization (see above).
         if (unitDiagDirichlet_ && !sponge_)

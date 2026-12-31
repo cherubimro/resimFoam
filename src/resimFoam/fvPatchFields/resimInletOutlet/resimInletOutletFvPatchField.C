@@ -37,6 +37,7 @@ License
 #include "surfaceFields.H"
 #include "boundBox.H"
 #include "resimMetadataString.H"
+#include "resimLegacy.H"
 #include <type_traits>
 
 // * * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * //
@@ -235,15 +236,43 @@ void Foam::resimInletOutletFvPatchField<Type>::checkTable()
     label i1 = -1;
     label i2 = -1;
 
+    // End-of-window float tolerance (half a replay step): the solver's
+    // ACCUMULATED time can exceed the parsed last sample time by one ulp
+    // ("0.0006 > 0.0006"), which used to kill the final frame of the window.
+    // Within the window the tolerance is inert (frame spacing >= deltaT).
+    // v1.2: inside the table the fraction is controlDict resimEndTol (default 0.5; 0 with
+    // resimLegacy true = the v1.1 search, bit for bit)
+    const scalar endTol =
+        resimLegacy::endTolFraction(this->db().time())
+       *this->db().time().deltaTValue();
+
     for (label i = 0; i < sampleTimes_.size(); ++i)
     {
-        if (sampleTimes_[i].value() <= currentTime)
+        if (sampleTimes_[i].value() <= currentTime + endTol)
         {
             i1 = i;
         }
-        if (sampleTimes_[i].value() >= currentTime && i2 < 0)
+        if (sampleTimes_[i].value() >= currentTime - endTol && i2 < 0)
         {
             i2 = i;
+        }
+    }
+
+    // v1.2 (2026-12-08): the ends of the table take the half-step tolerance of
+    // resimInternalFace in every mode, resimLegacy included: the accumulated
+    // time a hair past the last frame (or before the first) reads that frame
+    // instead of stopping the run on its final step (the 12 s square-cylinder
+    // replays to 34.0401 stopped on step 15 000).  Inside the table nothing
+    // changes; with resimLegacy the v1.1 search above stays bit for bit.
+    {
+        const scalar tol = 0.5*this->db().time().deltaTValue();
+        if (i2 < 0 && currentTime - sampleTimes_.last().value() <= tol)
+        {
+            i2 = sampleTimes_.size() - 1;
+        }
+        if (i1 < 0 && sampleTimes_.first().value() - currentTime <= tol)
+        {
+            i1 = 0;
         }
     }
 

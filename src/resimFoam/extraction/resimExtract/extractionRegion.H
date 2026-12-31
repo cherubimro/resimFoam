@@ -24,7 +24,8 @@ License
     along with resimFoam.  If not, see <http://www.gnu.org/licenses/>.
 
 Description
-    Lightweight extraction region descriptor for cell selection (box or cylinder).
+    Lightweight extraction region descriptor for cell selection (box, cylinder,
+    planes or cellZone).
 
 \*---------------------------------------------------------------------------*/
 
@@ -33,6 +34,9 @@ Description
 
 #include "boundBox.H"
 #include "word.H"
+#include "List.H"
+#include "point.H"
+#include "error.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -45,11 +49,21 @@ namespace Foam
 
 struct extractionRegion
 {
-    enum Type { BOX, CYLINDER };
+    enum Type { BOX, CYLINDER, CELLZONE, PLANES };
 
     Type type;
     point p1, p2;      // box: min/max corners. cylinder: axis endpoints
     scalar radius;     // cylinder only
+    word zoneName;     // cellZone only: selection by a mesh cellZone (topoSet)
+
+    // planes only (v1.2): the window is the intersection of half-spaces.
+    // Every plane is given by a point on it and its normal pointing OUT of
+    // the window; a point is inside when (pt - point) & normal <= 0 for all.
+    // One plane: everything on one side of it; two: a slab or a wedge; ...
+    // six: a box (any orientation).  The source's own boundary closes the
+    // window where no plane does.
+    List<point> planePoints;
+    List<vector> planeNormals;
 
     // Computed for cylinder
     vector axis;       // p2 - p1 (unnormalized)
@@ -76,9 +90,24 @@ struct extractionRegion
 
     bool contains(const point& pt) const
     {
+        if (type == CELLZONE)
+        {
+            FatalErrorInFunction
+                << "contains() is undefined for a cellZone region "
+                << "(selection is by zone membership, not geometry)"
+                << abort(FatalError);
+        }
         if (type == BOX)
         {
             return boundBox(p1, p2).contains(pt);
+        }
+        if (type == PLANES)
+        {
+            forAll(planePoints, k)
+            {
+                if (((pt - planePoints[k]) & planeNormals[k]) > 1e-12) return false;
+            }
+            return true;
         }
         // Cylinder: project onto axis, check axial + radial bounds
         vector d = pt - p1;
@@ -90,12 +119,28 @@ struct extractionRegion
 
     point centre() const
     {
+        if (type == PLANES)
+        {
+            FatalErrorInFunction
+                << "centre() is undefined for a region given by planes "
+                << "(it may be unbounded); use the centroid of its cells"
+                << abort(FatalError);
+        }
+        if (type == CELLZONE)
+        {
+            FatalErrorInFunction
+                << "centre() is undefined for a cellZone region; "
+                << "compute the zone centroid from the mesh instead"
+                << abort(FatalError);
+        }
         return 0.5 * (p1 + p2);
     }
 
     word typeName() const
     {
-        return (type == BOX) ? "box" : "cylinder";
+        return (type == BOX) ? "box"
+             : (type == CYLINDER) ? "cylinder"
+             : (type == PLANES) ? "planes" : "cellZone";
     }
 };
 

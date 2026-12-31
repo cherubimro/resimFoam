@@ -35,8 +35,13 @@ License
 #include "pTraits.H"
 #include "volFields.H"
 #include "surfaceFields.H"
+#include "uniformDimensionedFields.H"
+#include "fvcMeshPhi.H"
 #include "primitivePatchInterpolation.H"
 #include "resimMetadataString.H"
+#include "resimLegacy.H"
+#include "Pstream.H"
+#include "HashSet.H"
 #include <type_traits>
 
 // * * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * //
@@ -151,10 +156,26 @@ Foam::resimValueFvPatchField<Type>::readFieldDataNamed
         Field<Type> data(is);
 
         // Check if spatial interpolation is needed
-        if (data.size() != this->patch().size())
+        if
+    (
+        data.size() != this->patch().size()
+        // (several processes: every process takes this branch, so that the
+        //  collective parts of the recipe run on all of them, also on one
+        //  that happens to hold the whole patch)
+     || (Pstream::parRun() && !resimLegacy::on(this->db().time()))
+    )
         {
             // Initialize spatial interpolation if not done
             initSpatialInterpolation();
+            if (faceRecipe_.use())
+            {
+                // v1.2: the surface recipe (a rotating or co-rotating window)
+                return faceRecipe_.interpolate(data)();
+            }
+            if (data.size() == this->patch().size())
+            {
+                return data;
+            }
 
             if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
             {
@@ -181,10 +202,26 @@ Foam::resimValueFvPatchField<Type>::readFieldDataNamed
     Field<Type> data(is);
 
     // Check if spatial interpolation is needed
-    if (data.size() != this->patch().size())
+    if
+    (
+        data.size() != this->patch().size()
+        // (several processes: every process takes this branch, so that the
+        //  collective parts of the recipe run on all of them, also on one
+        //  that happens to hold the whole patch)
+     || (Pstream::parRun() && !resimLegacy::on(this->db().time()))
+    )
     {
         // Initialize spatial interpolation if not done
         initSpatialInterpolation();
+        if (faceRecipe_.use())
+        {
+            // v1.2: the surface recipe (a rotating or co-rotating window)
+            return faceRecipe_.interpolate(data)();
+        }
+        if (data.size() == this->patch().size())
+        {
+            return data;
+        }
 
         if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
         {
@@ -265,9 +302,25 @@ Foam::resimValueFvPatchField<Type>::readTensorFieldNamed
         data = tensorField(is);
     }
 
-    if (data.size() != this->patch().size())
+    if
+    (
+        data.size() != this->patch().size()
+        // (several processes: every process takes this branch, so that the
+        //  collective parts of the recipe run on all of them, also on one
+        //  that happens to hold the whole patch)
+     || (Pstream::parRun() && !resimLegacy::on(this->db().time()))
+    )
     {
         initSpatialInterpolation();
+        if (faceRecipe_.use())
+        {
+            // v1.2: the surface recipe (a rotating or co-rotating window)
+            return faceRecipe_.interpolate(data)();
+        }
+        if (data.size() == this->patch().size())
+        {
+            return data;
+        }
         if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
         {
             return spatialInterpPtr_->interpolate(data)();
@@ -328,6 +381,22 @@ Foam::resimValueFvPatchField<Type>::readRefGrad
 
 
 template<class Type>
+bool Foam::resimValueFvPatchField<Type>::defaultOutflowMemory
+(
+    const Time& runTime
+)
+{
+    // v1.2: variant C (no memory) for the velocity; the v1.1 rule for
+    // scalars and for everything with controlDict resimLegacy true
+    if (resimLegacy::on(runTime))
+    {
+        return true;
+    }
+    return !std::is_same_v<Type, vector>;
+}
+
+
+template<class Type>
 void Foam::resimValueFvPatchField<Type>::checkTable()
 {
     if (sampleTimes_.empty())
@@ -349,15 +418,47 @@ void Foam::resimValueFvPatchField<Type>::checkTable()
     label i1 = -1;
     label i2 = -1;
 
+    // End-of-window float tolerance (half a replay step): the solver's
+    // ACCUMULATED time can exceed the parsed last sample time by one ulp
+    // ("0.0006 > 0.0006"), which used to kill the final frame of the window.
+    // Within the window the tolerance is inert (frame spacing >= deltaT).
+    // v1.2: inside the table the fraction is controlDict resimEndTol (default 0.5); with
+    // resimLegacy true it is 0, the v1.1 search (x + 0 == x: bit for bit
+    // the v1.1 comparisons).  When the current time falls on a frame, v1.1
+    // may interpolate between the previous frame and this one with a weight
+    // within rounding of 1, where the tolerance reads the frame exactly: a
+    // rounding-level difference that the flow amplifies.
+    const scalar endTol =
+        resimLegacy::endTolFraction(this->db().time())
+       *this->db().time().deltaTValue();
+
     for (label i = 0; i < sampleTimes_.size(); ++i)
     {
-        if (sampleTimes_[i].value() <= currentTime)
+        if (sampleTimes_[i].value() <= currentTime + endTol)
         {
             i1 = i;
         }
-        if (sampleTimes_[i].value() >= currentTime && i2 < 0)
+        if (sampleTimes_[i].value() >= currentTime - endTol && i2 < 0)
         {
             i2 = i;
+        }
+    }
+
+    // v1.2 (2026-12-08): the ends of the table take the half-step tolerance of
+    // resimInternalFace in every mode, resimLegacy included: the accumulated
+    // time a hair past the last frame (or before the first) reads that frame
+    // instead of stopping the run on its final step (the 12 s square-cylinder
+    // replays to 34.0401 stopped on step 15 000).  Inside the table nothing
+    // changes; with resimLegacy the v1.1 search above stays bit for bit.
+    {
+        const scalar tol = 0.5*this->db().time().deltaTValue();
+        if (i2 < 0 && currentTime - sampleTimes_.last().value() <= tol)
+        {
+            i2 = sampleTimes_.size() - 1;
+        }
+        if (i1 < 0 && sampleTimes_.first().value() - currentTime <= tol)
+        {
+            i1 = 0;
         }
     }
 
@@ -653,6 +754,22 @@ void Foam::resimValueFvPatchField<Type>::initSpatialInterpolation() const
 
     spatialInterpInitialized_ = true;
 
+    // v1.2: a window that rotates or co-rotates (or spatialRecipe
+    // surface): the surface recipe on the store's points turned to the
+    // window position; a fixed window and resimLegacy: the v1.1 class below
+    if
+    (
+        faceRecipe_.init
+        (
+            this->patch(),
+            this->db().time().globalPath()/dataDir_/this->patch().name(),
+            "resimValue"
+        )
+    )
+    {
+        return;
+    }
+
     // Read source points from boundaryData/<patchName>/points
     const fileName pointsPath
     (
@@ -772,7 +889,13 @@ void Foam::resimValueFvPatchField<Type>::initSpatialInterpolation() const
     // Create spatial interpolation
     spatialInterpPtr_.reset
     (
-        new spatialInterpolation2D(srcPoints, tgtPoints, boundingBox_)
+        new spatialInterpolation2D
+        (
+            srcPoints,
+            tgtPoints,
+            boundingBox_,
+            resimLegacy::on(this->db().time())   // the v1.1 search radius
+        )
     );
 
     // Report interpolation mode
@@ -875,6 +998,9 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     spongeOutflowWeight_(1.0),
     spongeTransitionWidth_(0.1),
     phiName_("phi"),
+    relativeFlux_(false),
+    relativeFluxStateAware_(false),
+    outflowMemory_(true),
     advLInf_(GREAT),
     advLInflow_(GREAT),
     advUInflow_(1.0),
@@ -947,6 +1073,12 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     spongeOutflowWeight_(dict.getOrDefault<scalar>("spongeOutflowWeight", 1.0)),
     spongeTransitionWidth_(dict.getOrDefault<scalar>("spongeTransitionWidth", 0.1)),
     phiName_(dict.getOrDefault<word>("phi", "phi")),
+    relativeFlux_(dict.getOrDefault("relativeFlux", false)),
+    relativeFluxStateAware_(dict.getOrDefault("relativeFluxStateAware", false)),
+    outflowMemory_
+    (
+        dict.getOrDefault("outflowMemory", defaultOutflowMemory(iF.time()))
+    ),
     advLInf_(dict.get<scalar>("lInf")),
     advLInflow_(dict.getOrDefault<scalar>("lInflow", GREAT)),
     advUInflow_(dict.getOrDefault<scalar>("UInflow", 1.0)),
@@ -1015,7 +1147,8 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     metadataValidated_(false),
     spatialInterpPtr_(nullptr),
     boundingBox_(),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(dict, pTraits<Type>::nComponents == 1)
 {
     // Parse time interpolation scheme
     const word schemeStr = dict.getOrDefault<word>("timeInterpolationScheme", "linear");
@@ -1071,6 +1204,9 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     spongeOutflowWeight_(ptf.spongeOutflowWeight_),
     spongeTransitionWidth_(ptf.spongeTransitionWidth_),
     phiName_(ptf.phiName_),
+    relativeFlux_(ptf.relativeFlux_),
+    relativeFluxStateAware_(ptf.relativeFluxStateAware_),
+    outflowMemory_(ptf.outflowMemory_),
     advLInf_(ptf.advLInf_),
     advLInflow_(ptf.advLInflow_),
     advUInflow_(ptf.advUInflow_),
@@ -1118,7 +1254,8 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(nullptr),
     boundingBox_(),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_)
 {}
 
 
@@ -1142,6 +1279,9 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     spongeOutflowWeight_(ptf.spongeOutflowWeight_),
     spongeTransitionWidth_(ptf.spongeTransitionWidth_),
     phiName_(ptf.phiName_),
+    relativeFlux_(ptf.relativeFlux_),
+    relativeFluxStateAware_(ptf.relativeFluxStateAware_),
+    outflowMemory_(ptf.outflowMemory_),
     advLInf_(ptf.advLInf_),
     advLInflow_(ptf.advLInflow_),
     advUInflow_(ptf.advUInflow_),
@@ -1189,7 +1329,8 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(nullptr),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_)
 {}
 
 
@@ -1213,6 +1354,9 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     spongeOutflowWeight_(ptf.spongeOutflowWeight_),
     spongeTransitionWidth_(ptf.spongeTransitionWidth_),
     phiName_(ptf.phiName_),
+    relativeFlux_(ptf.relativeFlux_),
+    relativeFluxStateAware_(ptf.relativeFluxStateAware_),
+    outflowMemory_(ptf.outflowMemory_),
     advLInf_(ptf.advLInf_),
     advLInflow_(ptf.advLInflow_),
     advUInflow_(ptf.advUInflow_),
@@ -1260,7 +1404,8 @@ Foam::resimValueFvPatchField<Type>::resimValueFvPatchField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(nullptr),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_)
 {}
 
 
@@ -1437,9 +1582,67 @@ void Foam::resimValueFvPatchField<Type>::updateCoeffs()
     // relaxing toward the source value with length scale lInf
     // (discretization mirrors OpenFOAM's advectiveFvPatchField).
     {
-        const auto& phip =
+        scalarField phip
+        (
             this->patch().template
-            lookupPatchField<surfaceScalarField>(phiName_);
+            lookupPatchField<surfaceScalarField>(phiName_)
+        );
+        // stage 38: on a moving mesh the flux relative to the moving faces
+        // (phi - fvc::meshPhi(U)): phi is absolute when U's conditions are
+        // evaluated after the pressure solve (before makeRelative)
+        bool phiAbsolute = true;
+        if (relativeFluxStateAware_)
+        {
+            const auto* fa = this->db().template findObject<uniformDimensionedScalarField>("resimPhiAbsolute");
+            phiAbsolute = fa && fa->value() > 0.5;
+        }
+        if (relativeFlux_ && phiAbsolute && this->patch().boundaryMesh().mesh().moving())
+        {
+            const volVectorField& Uf =
+                this->db().objectRegistry::template lookupObject<volVectorField>("U");
+            phip -= fvc::meshPhi(Uf)().boundaryField()[this->patch().index()];
+        }
+        else if
+        (
+            relativeFlux_ && phiAbsolute
+         && this->db().objectRegistry::template foundObject<surfaceScalarField>("corotMeshPhi")
+         && this->db().objectRegistry::template foundObject<surfaceScalarField>("corotMeshPhi_0")
+        )
+        {
+            // v1.2: the CO-ROTATING window (corotFrame, variant A; a static
+            // mesh).  The entrainment flux of the frame plays the mesh flux of
+            // the kinematic twin: the ddt scheme's combination, as
+            // corotFrame::meshPhi and corotWallVelocity form it.  (Until v1.2
+            // the rule needed mesh.moving() and was silently without effect on
+            // the co-rotating window.)
+            const fvMesh& fmesh = this->patch().boundaryMesh().mesh();
+            const surfaceScalarField& E =
+                this->db().objectRegistry::template lookupObject<surfaceScalarField>("corotMeshPhi");
+            const surfaceScalarField& E0 =
+                this->db().objectRegistry::template lookupObject<surfaceScalarField>("corotMeshPhi_0");
+            const volVectorField& Uv =
+                this->db().objectRegistry::template lookupObject<volVectorField>("U");
+            const label patchID = this->patch().index();
+            word ddtName;
+            {
+                ITstream& is = fmesh.ddtScheme("ddt(" + Uv.name() + ')');
+                is >> ddtName;
+            }
+            if (ddtName == "backward")
+            {
+                const scalar dT = this->db().time().deltaTValue();
+                const scalar dT0 =
+                    (Uv.nOldTimes() < 2) ? GREAT : this->db().time().deltaT0Value();
+                const scalar c000 = dT/(dT + dT0);
+                const scalar cn0 = 1 + c000;
+                phip -= cn0*E.boundaryField()[patchID] - c000*E0.boundaryField()[patchID];
+            }
+            else
+            {
+                // Euler (corotFrame refuses other schemes)
+                phip -= E.boundaryField()[patchID];
+            }
+        }
 
         const scalarField wSpd(Foam::max(phip/this->patch().magSf(), scalar(0)));
         const scalar deltaT = this->db().time().deltaTValue();
@@ -1462,6 +1665,24 @@ void Foam::resimValueFvPatchField<Type>::updateCoeffs()
 
         Field<Type>& refV = this->refValue();
         scalarField& vf = this->valueFraction();
+
+        // v1.2: say once per field and patch which outflow rule is active
+        {
+            static HashSet<word> reported;
+            const word key(this->internalField().name() + '@' + this->patch().name());
+            if (reported.insert(key))
+            {
+                Info<< "resimValue " << this->internalField().name() << " on "
+                    << this->patch().name() << ": outflow faces "
+                    << (
+                           outflowMemory_
+                         ? "with the memory of their old values (the resimFoam v1.1 rule; outflowMemory true)"
+                         : "without memory (variant C: own cell + stored gradient; outflowMemory false)"
+                       )
+                    << (resimLegacy::on(this->db().time()) ? "; controlDict resimLegacy true" : "")
+                    << endl;
+            }
+        }
 
         // Option A (mode-3.5): inject source wall-normal velocity gradient
         // as the mixed-BC refGrad. When useRefGrad_ is false (default),
@@ -1556,9 +1777,21 @@ void Foam::resimValueFvPatchField<Type>::updateCoeffs()
         // right after a restart oldTime().oldTime() degenerates and the
         // backward coefficients would integrate corrupted history.
         // Use the Euler branch for such steps.
+        // Fix (development line, 89241dd): resimFoam v1.1 compared the ADDRESSES
+        // of the two levels, which always differ (oldTime() creates a missing
+        // level as a new object), so the guard never fired.  A level created
+        // on demand is a copy carrying the same timeIndex as the level it was
+        // copied from, while stored history has distinct time indices.
+        // controlDict resimLegacy true: the v1.1 test.  (Only the outflow
+        // rule with memory uses the old levels; variant C does not.)
+        const bool legacyGuard = resimLegacy::on(this->db().time());
         const bool useBackward =
             isBackward
-         && (&fld.oldTime().oldTime() != &fld.oldTime());
+         && (
+                legacyGuard
+              ? (&fld.oldTime().oldTime() != &fld.oldTime())
+              : (fld.oldTime().oldTime().timeIndex() != fld.oldTime().timeIndex())
+            );
 
         const Field<Type>& fldOldOld =
             useBackward
@@ -1582,6 +1815,14 @@ void Foam::resimValueFvPatchField<Type>::updateCoeffs()
                 // term is irrelevant (already full source value)
                 refV[facei] = srcValues[facei];
                 vf[facei] = 1.0;
+            }
+            else if (!outflowMemory_)
+            {
+                // variant C (outflowMemory false): the outflow face without
+                // the memory of its own old values -- the own cell plus the
+                // stored gradient (refGrad) over the face distance
+                refV[facei] = srcValues[facei];
+                vf[facei] = 0.0;
             }
             else if (useBackward)
             {
@@ -1672,6 +1913,7 @@ void Foam::resimValueFvPatchField<Type>::write(Ostream& os) const
     mixedFvPatchField<Type>::write(os);
 
     os.writeEntry("dataDir", dataDir_);
+    faceRecipe_.write(os);
 
     if (fieldTableName_ != this->internalField().name())
     {
@@ -1746,6 +1988,21 @@ void Foam::resimValueFvPatchField<Type>::write(Ostream& os) const
         os.writeEntry("UInflow", advUInflow_);
     }
     os.writeEntry("phi", phiName_);
+    if (relativeFlux_)
+    {
+        os.writeEntry("relativeFlux", relativeFlux_);
+    }
+    if (relativeFluxStateAware_)
+    {
+        os.writeEntry("relativeFluxStateAware", relativeFluxStateAware_);
+    }
+    // written when it differs from the default a reader of this file would
+    // take (so that a restart keeps the rule; a v1.1-compatible run writes
+    // the v1.1 entries unchanged)
+    if (outflowMemory_ != defaultOutflowMemory(this->db().time()))
+    {
+        os.writeEntry("outflowMemory", outflowMemory_);
+    }
 
     if (spongeInflowWeight_ < 1.0 || spongeOutflowWeight_ < 1.0)
     {

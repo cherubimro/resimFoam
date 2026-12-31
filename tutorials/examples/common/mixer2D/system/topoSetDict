@@ -1,0 +1,53 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      topoSetDict;
+}
+
+// Mesh (scale 0.1): hub r=0.02, rotor zone (from blockMesh) r<0.06 with
+// the AMI at r=0.06, baffle tips at 0.07, tank wall R=0.1; dr=0.0025,
+// 2D slab z in [0, 0.01].
+actions
+(
+    // Second moving zone (the "guide vanes"): ring 0.06<r<0.068, x>0 half
+    { name baffleRingCells; type cellSet; action new;
+      source cylinderToCell; p1 (0 0 -1); p2 (0 0 1); radius 0.068; }
+    { name baffleRingCells; type cellSet; action delete;
+      source cylinderToCell; p1 (0 0 -1); p2 (0 0 1); radius 0.06; }
+    { name baffleRingCells; type cellSet; action delete;
+      source boxToCell; box (-2 -2 -2) (0 2 2); }
+    { name baffleRing; type cellZoneSet; action new;
+      source setToCellZone; set baffleRingCells; }
+
+    // (a) window entirely inside the rotor: r in [0.031, 0.045] around (0.038,0)
+    { name rotorWinCells; type cellSet; action new;
+      source cylinderToCell; p1 (0.038 0 -1); p2 (0.038 0 1); radius 0.007; }
+    { name rotorWin; type cellZoneSet; action new;
+      source setToCellZone; set rotorWinCells; }
+
+    // (c1) window across the AMI on the x>0 side: rotor + baffleRing
+    { name straddle2Cells; type cellSet; action new;
+      source cylinderToCell; p1 (0.06 0 -1); p2 (0.06 0 1); radius 0.008; }
+    { name straddle2; type cellZoneSet; action new;
+      source setToCellZone; set straddle2Cells; }
+
+    // (c2) window across the AMI on the x<0 side: rotor + static stator
+    { name straddle1Cells; type cellSet; action new;
+      source cylinderToCell; p1 (-0.06 0 -1); p2 (-0.06 0 1); radius 0.008; }
+    { name straddle1; type cellZoneSet; action new;
+      source setToCellZone; set straddle1Cells; }
+
+    // (c3) window inside baffleRing (one radial cell layer, r~0.064, 3
+    //      cells around y=0, x>0) whose 3-layer ghost band enters the
+    //      static stator beyond r=0.068
+    { name bandLeaveCells; type cellSet; action new;
+      source cylinderToCell; p1 (0 0 -1); p2 (0 0 1); radius 0.065; }
+    { name bandLeaveCells; type cellSet; action delete;
+      source cylinderToCell; p1 (0 0 -1); p2 (0 0 1); radius 0.062; }
+    { name bandLeaveCells; type cellSet; action subset;
+      source boxToCell; box (0.055 -0.006 -1) (1 0.006 1); }
+    { name bandLeave; type cellZoneSet; action new;
+      source setToCellZone; set bandLeaveCells; }
+);

@@ -38,7 +38,7 @@ resimFoam/
 │   │   └── resimPressure/             coupled p BC (from stwCoupledPressure)
 │   ├── fvOptions/
 │   │   └── resimBandConstraint/       scalar+vector (from ghostCellConstraint)
-│   └── interpolation/                 Catmull-Rom centripetal time interp
+│   └── interpolation/                 Catmull-Rom time interp
 ├── applications/
 │   ├── resimInit/                     subset-case builder (from stwInitCase)
 │   └── resimCheck/                    store linter (NEW, small)

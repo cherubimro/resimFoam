@@ -6,7 +6,7 @@
 #------------------------------------------------------------------------------
 # Validate the sodiumCrypto sealed-box store encryption (libsodium).  Needs
 # libresimFoam + resimCryptoTest built with FOAM_USE_SODIUM=1 (libsodium-dev).
-#   sh tools/validate-crypto.sh          # exits 0 iff both gates pass
+#   sh tests/validate-crypto.sh          # exits 0 iff both gates pass
 #------------------------------------------------------------------------------
 set -u
 command -v resimCryptoTest >/dev/null 2>&1 || {

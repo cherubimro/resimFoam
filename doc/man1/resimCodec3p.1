@@ -1,0 +1,103 @@
+.TH "RESIMCODEC3P" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.SH "NAME"
+resimCodec3p \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
+.SH "SYNOPSIS"
+\fBresimCodec3p\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Mode 3+ codec of the rim face table (hierarchical block float, 8-bit log
+scales, rANS, net-flux correction).
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-decode\fR
+decode into -out
+.TP
+\fB\-deltaT\fR \fIdt\fR
+solver time step (default: the deltaT of the store's extractionMetadata; 0.0008
+when it has none)
+.TP
+\fB\-encode\fR
+encode the knot frames (writes R3P sidecars and R3P.meta)
+.TP
+\fB\-fluxCorrection\fR
+-encode: force the net-flux correction of the decoded U (default: on for a
+store at the case's own geometry, off for a moving window; on a rotating store
+with frameAngles it uses the face normals at the angle of every frame, in a
+co-rotating case the case patch)
+.TP
+\fB\-knot\fR \fIn\fR
+knot spacing in steps (default 50)
+.TP
+\fB\-maxStep\fR \fIn\fR
+last step used (default 15000)
+.TP
+\fB\-noFluxCorrection\fR
+-encode: no net-flux correction of the decoded U
+.TP
+\fB\-node\fR \fIn\fR
+node spacing in steps (default 150)
+.TP
+\fB\-nodeBits\fR \fIbits\fR
+node mantissa bits of U and p (default 6, which writes the first meta format of
+the codec; e.g. 8 where the 6-bit velocity is the loss)
+.TP
+\fB\-out\fR \fIdir\fR
+output store directory for -decode
+.TP
+\fB\-patch\fR \fIname\fR
+table directory below constant/boundaryData (default oldInternalFaces)
+.TP
+\fB\-remainder\fR \fIbits\fR
+remainder mantissa bits (default 4)
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-noFunctionObjects\fR
+Do not execute function objects
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SH "SEE ALSO"
+Online documentation https://github.com/cherubimro/resimFoam
+.SH COPYRIGHT
+Copyright \(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3.

@@ -9,6 +9,28 @@ gradients, no band), free interior dynamics, statistics-faithful.
 References: `../../resim/mode3-face/boundaryField-snippets.txt` (hand-tuning
 notes and traps), `man resimInit` (the `-mode3BC` writer).
 
+## v1.2: the rule on the window faces (`M3RULE`)
+
+Since v1.2 `resimInit -mode3BC` writes **variant C**: the entries above, with
+the velocity's outflow faces made from the window cell and the stored gradient
+instead of the face's own old values (`outflowMemory false`), and with the
+store's first frame as the start value of the faces. `M3RULE=<rule> ./Allrun`
+selects the rule; each rule has its own activation checks:
+
+| `M3RULE` | entries | source extraction | replay |
+|---|---|---|---|
+| `c` (default) | variant C (`resimValue outflowMemory false`, `resimPressure`) | v1.2 | stock `pimpleFoam` |
+| `legacy` | the v1.1 entries (`resimInit -legacy`), `resimLegacy true` in the window's `controlDict` | `resimLegacy true` in the source's `controlDict` (the v1.1 store) | stock `pimpleFoam` |
+| `internal` | the source's internal face (`resimInit -mode3InternalFaceBC`, `resimInternalFace`) | v1.2 (neighbour tables) | `pimpleFoamPrecise` |
+
+The source's convection scheme is the article's since v1.2 (`div(phi,U) Gauss
+limitedLinear 0.95`); `SQC_DIVU="Gauss linear" ./Allrun` runs the scheme the
+v1.1 tutorial shipped with. Note for `c` and `legacy`: stock `pimpleFoam`
+applies its own ddtCorr (PIMPLE `ddtCorr`, on by default), while the 12 s
+validations of the article and of variant C were replayed with
+`pimpleFoamPrecise` and ddtCorr off; for statistics use
+`../../validation-12s`.
+
 ## Pipeline (what Allrun does)
 
 ```
@@ -27,7 +49,7 @@ validation/              BC activation greps + probe-RMS report
 Face-mode `resimInit` behaviour the Allrun accommodates (measured):
 
 * The window start is the store's **cubic-safe initial snapshot** — the
-  extraction start plus two steps (`0.0202`), so centripetal Catmull-Rom has
+  extraction start plus two steps (`0.0202`), so Catmull-Rom has
   lookback knots; `endTime` is likewise trimmed two steps early (`0.0298`)
   for lookahead.  The start directory is kept exactly as derived.
 * `resimInit` writes **`timeFormat fixed;`** on this path — the documented

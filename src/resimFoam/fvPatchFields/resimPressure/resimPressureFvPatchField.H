@@ -70,7 +70,58 @@ Usage
         transitionWidth | flux transition width         | no       | 0.1
         allowTimeInterpolation | permit interpolation   | no       | true
         timeInterpolationScheme | linear or cubic       | no       | cubic
+        spatialRecipe | auto, box or surface (resimFaceRecipe.H) | no  | auto
+        gradpOutward | auto, true or false: turn a source-oriented gradp table outward | no | auto
+        fluxTarget   | velocity or source (with inflowPressure fluxConsistent) | no | velocity
+        fluxAllFaces | the source flux on every face (fluxTarget source) | no | false
+        levelPin     | no reference face, the level from the p table (fluxAllFaces) | no | false
+        fluxPressureGradient | table or flux: the gradient of the flux faces (fluxAllFaces) | no | table
     \endtable
+
+    The blending weight, exactly as computed (blendingMode fluxMagnitude,
+    what resimInit -mode3BC writes).  With phi the flux through the window
+    face, positive along the window's OUTWARD normal (the patch flux), and
+    max|phi| taken over all faces of the patch, on all processes:
+
+        phiHat = phi / max|phi|
+        w = w_D + (1 - w_N - w_D) tanh(|phiHat| / Delta_w),   0 <= w <= 1
+
+    w is the valueFraction of the mixed condition: p_face = w p_table +
+    (1 - w)(p_cell + gradp_table / deltaCoeffs).  With the defaults
+    w_D = dirichletWeight 0.8, w_N = neumannWeight 0.8, Delta_w =
+    transitionWidth 0.1 it goes from 0.8 on a face without flow to 0.2 on a
+    face with strong flow, in either direction.  (blendingMode
+    flowDirection is the signed form w = 1/2 [(w_D + 1 - w_N) - (w_D - 1 +
+    w_N) tanh(phiHat / Delta_w)]: w_D at strong inflow, 1 - w_N at strong
+    outflow.)  blendFlux absolute adds the mesh flux to phi on a moving
+    patch.
+
+    v1.2 (options from the development line; the flux options are off by default, gradpOutward is auto):
+
+      spatialRecipe   a window finer or coarser than the source, or
+                      decomposed, that rotates or co-rotates: the tables go
+                      through the surface recipe with the store's points
+                      turned to the window position (resimFaceRecipe.H);
+      gradpOutward    a store whose gradp is along the source face normal
+                      (resimFoam v1.1, normalGradientOrientation source):
+                      the sign of every face from the store's
+                      oldInternalFaces/gradpSign when present, else (only
+                      with gradpOutward true) by the rule of an axis-aligned
+                      box in a mesh whose face normals point along +x, +y,
+                      +z.  auto (default): on when the store has the sign
+                      file, off without it (the box rule is not right on
+                      every mesh) and with controlDict resimLegacy;
+      fluxTarget source   stage 46: the target of the flux-consistent inflow
+                      faces is the source's face flux table
+                      oldInternalFaces/<time>/phi (resimExtract
+                      extractRimFlux true; relative, window-outward) plus the
+                      mesh flux, instead of U_b & Sf;
+      fluxAllFaces    stage 47: that flux on EVERY face (Neumann), the
+                      pressure table on one reference face (the strongest
+                      outflow face of the first step that has the table);
+      levelPin        stage 48: no reference face; pimpleFoamPrecise shifts
+                      the pressure after the solve so that the mean over the
+                      rim faces of (owner cell p - table p) is zero.
 
     Example of the boundary condition specification:
     \verbatim
@@ -100,6 +151,7 @@ SourceFiles
 #include "mixedFvPatchFields.H"
 #include "instantList.H"
 #include "spatialInterpolation2D.H"
+#include "resimFaceRecipe.H"
 #include "boundBox.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -147,6 +199,35 @@ private:
 
         //- Name of flux field
         word phiName_;
+
+        //- Stage 42 (diagnostic): the blend weights by the absolute flux
+        //  (phi + meshPhi on a moving patch); default the flux as found
+        bool blendAbsolute_;
+
+        //- Stage 45: inflowPressure blend (default: the Dirichlet / Neumann
+        //  blend on every face) or fluxConsistent (the faces where the rim U
+        //  is Dirichlet -- relative flux <= 0 -- get the Neumann gradient
+        //  that makes the face flux equal to U_b & Sf, as fixedFluxPressure:
+        //  the velocity and the pressure of the source are no longer both
+        //  imposed on the same face; the outflow faces keep the blend)
+        word inflowMode_;
+
+        //- Stage 45: the flux-consistent gradient set by the solver
+        //  (pEqn.H, after constrainPressure) for the current assembly
+        scalarField fluxGrad_;
+        bool fluxGradSet_;
+
+        //- Stage 44: the rim normal gradient: table (the stored gradient
+        //  field), compact ((p_band - p_face)/dN of the source per frame from
+        //  the store's band cells: oldInternalFaces/upwindCell + bandDistance,
+        //  ghostCells/<time>/p), auto (compact when those exist); default table
+        //  (stage 44 validation: compact / oriented made the DT window p worse)
+        word gradientMode_;
+
+        //- Stage 44: -1 undecided, 0 table, 1 compact; the band map / distance
+        mutable int compactState_;
+        mutable labelList bandMap_;
+        mutable scalarField bandDist_;
 
         //- Base Dirichlet weight at inflow (default 0.8)
         scalar dirichletWeight_;
@@ -221,6 +302,43 @@ private:
         //- Whether spatial interpolation has been initialized
         mutable bool spatialInterpInitialized_;
 
+        //- v1.2: the surface recipe and the rotation of the store's
+        //  points (a refined, coarsened or decomposed window that rotates
+        //  or co-rotates); see resimFaceRecipe.H
+        mutable resimFaceRecipe faceRecipe_;
+
+        //- v1.2: options that are off by default
+        struct rimOptions
+        {
+            int gradpOutward = 2;        // a source-oriented gradp turned outward: 0 off, 1 on, 2 auto
+            bool fluxSource = false;     // stage 46: fluxTarget source
+            bool fluxAll = false;        // stage 47: fluxAllFaces
+            bool levelPin = false;       // stage 48: levelPin
+            bool fluxGradTable = false;  // v1.2: fluxPressureGradient table
+        };
+        rimOptions opt_;
+
+        //- gradpOutward: -1 undecided, 0 not applied, 1 applied; the signs
+        mutable int gradSignState_ = -1;
+        mutable scalarField gradSign_;
+
+        //- fluxTarget source: the frames of the rim flux table in use, the
+        //  table of this step on the patch faces, the steps without it
+        mutable labelList fluxFrameIdx_;
+        mutable List<scalarField> fluxFrames_;
+        mutable label fluxFrameNext_ = 0;
+        mutable scalarField fluxTab_;
+        mutable label fluxMiss_ = 0;
+
+        //- the flux gradient of this assembly was formed with the source table
+        bool fluxGradFromSource_ = false;
+
+        //- fluxAllFaces: the reference face (-1 undecided, -2 on another process)
+        label refFace_ = -1;
+
+        //- levelPin: number of reports
+        label levelReport_ = 0;
+
 
     // Private Member Functions
 
@@ -233,6 +351,9 @@ private:
         //- Read gradient field data from file
         scalarField readGradientData(const instant& timeDir) const;
 
+        //- Stage 44: decide table / compact once (gradientMode)
+        bool useCompactGradient() const;
+
         //- Update the sampled data
         void checkTable();
 
@@ -241,6 +362,12 @@ private:
 
         //- Initialize spatial interpolation if needed (for multi-resolution)
         void initSpatialInterpolation() const;
+
+        //- gradpOutward: the sign per patch face (empty: not applied)
+        const scalarField& gradSign() const;
+
+        //- A scalar rim table of a frame; false when the frame has no such file
+        bool readRimScalars(const instant& timeDir, const word& name, scalarField& out) const;
 
         //- Compute blending weights based on flux direction
         //  Returns valueFraction for mixed BC (1 = pure Dirichlet, 0 = pure Neumann)
@@ -343,6 +470,50 @@ public:
 
             //- Update the coefficients associated with the patch field
             virtual void updateCoeffs();
+
+            //- Stage 45: the inflow faces take the flux-consistent gradient
+            bool fluxConsistentInflow() const noexcept
+            {
+                return inflowMode_ == "fluxConsistent";
+            }
+
+            //- Stage 45: (phiHbyA_b - target)/(|Sf| rAU_b) from the solver;
+            //  fromSource: the target was the source's rim flux table
+            void setFluxGradient(const scalarField& snGradp, const bool fromSource = false)
+            {
+                fluxGrad_ = snGradp;
+                fluxGradSet_ = true;
+                fluxGradFromSource_ = fromSource;
+            }
+
+            //- Stage 46: fluxTarget source
+            bool fluxTargetSource() const noexcept { return opt_.fluxSource; }
+
+            //- v1.2 (fluxPressureGradient table, with fluxAllFaces): the
+            //  pressure gradient of the flux faces is the STORE's (the gradp table),
+            //  and the solver makes the flux right by setting the face value of
+            //  phiHbyA to  target + rAU |Sf| gradp  instead of deriving the gradient
+            //  from a phiHbyA that holds only the face velocity
+            bool fluxGradientFromTable() const noexcept { return opt_.fluxGradTable && fluxGradFromSource_; }
+
+            //- Stage 46: the source's rim flux of this time on the patch
+            //  faces (relative to the mesh, window-outward); an empty field
+            //  when a frame needed has no phi table (the solver then keeps
+            //  the velocity target for this step)
+            const scalarField& sourceFluxTable();
+
+            //- Stage 48: the level is pinned in this step
+            bool levelPinActive() const noexcept
+            {
+                return opt_.levelPin && fluxGradFromSource_;
+            }
+
+            //- Stage 48: the mean over the rim faces (all processes) of
+            //  (owner cell p - table p); the solver subtracts it from p
+            scalar levelOffset() const;
+
+            //- Stage 48: report the shift (the first steps, then rarely)
+            void reportLevel(const scalar off);
 
 
         // I-O

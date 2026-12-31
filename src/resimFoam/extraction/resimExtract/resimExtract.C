@@ -33,6 +33,9 @@ License
 #include "Time.H"
 #include "surfaceFields.H"
 #include "fvcGrad.H"
+#include "gaussGrad.H"
+#include "resimRimScheme.H"
+#include "resimLegacy.H"
 #include "fvcSnGrad.H"
 #include <unistd.h>  // gethostname
 #include "Pstream.H"
@@ -45,10 +48,22 @@ License
 #include "processorCyclicPolyPatch.H"
 #include "wallPolyPatch.H"
 #include "wallDist.H"
+#include "IFstream.H"
 #include "Tuple2.H"
 #include "globalIndex.H"
 #include "ListOps.H"
 #include "sodiumCrypto.H"
+#include "bitSet.H"
+#include "OStringStream.H"
+#include "wordRe.H"
+#include "cellZoneMesh.H"
+#include "syncTools.H"
+#include "PstreamReduceOps.H"
+#include <fstream>
+#include <functional>
+#include <vector>
+#include <string>
+#include <cstdio>
 #include <type_traits>
 #include <cstring>
 
@@ -128,6 +143,1264 @@ void Foam::functionObjects::resimExtract::writeFoamFileHeader
 
 // * * * * * * * * * * * * Protected Member Functions  * * * * * * * * * * * //
 
+bool Foam::functionObjects::resimExtract::readConstantOmega
+(
+    const dictionary& rmc,
+    scalar& omega
+)
+{
+    // omega must be a plain scalar (optionally 'constant <val>') to be
+    // recordable; mirror the tolerant parse used by makeRotorFrameStore.py
+    // and resimRotorFrame.  Any other Function1 (table, sine, ...) has no
+    // single omega.
+    const entry* ePtr = rmc.findEntry("omega", keyType::LITERAL);
+    if (!ePtr || !ePtr->isStream())
+    {
+        return false;
+    }
+
+    ITstream& is = ePtr->stream();
+    is.rewind();
+    token t1(is);
+    if (t1.isNumber())
+    {
+        omega = t1.number();
+        return true;
+    }
+    if (t1.isWord() && t1.wordToken() == "constant")
+    {
+        token t2(is);
+        if (t2.isNumber())
+        {
+            omega = t2.number();
+            return true;
+        }
+    }
+    return false;
+}
+
+
+void Foam::functionObjects::resimExtract::readMotionEntry
+(
+    const word& name,
+    const dictionary& solverDict,
+    const wordRe& cellZone,
+    motionZoneEntry& e
+) const
+{
+    e.name = name;
+    e.cellZone = cellZone;
+    e.rotating = false;
+
+    // motionSolver::New accepts 'motionSolver' (new) or 'solver' (old)
+    if (!solverDict.readIfPresent("motionSolver", e.solver))
+    {
+        solverDict.readIfPresent("solver", e.solver);
+    }
+
+    // Same zone resolution as dynamicMultiMotionSolverFvMesh / zoneMotion:
+    // name, regex or group (cellZones().indices handles all three)
+    if (!e.cellZone.empty())
+    {
+        e.zoneIDs = mesh_.cellZones().indices(e.cellZone);
+    }
+
+    if (e.solver == "solidBody")
+    {
+        // motionSolver::coeffDict() = optionalSubDict(<solver>Coeffs)
+        readRotatingMotion(solverDict.optionalSubDict("solidBodyCoeffs"), e);
+    }
+}
+
+
+void Foam::functionObjects::resimExtract::readRotatingMotion
+(
+    const dictionary& sb,
+    motionZoneEntry& e
+)
+{
+    // sb = the dictionary solidBodyMotionFunction::New reads:
+    // solidBodyCoeffs of a solidBody solver, or a multiSolidBody zone
+    // sub-dict.  Only rotatingMotion with a constant omega is a frame.
+    sb.readIfPresent("solidBodyMotionFunction", e.function);
+    if (e.function == "rotatingMotion")
+    {
+        const dictionary& rmc = sb.optionalSubDict("rotatingMotionCoeffs");
+        if (readConstantOmega(rmc, e.omega))
+        {
+            e.origin = rmc.get<vector>("origin");
+            e.axis = rmc.get<vector>("axis");
+            e.rotating = true;
+        }
+    }
+}
+
+
+bool Foam::functionObjects::resimExtract::collectMotionEntries
+(
+    const dictionary& dmd
+)
+{
+    motionEntries_.clear();
+
+    const word dynType = dmd.getOrDefault<word>("dynamicFvMesh", word::null);
+
+    // Layout A: dynamicMultiMotionSolverFvMesh — one sub-dict per moving
+    // zone inside <type>Coeffs; the zone selector 'cellZone' sits at the
+    // entry level (NOT inside solidBodyCoeffs), exactly as
+    // dynamicMultiMotionSolverFvMesh::init() reads it.
+    const word multiType("dynamicMultiMotionSolverFvMesh");
+    const dictionary* coeffsPtr =
+        (dynType == multiType) ? dmd.findDict(multiType + "Coeffs") : nullptr;
+
+    // Layout B: a top-level multiSolidBody motion solver — one sub-dict
+    // per zone inside multiSolidBodyCoeffs, keyed BY the zone selector.
+    word topSolver;
+    if (!dmd.readIfPresent("motionSolver", topSolver))
+    {
+        dmd.readIfPresent("solver", topSolver);
+    }
+
+    DynamicList<motionZoneEntry> entries;
+
+    if (coeffsPtr)
+    {
+        for (const entry& dEntry : *coeffsPtr)
+        {
+            if (!dEntry.isDict()) continue;
+            const dictionary& sub = dEntry.dict();
+
+            wordRe zoneSel;
+            sub.readIfPresent("cellZone", zoneSel);
+
+            word solver;
+            if (!sub.readIfPresent("motionSolver", solver))
+            {
+                sub.readIfPresent("solver", solver);
+            }
+
+            if (solver == "multiSolidBody")
+            {
+                // Nested multiSolidBody inside a multi-motion entry: its
+                // own per-zone sub-dicts, intersected with the entry zone
+                const dictionary& msb =
+                    sub.optionalSubDict("multiSolidBodyCoeffs");
+                for (const entry& zEntry : msb)
+                {
+                    if (!zEntry.isDict()) continue;
+                    motionZoneEntry e;
+                    e.name = dEntry.keyword() + "/" + zEntry.keyword();
+                    e.solver = "multiSolidBody";
+                    e.cellZone = wordRe(zEntry.keyword());
+                    e.zoneIDs = mesh_.cellZones().indices(e.cellZone);
+                    readRotatingMotion(zEntry.dict(), e);
+                    entries.append(e);
+                }
+            }
+            else
+            {
+                motionZoneEntry e;
+                readMotionEntry(dEntry.keyword(), sub, zoneSel, e);
+                entries.append(e);
+            }
+        }
+    }
+    else if (topSolver == "multiSolidBody")
+    {
+        const dictionary& msb = dmd.optionalSubDict("multiSolidBodyCoeffs");
+        for (const entry& zEntry : msb)
+        {
+            if (!zEntry.isDict()) continue;
+            motionZoneEntry e;
+            e.name = zEntry.keyword();
+            e.solver = "multiSolidBody";
+            e.cellZone = wordRe(zEntry.keyword());
+            e.zoneIDs = mesh_.cellZones().indices(e.cellZone);
+            readRotatingMotion(zEntry.dict(), e);
+            entries.append(e);
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    motionEntries_.transfer(entries);
+
+    // Report once, on every rank's Info (master prints)
+    Info<< type() << " " << name()
+        << ": multi-zone motion layout detected in dynamicMeshDict ("
+        << (coeffsPtr ? multiType : word("multiSolidBody")) << "), "
+        << motionEntries_.size() << " motion entries:" << nl;
+    for (const motionZoneEntry& e : motionEntries_)
+    {
+        Info<< "        " << e.name << ": solver " << e.solver;
+        if (!e.function.empty())
+        {
+            Info<< " (" << e.function << ")";
+        }
+        Info<< ", cellZone " << e.cellZone
+            << " -> " << e.zoneIDs.size() << " zone(s)";
+        if (e.rotating)
+        {
+            Info<< ", rigid rotation omega = " << e.omega
+                << " axis " << e.axis << " origin " << e.origin;
+        }
+        if (e.zoneIDs.empty())
+        {
+            Info<< "  [no matching cellZone in the mesh]";
+        }
+        Info<< nl;
+    }
+    Info<< "    frame decision deferred to the window selection"
+        << " (governing entry = the one containing ALL window cells)"
+        << endl;
+
+    return true;
+}
+
+
+// v1.2: a window that holds a WHOLE moving zone (a slab between two
+// planes in the stationary parts, the rotor and both sides of its sliding
+// interface inside).  True when every cell of the zone is a window cell and
+// no cut face (a face between a window cell and a cell outside) touches a
+// cell of the zone: the cut faces then lie on stationary cells only, the
+// window is a fixed window whose inside moves, as the source's.
+namespace Foam
+{
+static const char* const resimCutMovingAdvice =
+    "    NOT SUPPORTED: the cut (a plane, a face of the box, the edge of the zone) goes through a moving zone or\n"
+    "    across its sliding interface.  The cut faces would lie partly on moving cells: blades would cross the\n"
+    "    edge of the window and the set of cut faces would change at every step.  Use one of:\n"
+    "      - cuts in the stationary parts only, the whole moving zone (both sides of its sliding interface)\n"
+    "        inside the window;\n"
+    "      - a stationary window that ends at the sliding interface (the interface patch stored as a cut\n"
+    "        boundary: cutPatches);\n"
+    "      - a window entirely inside the moving zone (a rotating window, or its co-rotating twin made by\n"
+    "        resimCorotCase), which follows the blade.";
+
+static bool resimZoneEnclosed
+(
+    const fvMesh& mesh,
+    const bitSet& inZone,
+    const labelList& windowCells
+)
+{
+    boolList win(mesh.nCells(), false);
+    for (const label celli : windowCells) win[celli] = true;
+    label nZone = 0, nZoneWin = 0, nCutMoving = 0;
+    forAll(win, celli)
+    {
+        if (inZone.test(celli)) { ++nZone; if (win[celli]) ++nZoneWin; }
+    }
+    const labelList& own = mesh.faceOwner();
+    const labelList& nei = mesh.faceNeighbour();
+    for (label facei = 0; facei < mesh.nInternalFaces(); ++facei)
+    {
+        if
+        (
+            win[own[facei]] != win[nei[facei]]
+         && (inZone.test(own[facei]) || inZone.test(nei[facei]))
+        )
+        {
+            ++nCutMoving;
+        }
+    }
+    // faces between processes: each side looks at its own cell
+    boolList nbrWin;
+    syncTools::swapBoundaryCellList(mesh, win, nbrWin);
+    for (const polyPatch& pp : mesh.boundaryMesh())
+    {
+        if (!isA<processorPolyPatch>(pp)) continue;
+        forAll(pp, i)
+        {
+            const label celli = pp.faceCells()[i];
+            if
+            (
+                win[celli] != nbrWin[pp.start() + i - mesh.nInternalFaces()]
+             && inZone.test(celli)
+            )
+            {
+                ++nCutMoving;
+            }
+        }
+    }
+    reduce(nZone, sumOp<label>());
+    reduce(nZoneWin, sumOp<label>());
+    reduce(nCutMoving, sumOp<label>());
+    return nZone > 0 && nZoneWin == nZone && nCutMoving == 0;
+}
+}
+
+
+void Foam::functionObjects::resimExtract::resolveMotionFrame
+(
+    const labelList& windowCells,
+    const labelList& bandCells
+)
+{
+    if (!multiMotionLayout_)
+    {
+        // v1.2: the classic single-solver layout (a top-level solidBody
+        // rotatingMotion with a cellZone, the TSG source).  read() only knows
+        // that the SOURCE rotates; whether the WINDOW rotates is decided here
+        // from its cells, as in the multi-zone layout.  Until v1.2 every
+        // window of such a source got the frame block, also a fixed window
+        // outside the moving zone (the cylinder window below the runner of
+        // tutorials/swirlBandAMI), and resimInit then built co-rotating
+        // initial conditions for it.  A solidBody without a cellZone moves
+        // the whole mesh: nothing to decide.
+        if (!frameRotating_ || frameCellZone_.empty() || singleFrameResolved_)
+        {
+            return;
+        }
+        singleFrameResolved_ = true;
+
+        bitSet inZone(mesh_.nCells());
+        for (const label zoneID : mesh_.cellZones().indices(wordRe(frameCellZone_)))
+        {
+            inZone.set(mesh_.cellZones()[zoneID]);
+        }
+        label nWinIn = 0, nBandIn = 0;
+        for (const label celli : windowCells) { if (inZone.test(celli)) ++nWinIn; }
+        for (const label celli : bandCells) { if (inZone.test(celli)) ++nBandIn; }
+        label nWinTotal = windowCells.size();
+        label nBandTotal = bandCells.size();
+        reduce(nWinIn, sumOp<label>());
+        reduce(nBandIn, sumOp<label>());
+        reduce(nWinTotal, sumOp<label>());
+        reduce(nBandTotal, sumOp<label>());
+
+        if (nWinIn == 0)
+        {
+            frameRotating_ = false;
+            singleFrameStatic_ = true;
+            Info<< type() << " " << name()
+                << ": window (" << nWinTotal << " cells) lies outside the"
+                << " moving zone " << frameCellZone_ << " of dynamicMeshDict"
+                << " -> static window, no frame block" << endl;
+            if (nBandIn > 0)
+            {
+                WarningInFunction
+                    << nBandIn << " of the " << nBandTotal
+                    << " ghost-band cells of the static window " << name()
+                    << " lie inside the moving zone " << frameCellZone_
+                    << ": the band reaches across the rotor / stator"
+                    << " interface (stored as it is; move the window away"
+                    << " or reduce nGhostLayers)" << endl;
+            }
+        }
+        else if (nWinIn != nWinTotal && resimZoneEnclosed(mesh_, inZone, windowCells))
+        {
+            // v1.2: the whole moving zone inside, the cut in the
+            // stationary part
+            frameRotating_ = false;
+            singleFrameStatic_ = true;
+            Info<< type() << " " << name()
+                << ": window (" << nWinTotal << " cells) holds the WHOLE"
+                << " moving zone " << frameCellZone_ << " (" << nWinIn
+                << " cells) and its cut faces lie on stationary cells only"
+                << " -> static window with a moving inside, no frame block"
+                << endl;
+        }
+        else if (nWinIn != nWinTotal)
+        {
+            FatalErrorInFunction
+                << "Extraction window of " << name()
+                << " lies only PARTLY inside the moving zone "
+                << frameCellZone_ << " of dynamicMeshDict (" << nWinIn
+                << " of " << nWinTotal << " window cells); the window must"
+                << " not straddle a moving-zone boundary." << nl
+                << resimCutMovingAdvice
+                << exit(FatalError);
+        }
+        else if (nBandIn != nBandTotal)
+        {
+            FatalErrorInFunction
+                << "Ghost band of " << name() << " (" << nGhostLayers_
+                << " layers) leaves the moving zone " << frameCellZone_
+                << " (" << nBandIn << " of " << nBandTotal
+                << " band cells inside); the band is part of the co-moving"
+                << " store -- move the window inward or reduce nGhostLayers."
+                << exit(FatalError);
+        }
+        else
+        {
+            Info<< type() << " " << name()
+                << ": window (" << nWinTotal << " cells";
+            if (nBandTotal) Info<< " + " << nBandTotal << " band cells";
+            Info<< ") lies entirely inside the moving zone "
+                << frameCellZone_ << ": rotating window, frame block kept"
+                << endl;
+        }
+        return;
+    }
+    if (motionFrameResolved_)
+    {
+        return;
+    }
+    motionFrameResolved_ = true;
+
+    const label nEntries = motionEntries_.size();
+
+    // Per-entry zone membership mask (local cells; zones are global
+    // objects with the same ids on every rank, cell lists are local)
+    List<bitSet> inZone(nEntries);
+    forAll(motionEntries_, i)
+    {
+        inZone[i].resize(mesh_.nCells());
+        for (const label zoneID : motionEntries_[i].zoneIDs)
+        {
+            inZone[i].set(mesh_.cellZones()[zoneID]);
+        }
+    }
+
+    // Global counts: window cells per entry, window cells in no entry,
+    // same for the ghost band (empty list when no band is extracted)
+    labelList nWin(nEntries, Zero), nBand(nEntries, Zero);
+    label nWinNone = 0, nBandNone = 0;
+
+    for (const label celli : windowCells)
+    {
+        bool any = false;
+        forAll(motionEntries_, i)
+        {
+            if (inZone[i].test(celli)) { ++nWin[i]; any = true; }
+        }
+        if (!any) ++nWinNone;
+    }
+    for (const label celli : bandCells)
+    {
+        bool any = false;
+        forAll(motionEntries_, i)
+        {
+            if (inZone[i].test(celli)) { ++nBand[i]; any = true; }
+        }
+        if (!any) ++nBandNone;
+    }
+
+    label nWinTotal = windowCells.size();
+    label nBandTotal = bandCells.size();
+    reduce(nWinTotal, sumOp<label>());
+    reduce(nBandTotal, sumOp<label>());
+    reduce(nWinNone, sumOp<label>());
+    reduce(nBandNone, sumOp<label>());
+    forAll(motionEntries_, i)
+    {
+        reduce(nWin[i], sumOp<label>());
+        reduce(nBand[i], sumOp<label>());
+    }
+
+    // Human-readable census for every message below
+    string census;
+    {
+        OStringStream os;
+        os  << "    window cells: " << nWinTotal
+            << " (" << nWinNone << " in no moving zone)";
+        if (nBandTotal)
+        {
+            os  << "; ghost-band cells: " << nBandTotal
+                << " (" << nBandNone << " in no moving zone)";
+        }
+        os  << nl;
+        forAll(motionEntries_, i)
+        {
+            const motionZoneEntry& e = motionEntries_[i];
+            os  << "    entry " << e.name << " (solver " << e.solver;
+            if (!e.function.empty()) os << " " << e.function;
+            os  << ", cellZone " << e.cellZone << "): "
+                << nWin[i] << " window cells";
+            if (nBandTotal) os << ", " << nBand[i] << " band cells";
+            os  << nl;
+        }
+        census = os.str();
+    }
+
+    DynamicList<label> touching;
+    forAll(motionEntries_, i)
+    {
+        if (nWin[i] > 0 || nBand[i] > 0) touching.append(i);
+    }
+
+    frameRotating_ = false;
+
+    bool allEnclosed = !touching.empty();
+    label nBandTouch = 0;
+    for (const label i : touching)
+    {
+        nBandTouch += nBand[i];
+        if (nWin[i] == 0 || !resimZoneEnclosed(mesh_, inZone[i], windowCells))
+        {
+            allEnclosed = false;
+        }
+    }
+
+    if (touching.empty())
+    {
+        // Window (and band) entirely outside every moving zone: static
+        Info<< type() << " " << name()
+            << ": window lies outside every moving zone of"
+            << " dynamicMeshDict -> static window, no frame block" << nl;
+        Info<< census.c_str();
+        Info<< endl;
+    }
+    else if (nWinNone > 0 && nBandTouch == 0 && allEnclosed)
+    {
+        // v1.2: every moving zone the window touches is wholly
+        // inside it and the cut faces lie on stationary cells only
+        Info<< type() << " " << name()
+            << ": window holds the WHOLE of every moving zone it touches"
+            << " and its cut faces lie on stationary cells only -> static"
+            << " window with a moving inside, no frame block" << nl;
+        Info<< census.c_str();
+        Info<< endl;
+    }
+    else if (touching.size() > 1)
+    {
+        FatalErrorInFunction
+            << "Extraction window of " << name()
+            << " spans several motion entries of dynamicMeshDict"
+            << " (zones with different motions);"
+            << " a window must lie entirely inside ONE moving zone"
+            << " or entirely outside all of them." << nl;
+        FatalError << census.c_str() << exit(FatalError);
+    }
+    else
+    {
+        const label gi = touching[0];
+        const motionZoneEntry& e = motionEntries_[gi];
+
+        if (nWin[gi] != nWinTotal)
+        {
+            FatalErrorInFunction
+                << "Extraction window of " << name()
+                << " lies only PARTLY inside the moving zone "
+                << e.cellZone << " of motion entry " << e.name
+                << " (" << nWin[gi] << " of " << nWinTotal
+                << " window cells); the window must not straddle"
+                << " a moving-zone boundary." << nl
+                << resimCutMovingAdvice << nl;
+            FatalError << census.c_str() << exit(FatalError);
+        }
+        if (nBand[gi] != nBandTotal)
+        {
+            FatalErrorInFunction
+                << "Ghost band of " << name()
+                << " (" << nGhostLayers_ << " layers) leaves the moving"
+                << " zone " << e.cellZone << " of motion entry " << e.name
+                << " (" << nBand[gi] << " of " << nBandTotal
+                << " band cells inside); the band is part of the"
+                << " co-moving store — move the window inward or reduce"
+                << " nGhostLayers." << nl;
+            FatalError << census.c_str() << exit(FatalError);
+        }
+
+        if (e.rotating)
+        {
+            frameRotating_ = true;
+            frameOrigin_ = e.origin;
+            frameAxis_ = e.axis;
+            frameOmega_ = e.omega;
+            frameCellZone_ = word(e.cellZone);
+            if (frameCellZone_ == "none") frameCellZone_.clear();
+
+            Info<< type() << " " << name()
+                << ": rotating source detected (dynamicMeshDict, entry "
+                << e.name << "): omega = " << frameOmega_
+                << ", axis = " << frameAxis_
+                << ", origin = " << frameOrigin_
+                << ", cellZone = " << frameCellZone_ << nl
+                << "    window (" << nWinTotal << " cells";
+            if (nBandTotal) Info<< " + " << nBandTotal << " band cells";
+            Info<< ") lies entirely inside the zone;"
+                << " frame block will be written into"
+                << " extractionMetadata" << endl;
+        }
+        else
+        {
+            WarningInFunction
+                << "Extraction window of " << name()
+                << " lies inside the moving zone " << e.cellZone
+                << " of motion entry " << e.name
+                << " (solver " << e.solver
+                << (e.function.empty() ? "" : ", " + e.function)
+                << "), which is not a constant-omega rigid rotation:"
+                << " frame block NOT written (no single frame to"
+                << " record)" << endl;
+        }
+    }
+
+    validateUserFrame();
+}
+
+
+void Foam::functionObjects::resimExtract::validateUserFrame() const
+{
+    if (userFrameDict_.empty())
+    {
+        return;
+    }
+
+    if (!frameRotating_)
+    {
+        FatalIOErrorInFunction(userFrameDict_)
+            << "'frame' given explicitly but no solidBody"
+            << " rotatingMotion with constant omega governs the"
+            << " extraction window (see the dynamicMeshDict motion"
+            << " census above)" << nl
+            << "The single source of truth for the frame is the"
+            << " source case's dynamicMeshDict (spec 5b)." << nl
+            << exit(FatalIOError);
+    }
+
+    const vector uOrigin = userFrameDict_.get<vector>("origin");
+    const vector uAxis = userFrameDict_.get<vector>("axis");
+    const scalar uOmega = userFrameDict_.get<scalar>("omega");
+
+    if
+    (
+        uOrigin != frameOrigin_
+     || uAxis != frameAxis_
+     || uOmega != frameOmega_
+    )
+    {
+        FatalIOErrorInFunction(userFrameDict_)
+            << "Explicit 'frame' disagrees with dynamicMeshDict"
+            << " (bit-exact comparison, spec 5b):" << nl
+            << "    frame:           origin " << uOrigin
+            << " axis " << uAxis << " omega " << uOmega << nl
+            << "    dynamicMeshDict: origin " << frameOrigin_
+            << " axis " << frameAxis_
+            << " omega " << frameOmega_ << nl
+            << "Fix or remove the 'frame' block; omega is never"
+            << " retyped by hand." << nl
+            << exit(FatalIOError);
+    }
+
+    Info<< type() << " " << name()
+        << ": explicit 'frame' block validated against"
+        << " dynamicMeshDict (bit-exact)" << endl;
+}
+
+
+void Foam::functionObjects::resimExtract::addZoneFromFile
+(
+    const word& zoneName,
+    const fileName& zoneFileIn
+)
+{
+    if (mesh_.cellZones().findZoneID(zoneName) >= 0)
+    {
+        Info<< type() << " " << name() << ": the mesh has the cellZone "
+            << zoneName << "; zoneFile " << zoneFileIn << " is not read" << endl;
+        return;
+    }
+    fileName zf(zoneFileIn);
+    zf.expand();
+    if (!zf.isAbsolute())
+    {
+        zf = mesh_.time().globalPath()/zf;
+    }
+    zoneFilePath_ = zf;
+
+    // the labels of the undecomposed mesh, one per line (read once)
+    labelList labels;
+    if (Pstream::master())
+    {
+        std::ifstream is(zf.c_str());
+        if (!is.good())
+        {
+            FatalErrorInFunction
+                << "cannot read the zone file " << zf << exit(FatalError);
+        }
+        DynamicList<label> dl;
+        std::string line;
+        while (std::getline(is, line))
+        {
+            const auto q = line.find_first_not_of(" \t\r");
+            if (q == std::string::npos || line[q] == '#') continue;
+            dl.append(label(std::stol(line.substr(q))));
+        }
+        labels.transfer(dl);
+    }
+    Pstream::broadcast(labels);
+
+    labelList local;
+    if (Pstream::parRun())
+    {
+        // local cell -> cell of the undecomposed mesh
+        labelIOList cellProcAddr
+        (
+            IOobject
+            (
+                "cellProcAddressing",
+                mesh_.facesInstance(),
+                polyMesh::meshSubDir,
+                mesh_,
+                IOobject::MUST_READ,
+                IOobject::NO_WRITE
+            )
+        );
+        const labelHashSet want(labels);
+        DynamicList<label> dl;
+        forAll(cellProcAddr, celli)
+        {
+            if (want.found(cellProcAddr[celli])) dl.append(celli);
+        }
+        local.transfer(dl);
+    }
+    else
+    {
+        for (const label celli : labels)
+        {
+            if (celli < 0 || celli >= mesh_.nCells())
+            {
+                FatalErrorInFunction
+                    << "zone file " << zf << ": cell label " << celli
+                    << " outside the mesh (" << mesh_.nCells() << " cells)"
+                    << exit(FatalError);
+            }
+        }
+        local = labels;
+    }
+    label nFound = local.size();
+    reduce(nFound, sumOp<label>());
+    if (nFound != labels.size())
+    {
+        FatalErrorInFunction
+            << "zone file " << zf << ": " << labels.size() << " labels, "
+            << nFound << " cells found in the mesh (repeated labels, or"
+            << " labels outside the mesh)" << exit(FatalError);
+    }
+
+    cellZoneMesh& cz = const_cast<cellZoneMesh&>(mesh_.cellZones());
+    const label zi = cz.size();
+    cz.resize(zi + 1);
+    cz.set(zi, new cellZone(zoneName, std::move(local), zi, cz));
+    cz.clearAddressing();
+    Info<< type() << " " << name() << ": cellZone " << zoneName
+        << " added from " << zf << " (" << nFound << " cells)" << endl;
+}
+
+
+void Foam::functionObjects::resimExtract::writeRimScalars
+(
+    const fileName& dir,
+    const word& tableName,
+    const scalarField& local
+) const
+{
+    if (Pstream::parRun())
+    {
+        tmp<scalarField> tg = gatherFieldToMaster(local);
+        if (Pstream::master())
+        {
+            writeField
+            (
+                dir, tableName,
+                reorderByPermutation(tg(), oldFaceSortPermutation_)()
+            );
+        }
+    }
+    else
+    {
+        writeField(dir, tableName, local);
+    }
+}
+
+
+void Foam::functionObjects::resimExtract::initCutPatches
+(
+    const labelList& windowCells
+)
+{
+    cutGroups_.clear();
+    const bool legacy = resimLegacy::on(mesh_.time());
+    if (cutPatchNames_.empty() && (legacy || !mesh_.boundaryMesh().size()))
+    {
+        return;
+    }
+    const polyBoundaryMesh& bm = mesh_.boundaryMesh();
+    const label nInt = mesh_.nInternalFaces();
+    labelList in[2];
+    in[0].setSize(mesh_.nCells(), Zero);
+    for (const label celli : windowCells) in[0][celli] = 1;
+    in[1] = in[0];
+    if (extractGhostCells_)
+    {
+        for (const label celli : uniqueGhostCells_) in[1][celli] = 1;
+    }
+
+    autoPtr<labelIOList> faceProcAddrPtr;
+    if (Pstream::parRun())
+    {
+        faceProcAddrPtr.reset
+        (
+            new labelIOList
+            (
+                IOobject
+                (
+                    "faceProcAddressing",
+                    mesh_.facesInstance(),
+                    polyMesh::meshSubDir,
+                    mesh_,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE
+                )
+            )
+        );
+    }
+
+    // the store order of a group's faces: ascending face label of the undecomposed mesh
+    auto finish = [&](cutGroup& g, const int set, const DynamicList<label>& faces) -> label
+    {
+        g.patch[set].setSize(faces.size());
+        g.local[set].setSize(faces.size());
+        forAll(faces, a)
+        {
+            const label patchi = bm.whichPatch(faces[a]);
+            g.patch[set][a] = patchi;
+            g.local[set][a] = faces[a] - bm[patchi].start();
+        }
+        if (Pstream::parRun())
+        {
+            List<labelList> gl(Pstream::nProcs());
+            labelList& mine = gl[Pstream::myProcNo()];
+            mine.setSize(faces.size());
+            forAll(faces, a) mine[a] = mag(faceProcAddrPtr()[faces[a]]) - 1;
+            Pstream::gatherList(gl);
+            if (Pstream::master())
+            {
+                label total = 0;
+                forAll(gl, proci) total += gl[proci].size();
+                labelList all(total);
+                label off = 0;
+                forAll(gl, proci) forAll(gl[proci], a) all[off++] = gl[proci][a];
+                g.sort[set] = sortedOrder(all);
+            }
+        }
+        label n = faces.size();
+        reduce(n, sumOp<label>());
+        return n;
+    };
+
+    DynamicList<cutGroup> groups;
+
+    // ---- the physical patches asked for
+    forAll(cutPatchNames_, k)
+    {
+        const label patchi = bm.findPatchID(cutPatchNames_[k]);
+        if (patchi < 0)
+        {
+            FatalErrorInFunction
+                << "cutPatches: no patch " << cutPatchNames_[k] << " in the mesh ("
+                << bm.names() << ")" << exit(FatalError);
+        }
+        const polyPatch& pp = bm[patchi];
+        if (pp.coupled())
+        {
+            FatalErrorInFunction
+                << "cutPatches: " << pp.name() << " is a coupled patch (" << pp.type()
+                << "): its faces without a pair in the window are stored by"
+                << " themselves (cutCoupledFaces); do not list it." << exit(FatalError);
+        }
+        cutGroup g;
+        g.name = pp.name();
+        for (int set = 0; set < 2; ++set)
+        {
+            DynamicList<label> fl;
+            forAll(pp, i)
+            {
+                if (in[set][pp.faceCells()[i]]) fl.append(pp.start() + i);
+            }
+            const label n = finish(g, set, fl);
+            if (set == 0 || extractGhostCells_)
+            {
+                Info<< "    cutPatches: " << pp.name() << " (" << pp.type() << "): " << n
+                    << " faces beside " << (set ? "window and band cells" : "window cells")
+                    << " stored as a cut boundary" << endl;
+            }
+        }
+        groups.append(g);
+    }
+
+    // ---- conforming coupled patches cut on one side (review analysis,
+    // point 5: resimFoam v1.1 had no guard and no data): the faces whose cell
+    // is in the window and whose pair is not
+    if (!legacy)
+    {
+        cutGroup g;
+        g.name = "cutCoupledFaces";
+        label nAny = 0;
+        DynamicList<word> cutNames;
+        for (int set = 0; set < 2; ++set)
+        {
+            labelList nbrIn;
+            syncTools::swapBoundaryCellList(mesh_, in[set], nbrIn);
+            DynamicList<label> fl;
+            // v1.2: counted per GLOBAL patch (the faces of a
+            // processorCyclic patch under the cyclic patch they belong to)
+            // and reduced after the loop.  Before, one reduce per coupled
+            // patch of the rank: ranks with processorCyclic patches made
+            // more reduce calls than the others and the run hung (found on
+            // the 2.57 M square-cylinder source, 8 ranks, cyclic span).
+            labelList nPer(bm.nNonProcessor(), Zero);
+            forAll(bm, patchi)
+            {
+                const polyPatch& pp = bm[patchi];
+                if (!pp.coupled() || isA_procNonCyclic(pp)) continue;
+                label gi = patchi;
+                if (isA<processorCyclicPolyPatch>(pp))
+                {
+                    gi = refCast<const processorCyclicPolyPatch>(pp).referPatchID();
+                }
+                forAll(pp, i)
+                {
+                    const label facei = pp.start() + i;
+                    if (in[set][pp.faceCells()[i]] && !nbrIn[facei - nInt])
+                    {
+                        fl.append(facei);
+                        if (gi >= 0 && gi < nPer.size()) ++nPer[gi];
+                    }
+                }
+            }
+            forAll(nPer, gi)
+            {
+                reduce(nPer[gi], sumOp<label>());
+                if (nPer[gi] > 0 && set == 0) cutNames.append(bm[gi].name());
+            }
+            const label n = finish(g, set, fl);
+            if (set == 0 || extractGhostCells_) nAny += n;
+            if (n > 0 && (set == 0 || extractGhostCells_))
+            {
+                Info<< "    cutCoupledFaces: " << n << " faces of coupled patches " << cutNames
+                    << " have their cell in the window" << (set ? " or its band" : "")
+                    << " and their pair outside" << endl;
+            }
+        }
+        if (nAny > 0)
+        {
+            if (!storeCutCoupledFaces_)
+            {
+                FatalErrorInFunction
+                    << "The window of " << name() << " cuts coupled patches on one side ("
+                    << nAny << " faces without their pair) and storeCutCoupledFaces is false." << nl
+                    << "Take the window with both halves of the patch, or away from it, or"
+                    << " let these faces be stored as a cut boundary (the default)."
+                    << exit(FatalError);
+            }
+            Info<< "    These faces are stored per frame as a cut boundary"
+                << " (constant/boundaryData/cutCoupledFaces): the source's face values,"
+                << " formed with the transformed pair cell" << endl;
+            groups.append(g);
+        }
+    }
+    cutGroups_.transfer(groups);
+}
+
+
+void Foam::functionObjects::resimExtract::writeCutPatchData()
+{
+    if (cutGroups_.empty())
+    {
+        return;
+    }
+    const word timeName = mesh_.time().timeName();
+    const fileName bd = outputDir_/"constant"/"boundaryData";
+    const bool firstTime = !cutStaticWritten_;
+    cutStaticWritten_ = true;
+
+    forAll(cutGroups_, k)
+    {
+        const cutGroup& g = cutGroups_[k];
+        for (int set = 0; set < 2; ++set)
+        {
+            if (set == 1 && !extractGhostCells_) continue;
+            const labelList& gp = g.patch[set];
+            const labelList& gl = g.local[set];
+            const labelList& perm = g.sort[set];
+            const fileName pd = (set ? bd/"cutBand" : bd)/g.name;
+            const fileName td = pd/timeName;
+            if (Pstream::master())
+            {
+                mkDir(td);
+            }
+            if (Pstream::parRun())
+            {
+                UPstream::barrier(UPstream::worldComm);
+            }
+
+            // a table of the group's faces (local order) gathered and written in the store's order
+            auto putS = [&](const fileName& dir, const word& tableName, const scalarField& local)
+            {
+                if (Pstream::parRun())
+                {
+                    tmp<scalarField> tg = gatherFieldToMaster(local);
+                    if (Pstream::master()) writeField(dir, tableName, reorderByPermutation(tg(), perm)());
+                }
+                else writeField(dir, tableName, local);
+            };
+            auto putV = [&](const fileName& dir, const word& tableName, const vectorField& local)
+            {
+                if (Pstream::parRun())
+                {
+                    tmp<vectorField> tg = gatherFieldToMaster(local);
+                    if (Pstream::master()) writeField(dir, tableName, reorderByPermutation(tg(), perm)());
+                }
+                else writeField(dir, tableName, local);
+            };
+
+            if (firstTime)
+            {
+                vectorField cf(gp.size());
+                forAll(gp, a) cf[a] = mesh_.boundaryMesh()[gp[a]].faceCentres()[gl[a]];
+                putV(pd, "points", cf);
+                if (Pstream::master())
+                {
+                    {
+                        OFstream os(pd/"pointsTime");
+                        os.precision(17);
+                        os  << "FoamFile { version 2.0; format ascii; class dictionary; object pointsTime; }" << nl
+                            << "pointsTime " << mesh_.time().value() << ";" << nl;
+                    }
+                    {
+                        OFstream os(pd/"extractionMetadata");
+                        writeFoamFileHeader(os, "dictionary", "extractionMetadata");
+                        os  << "// boundary faces of the source stored as a cut boundary of the window:" << nl
+                            << "// the source's boundary values and their normal gradients (outward) per frame" << nl;
+                        os.writeEntry("cutGroup", g.name);
+                        os.writeEntry("normalGradientOrientation", word("outward"));
+                        os.writeEntry("deltaT", mesh_.time().deltaTValue());
+                    }
+                }
+            }
+
+            for (const word& fieldName : fieldNames_)
+            {
+                if (const auto* sfPtr = mesh_.findObject<volScalarField>(fieldName))
+                {
+                    const bool grad = extractGradients_ && gradientFieldNames_.found(fieldName);
+                    scalarField v(gp.size()), dv(gp.size());
+                    label lastPatch = -1;
+                    scalarField fv, sn;
+                    forAll(gp, a)
+                    {
+                        const fvPatchScalarField& pf = sfPtr->boundaryField()[gp[a]];
+                        if (gp[a] != lastPatch)
+                        {
+                            lastPatch = gp[a];
+                            // the face value the source used: on a coupled patch the interpolant of the cell and
+                            // its (transformed) pair cell -- formed here, since a processor patch field holds the
+                            // pair cell's value, not the interpolant
+                            if (pf.coupled())
+                            {
+                                const scalarField& w = mesh_.boundary()[gp[a]].weights();
+                                fv = w*pf.patchInternalField() + (1.0 - w)*pf.patchNeighbourField();
+                            }
+                            else
+                            {
+                                fv = pf;
+                            }
+                            // v1.2: a coupled patch field has no snGrad() without the delta coefficients
+                            // ("Not implemented"): the slope of the pair across the face, by hand
+                            if (grad)
+                            {
+                                if (pf.coupled())
+                                {
+                                    sn = mesh_.boundary()[gp[a]].deltaCoeffs()
+                                        *(pf.patchNeighbourField() - pf.patchInternalField());
+                                }
+                                else
+                                {
+                                    sn = pf.snGrad();
+                                }
+                            }
+                        }
+                        v[a] = fv[gl[a]];
+                        if (grad) dv[a] = sn[gl[a]];
+                    }
+                    putS(td, fieldName, v);
+                    if (grad) putS(td, "grad" + fieldName, dv);
+                }
+                else if (const auto* vfPtr = mesh_.findObject<volVectorField>(fieldName))
+                {
+                    const bool grad = extractVectorGradients_ && vectorGradientFieldNames_.found(fieldName);
+                    vectorField v(gp.size()), dv(gp.size());
+                    label lastPatch = -1;
+                    vectorField fv, sn;
+                    forAll(gp, a)
+                    {
+                        const fvPatchVectorField& pf = vfPtr->boundaryField()[gp[a]];
+                        if (gp[a] != lastPatch)
+                        {
+                            lastPatch = gp[a];
+                            if (pf.coupled())
+                            {
+                                const scalarField& w = mesh_.boundary()[gp[a]].weights();
+                                fv = w*pf.patchInternalField() + (1.0 - w)*pf.patchNeighbourField();
+                            }
+                            else
+                            {
+                                fv = pf;
+                            }
+                            // v1.2: a coupled patch field has no snGrad() without the delta coefficients
+                            // ("Not implemented"): the slope of the pair across the face, by hand
+                            if (grad)
+                            {
+                                if (pf.coupled())
+                                {
+                                    sn = mesh_.boundary()[gp[a]].deltaCoeffs()
+                                        *(pf.patchNeighbourField() - pf.patchInternalField());
+                                }
+                                else
+                                {
+                                    sn = pf.snGrad();
+                                }
+                            }
+                        }
+                        v[a] = fv[gl[a]];
+                        if (grad) dv[a] = sn[gl[a]];
+                    }
+                    putV(td, fieldName, v);
+                    if (grad) putV(td, "grad" + fieldName, dv);
+                }
+            }
+        }
+    }
+}
+
+
+void Foam::functionObjects::resimExtract::writeFrameAngles()
+{
+    if (!frameAnglesWanted_ || frameAnglesState_ == 2)
+    {
+        return;
+    }
+    const fileName base = outputDir_/"constant"/"boundaryData";
+    const scalar t = mesh_.time().value();
+
+    if (frameAnglesState_ == 0)
+    {
+        frameAnglesState_ = 2;
+
+        // the rotatingMotion entry of constant/dynamicMeshDict whose
+        // cellZone holds every cell beside the window faces (no cellZone:
+        // the whole mesh); any omega Function1
+        const fileName f = mesh_.time().globalPath()/"constant"/"dynamicMeshDict";
+        if (!isFile(f))
+        {
+            Info<< type() << " " << name() << ": frameAngles -- no "
+                << "constant/dynamicMeshDict (a static source): nothing written" << endl;
+            return;
+        }
+        IFstream is(f);
+        const dictionary dmd(is);
+        struct rotEntry { dictionary coeffs; word zone; };
+        std::vector<rotEntry> found;
+        std::function<void(const dictionary&, const word&, const bool)> scan =
+        [&](const dictionary& d, const word& zoneIn, const bool multiSB)
+        {
+            word zone(zoneIn);
+            if (d.found("cellZone"))
+            {
+                ITstream& zs = d.lookup("cellZone");
+                if (zs.size() == 1 && zs[0].isWord()) zone = zs[0].wordToken();
+            }
+            if
+            (
+                d.found("solidBodyMotionFunction")
+             && d.get<word>("solidBodyMotionFunction") == "rotatingMotion"
+            )
+            {
+                rotEntry e;
+                e.coeffs = d.optionalSubDict("rotatingMotionCoeffs");
+                e.zone = (zone == "none") ? word::null : zone;
+                found.push_back(e);
+                return;
+            }
+            for (const entry& e : d)
+            {
+                if (!e.isDict()) continue;
+                const bool multi = e.keyword().starts_with("multiSolidBody");
+                scan(e.dict(), multiSB ? word(e.keyword()) : zone, multi);
+            }
+        };
+        scan(dmd, word::null, false);
+
+        label nAll = faceCellsInside_.size();
+        reduce(nAll, sumOp<label>());
+        label chosen = -1;
+        forAll(found, k)
+        {
+            const rotEntry& e = found[k];
+            if (e.zone.empty()) { chosen = k; break; }
+            const label zi = mesh_.cellZones().findZoneID(e.zone);
+            if (zi < 0) continue;
+            bitSet in(mesh_.nCells());
+            in.set(mesh_.cellZones()[zi]);
+            label nIn = 0;
+            for (const label celli : faceCellsInside_)
+            {
+                if (in.test(celli)) ++nIn;
+            }
+            reduce(nIn, sumOp<label>());
+            if (nIn == nAll && nAll > 0) { chosen = k; break; }
+        }
+        if (chosen < 0)
+        {
+            Info<< type() << " " << name() << ": frameAngles -- no solidBody"
+                << " rotatingMotion of dynamicMeshDict moves the window ("
+                << label(found.size()) << " rotatingMotion entries): nothing written" << endl;
+            return;
+        }
+        frameMotion_ = found[chosen].coeffs;
+        frameOmegaFn_ = Function1<scalar>::New("omega", frameMotion_, &mesh_.time());
+        frameAnglesState_ = 1;
+
+        if (Pstream::master())
+        {
+            mkDir(base);
+            {
+                OFstream os(base/"frameRotating");
+                writeFoamFileHeader(os, "dictionary", "frameRotating");
+                os.precision(17);
+                os.writeEntry("type", word("rotatingTable"));
+                os.writeEntry("theta0", frameOmegaFn_->integrate(0, t));
+                os.writeEntry("selectionTime", t);
+                frameMotion_.writeEntry("motion", os);
+            }
+            if (!isFile(base/"frameAngles"))
+            {
+                std::ofstream fa((base/"frameAngles").c_str(), std::ios::trunc);
+                fa  << "# t thetaTable thetaApplied omega (rad, rad, rad/s):"
+                       " theta = integral 0..t of omega about the motion axis\n";
+            }
+        }
+        Info<< type() << " " << name() << ": frameAngles -- the rotating"
+            << " motion of the window (cellZone "
+            << (found[chosen].zone.empty() ? word("(whole mesh)") : found[chosen].zone)
+            << ") written to " << base/"frameRotating"
+            << "; one line per frame in frameAngles" << endl;
+    }
+
+    if (Pstream::master())
+    {
+        // the solid-body motion applies exactly this integral: the table
+        // angle and the applied angle are the same number on the CPU
+        const scalar th = frameOmegaFn_->integrate(0, t);
+        char line[256];
+        std::snprintf
+        (
+            line, sizeof line, "%s %.17g %.17g %.17g\n",
+            mesh_.time().timeName().c_str(), double(th), double(th),
+            double(frameOmegaFn_->value(t))
+        );
+        std::ofstream fa((base/"frameAngles").c_str(), std::ios::app);
+        fa << line;
+    }
+}
+
+
 void Foam::functionObjects::resimExtract::initializeSubset()
 {
     if (subsetInitialized_)
@@ -142,10 +1415,14 @@ void Foam::functionObjects::resimExtract::initializeSubset()
     {
         Info<< " " << region_.p1 << " to " << region_.p2;
     }
-    else
+    else if (region_.type == extractionRegion::CYLINDER)
     {
         Info<< " axis " << region_.p1 << " to " << region_.p2
             << " R=" << region_.radius;
+    }
+    else
+    {
+        Info<< " '" << region_.zoneName << "'";
     }
     Info<< endl;
 
@@ -158,29 +1435,47 @@ void Foam::functionObjects::resimExtract::initializeSubset()
     const vectorField& cellCentres = mesh_.cellCentres();
     labelList cellsInBox;
 
-    forAll(cells, celli)
+    if (region_.type == extractionRegion::CELLZONE)
     {
-        const cell& c = cells[celli];
-        bool allVerticesInside = true;
-
-        // Check all vertices of all faces of this cell
-        for (const label facei : c)
+        // Selection by zone membership: the zone IS the region (exact,
+        // no vertex test — topoSet already produced whole cells)
+        const label zoneId = mesh_.cellZones().findZoneID(region_.zoneName);
+        if (zoneId < 0)
         {
-            const face& f = faces[facei];
-            for (const label pointi : f)
-            {
-                if (!region_.contains(points[pointi]))
-                {
-                    allVerticesInside = false;
-                    break;
-                }
-            }
-            if (!allVerticesInside) break;
+            FatalErrorInFunction
+                << "cellZone '" << region_.zoneName
+                << "' not found in the mesh. Available cellZones: "
+                << mesh_.cellZones().names()
+                << exit(FatalError);
         }
-
-        if (allVerticesInside)
+        cellsInBox = mesh_.cellZones()[zoneId];
+    }
+    else
+    {
+        forAll(cells, celli)
         {
-            cellsInBox.append(celli);
+            const cell& c = cells[celli];
+            bool allVerticesInside = true;
+
+            // Check all vertices of all faces of this cell
+            for (const label facei : c)
+            {
+                const face& f = faces[facei];
+                for (const label pointi : f)
+                {
+                    if (!region_.contains(points[pointi]))
+                    {
+                        allVerticesInside = false;
+                        break;
+                    }
+                }
+                if (!allVerticesInside) break;
+            }
+
+            if (allVerticesInside)
+            {
+                cellsInBox.append(celli);
+            }
         }
     }
 
@@ -203,6 +1498,14 @@ void Foam::functionObjects::resimExtract::initializeSubset()
 
     // Build set of cells inside box for fast lookup
     labelHashSet cellsInBoxSet(cellsInBox);
+
+    // Multi-zone motion layout, no band: decide the frame from the
+    // window cells alone (with a band, the call sits after the band is
+    // grown so the band is checked too)
+    if (!extractGhostCells_)
+    {
+        resolveMotionFrame(cellsInBox, labelList());
+    }
 
     // Ghost cell identification: nGhostLayers_ layers outside the extraction box
     if (extractGhostCells_)
@@ -298,6 +1601,9 @@ void Foam::functionObjects::resimExtract::initializeSubset()
         }
 
         uniqueGhostCells_ = ghostSet.sortedToc();
+
+        // Multi-zone motion layout: window AND band must sit in one zone
+        resolveMotionFrame(cellsInBox, uniqueGhostCells_);
 
         label localGhosts = uniqueGhostCells_.size();
         label totalGhosts = localGhosts;
@@ -631,6 +1937,157 @@ void Foam::functionObjects::resimExtract::initializeSubset()
                     << endl;
             }
         }
+
+        // v1.2 (extractOuterFlux; development stage 54): the OUTER faces of the band -- the source's
+        // internal faces between a band cell and a cell that is neither in
+        // the window nor in the band (= the oldInternalFaces patch of the
+        // mode-2 window).  A face on a processor boundary is contributed by
+        // the rank that holds its band cell.  Sign: outward from the band.
+        if (extractOuterFlux_)
+        {
+            DynamicList<label> oFaces, oCells;
+            DynamicList<scalar> oSign;
+            const labelList& fOwn = mesh_.faceOwner();
+            const labelList& fNei = mesh_.faceNeighbour();
+            for (label facei = 0; facei < mesh_.nInternalFaces(); ++facei)
+            {
+                const label o = fOwn[facei], n = fNei[facei];
+                if (ghostSet.found(o) && !allCells.found(n))
+                {
+                    oFaces.append(facei); oCells.append(o); oSign.append(scalar(1));
+                }
+                else if (ghostSet.found(n) && !allCells.found(o))
+                {
+                    oFaces.append(facei); oCells.append(n); oSign.append(scalar(-1));
+                }
+            }
+            if (Pstream::parRun())
+            {
+                PstreamBuffers pBufs(Pstream::commsTypes::nonBlocking);
+                const polyBoundaryMesh& bm = mesh_.boundaryMesh();
+                forAll(bm, patchi)
+                {
+                    const polyPatch& pp = bm[patchi];
+                    if (isA_procNonCyclic(pp))
+                    {
+                        const processorPolyPatch& procPatch =
+                            refCast<const processorPolyPatch>(pp);
+                        UOPstream toNbr(procPatch.neighbProcNo(), pBufs);
+                        labelList status(pp.size());
+                        forAll(pp, i)
+                        {
+                            status[i] = allCells.found(pp.faceCells()[i]) ? 1 : 0;
+                        }
+                        toNbr << status;
+                    }
+                }
+                pBufs.finishedSends();
+                forAll(bm, patchi)
+                {
+                    const polyPatch& pp = bm[patchi];
+                    if (isA_procNonCyclic(pp))
+                    {
+                        const processorPolyPatch& procPatch =
+                            refCast<const processorPolyPatch>(pp);
+                        UIPstream fromNbr(procPatch.neighbProcNo(), pBufs);
+                        labelList nbrStatus;
+                        fromNbr >> nbrStatus;
+                        forAll(pp, i)
+                        {
+                            const label ci = pp.faceCells()[i];
+                            if (ghostSet.found(ci) && !nbrStatus[i])
+                            {
+                                // (the flux of a processor face is outward from the local cell)
+                                oFaces.append(pp.start() + i); oCells.append(ci); oSign.append(scalar(1));
+                            }
+                        }
+                    }
+                }
+            }
+            const labelList outerCells(oCells);
+            outerFaceIndices_ = labelList(oFaces);
+            outerSign_ = scalarField(oSign);
+
+            if (Pstream::parRun())
+            {
+                labelIOList faceProcAddrO
+                (
+                    IOobject
+                    (
+                        "faceProcAddressing",
+                        mesh_.facesInstance(),
+                        polyMesh::meshSubDir,
+                        mesh_,
+                        IOobject::MUST_READ,
+                        IOobject::NO_WRITE
+                    )
+                );
+                labelIOList cellProcAddrO
+                (
+                    IOobject
+                    (
+                        "cellProcAddressing",
+                        mesh_.facesInstance(),
+                        polyMesh::meshSubDir,
+                        mesh_,
+                        IOobject::MUST_READ,
+                        IOobject::NO_WRITE
+                    )
+                );
+                List<labelList> gF(Pstream::nProcs()), gC(Pstream::nProcs());
+                labelList& lF = gF[Pstream::myProcNo()];
+                labelList& lC = gC[Pstream::myProcNo()];
+                lF.setSize(outerFaceIndices_.size());
+                lC.setSize(outerFaceIndices_.size());
+                forAll(outerFaceIndices_, i)
+                {
+                    lF[i] = mag(faceProcAddrO[outerFaceIndices_[i]]) - 1;
+                    lC[i] = cellProcAddrO[outerCells[i]];
+                }
+                Pstream::gatherList(gF);
+                Pstream::gatherList(gC);
+                if (Pstream::master())
+                {
+                    label total = 0;
+                    forAll(gF, proci) total += gF[proci].size();
+                    labelList allF(total), allC(total);
+                    label off = 0;
+                    forAll(gF, proci)
+                    {
+                        forAll(gF[proci], i)
+                        {
+                            allF[off] = gF[proci][i];
+                            allC[off] = gC[proci][i];
+                            ++off;
+                        }
+                    }
+                    outerSortPermutation_ = sortedOrder(allF);
+                    outerStoreFaces_.setSize(total);
+                    outerStoreOwner_.setSize(total);
+                    forAll(outerSortPermutation_, i)
+                    {
+                        const label a = outerSortPermutation_[i];
+                        outerStoreFaces_[i] = allF[a];
+                        outerStoreOwner_[i] =
+                            findSortedIndex(sortedSourceGhostCells_, allC[a]);
+                    }
+                }
+            }
+            else
+            {
+                outerStoreFaces_ = outerFaceIndices_;
+                outerStoreOwner_.setSize(outerFaceIndices_.size());
+                forAll(outerCells, i)
+                {
+                    outerStoreOwner_[i] =
+                        findSortedIndex(uniqueGhostCells_, outerCells[i]);
+                }
+            }
+            label nOuter = outerFaceIndices_.size();
+            reduce(nOuter, sumOp<label>());
+            Info<< "    Outer faces of the band (extractOuterFlux): "
+                << nOuter << " total" << endl;
+        }
     }
 
     // Check if extraction region touches wall patches (informational).
@@ -684,6 +2141,9 @@ void Foam::functionObjects::resimExtract::initializeSubset()
                 << endl;
         }
     }
+
+    // v1.2: the physical patches stored as a cut boundary
+    initCutPatches(cellsInBox);
 
     // Identify boundary faces of the extraction region:
     // 1. Internal faces where one cell is inside, one is outside
@@ -1264,11 +2724,26 @@ void Foam::functionObjects::resimExtract::gatherAndWriteSubsetMesh()
                 os.writeEntry("boxMin", region_.p1);
                 os.writeEntry("boxMax", region_.p2);
             }
-            else
+            else if (region_.type == extractionRegion::CYLINDER)
             {
                 os.writeEntry("cylinderPoint1", region_.p1);
                 os.writeEntry("cylinderPoint2", region_.p2);
                 os.writeEntry("cylinderRadius", region_.radius);
+            }
+            else if (region_.type == extractionRegion::PLANES)
+            {
+                os.writeEntry("planePoints", region_.planePoints);
+                os.writeEntry("planeNormals", region_.planeNormals);
+            }
+            else
+            {
+                os.writeEntry("cellZoneName", region_.zoneName);
+                if (!zoneFilePath_.empty())
+                {
+                    // (v1.2: resimInit reads the same list when the
+                    // source mesh has no such zone)
+                    os.writeEntry("zoneFile", zoneFilePath_);
+                }
             }
             os.writeEntry("nGlobalFaces", nGlobalFaces_);
         }
@@ -1686,6 +3161,15 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
             }
         }
 
+        {
+            // the time at which these points were written: the replay of a rotating window turns the store's
+            // points from this time to its own start (resimWindowRecipe::rotationFromCase)
+            OFstream os(boundaryDir / "pointsTime");
+            os.precision(17);
+            os  << "FoamFile { version 2.0; format ascii; class dictionary; object pointsTime; }" << nl
+                << "pointsTime " << mesh_.time().value() << ";" << nl;
+        }
+
         // Write extraction metadata for validation during reconstruction.
         // Preserve any pre-existing metadata so that resume runs (detected in
         // read()) keep the original extractionStartTime, openfoamVersion, etc.
@@ -1725,6 +3209,16 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
             const unsigned int timePrecision = IOstream::defaultPrecision();
             os.writeEntry("timePrecision", timePrecision);
 
+            // stage 44: the normal gradients (grad<field>) are d/dn along the
+            // subset's outward normal (older stores: the source face's
+            // owner -> neighbour normal for scalar fields; v1.2: also with
+            // normalGradientOrientation source or controlDict resimLegacy)
+            os.writeEntry
+            (
+                "normalGradientOrientation",
+                word(orientNormalGradients_ ? "outward" : "source")
+            );
+
             // Write startTime for reference
             os.writeEntry("extractionStartTime", runTime.value());
 
@@ -1742,16 +3236,31 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
                 os.writeEntry("boxMin", region_.p1);
                 os.writeEntry("boxMax", region_.p2);
             }
-            else
+            else if (region_.type == extractionRegion::CYLINDER)
             {
                 os.writeEntry("cylinderPoint1", region_.p1);
                 os.writeEntry("cylinderPoint2", region_.p2);
                 os.writeEntry("cylinderRadius", region_.radius);
             }
+            else if (region_.type == extractionRegion::PLANES)
+            {
+                os.writeEntry("planePoints", region_.planePoints);
+                os.writeEntry("planeNormals", region_.planeNormals);
+            }
+            else
+            {
+                os.writeEntry("cellZoneName", region_.zoneName);
+                if (!zoneFilePath_.empty())
+                {
+                    // (v1.2: resimInit reads the same list when the
+                    // source mesh has no such zone)
+                    os.writeEntry("zoneFile", zoneFilePath_);
+                }
+            }
 
             // Write pRefPoint at center of extraction region
             // This ensures consistent pressure reference between source and reconstruction
-            point pRefPoint = region_.centre();
+            point pRefPoint = regionCentre_;
             os << nl << "// Pressure reference point (center of extraction region)" << nl;
             os.writeEntry("pRefPoint", pRefPoint);
 
@@ -1786,6 +3295,42 @@ void Foam::functionObjects::resimExtract::writeSubsetMesh()
             // mesh it is a snapshot only.  Consumed by the replay member
             // via the pimpleFoamPrecise PIMPLE flag sourceWallDist.
             os.writeEntry("extractWallDist", extractWallDist_);
+
+            // Rotating-frame block (additive): consumed by
+            // resimRotorFrame and by the co-rotating replay's hard
+            // startup check.  theta0 is the rotation angle of the (already
+            // moved) mesh at THIS moment — the subset-selection time — the
+            // orientation at which the subset mesh above was written.
+            // Written at max_digits10 so the doubles round-trip exactly
+            // (the whole point of the single source of truth).
+            if (frameRotating_)
+            {
+                const scalar theta0 = frameOmega_*runTime.value();
+
+                os << nl << "// Rotating-frame metadata (see resimRotorFrame)"
+                   << nl;
+
+                const unsigned int oldPrec = os.precision(17);
+
+                os.beginBlock("frame");
+                os.writeEntry("type", word("rotating"));
+                os.writeEntry("origin", frameOrigin_);
+                os.writeEntry("axis", frameAxis_);
+                os.writeEntry("omega", frameOmega_);
+                os.writeEntry("theta0", theta0);
+                os.writeEntry("selectionTime", runTime.value());
+                if (!frameCellZone_.empty())
+                {
+                    os.writeEntry("cellZone", frameCellZone_);
+                }
+                os.endBlock();
+
+                os.precision(oldPrec);
+
+                Info<< "        frame: omega = " << frameOmega_
+                    << ", theta0 = " << theta0
+                    << " (at t = " << runTime.value() << ")" << endl;
+            }
 
             Info<< "    Written extraction metadata:" << nl
                 << "        openfoamVersion = " << foamVersion::version << nl
@@ -2010,7 +3555,7 @@ Foam::functionObjects::resimExtract::computeNormalGradient
         {
             label facei = oldInternalFaceIndices_[i];
 
-            // Face normal pointing outward from subset (from inside to outside)
+            // The source face normal (owner -> neighbour); turned below
             vector Sf = faceAreasAll[facei];
             scalar magSf = mag(Sf);
             vector n = Sf / (magSf + SMALL);
@@ -2033,8 +3578,15 @@ Foam::functionObjects::resimExtract::computeNormalGradient
             scalar w = faceWeights_[i];
             vector gradFace = w * gradInside + (1.0 - w) * gradOutside;
 
-            // Normal gradient = grad(field) . n
-            normalGrad[i] = gradFace & n;
+            // Normal gradient = grad(field) . n, n = the subset's OUTWARD normal
+            // (stage 44, 2026-10-22): Sf is owner -> neighbour of the source
+            // mesh, outward only when the inside cell is the owner; turn it
+            // otherwise (as computeNormalGradientVector does), so the written
+            // gradp is the refGrad of the replay's mixed condition
+            const scalar sgn =
+                (!orientNormalGradients_ || faceCellsInside_[i] == mesh_.faceOwner()[facei])
+              ? scalar(1) : scalar(-1);
+            normalGrad[i] = sgn*(gradFace & n);
         }
     }
     else
@@ -2044,7 +3596,7 @@ Foam::functionObjects::resimExtract::computeNormalGradient
         {
             label facei = oldInternalFaceIndices_[i];
 
-            // Face normal pointing outward from subset
+            // The source face normal (owner -> neighbour); turned below
             vector Sf = faceAreasAll[facei];
             scalar magSf = mag(Sf);
             vector n = Sf / (magSf + SMALL);
@@ -2055,8 +3607,15 @@ Foam::functionObjects::resimExtract::computeNormalGradient
             scalar w = faceWeights_[i];
             vector gradFace = w * gradInside + (1.0 - w) * gradOutside;
 
-            // Normal gradient = grad(field) . n
-            normalGrad[i] = gradFace & n;
+            // Normal gradient = grad(field) . n, n = the subset's OUTWARD normal
+            // (stage 44, 2026-10-22): Sf is owner -> neighbour of the source
+            // mesh, outward only when the inside cell is the owner; turn it
+            // otherwise (as computeNormalGradientVector does), so the written
+            // gradp is the refGrad of the replay's mixed condition
+            const scalar sgn =
+                (!orientNormalGradients_ || faceCellsInside_[i] == mesh_.faceOwner()[facei])
+              ? scalar(1) : scalar(-1);
+            normalGrad[i] = sgn*(gradFace & n);
         }
     }
 
@@ -2274,6 +3833,8 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
             {
                 writeField(boundaryTimeDir, fieldName, tfaceValues());
             }
+            if (extractNeighbours_) writeNeighbourTable(boundaryTimeDir, fieldName, *sfPtr);
+            if (extractNeighbours_ && extractNeighbourGradients_) writeNeighbourGradient(boundaryTimeDir, fieldName, *sfPtr);
             continue;
         }
 
@@ -2303,7 +3864,17 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
             {
                 writeField(boundaryTimeDir, fieldName, tfaceValues());
             }
+            if (extractNeighbours_) writeNeighbourTable(boundaryTimeDir, fieldName, *vfPtr);
+            if (extractNeighbours_ && extractNeighbourGradients_) writeNeighbourGradient(boundaryTimeDir, fieldName, *vfPtr);
         }
+    }
+
+    // the internal-face mode-3 statics: the outside cell's normal distance
+    // n_out & (C_N - C_f) and its centre, once
+    if (extractNeighbours_ && !nbrStaticWritten_)
+    {
+        writeNeighbourStatics();
+        nbrStaticWritten_ = true;
     }
 
     // Extract gradients if enabled (for pressure-coupled BC)
@@ -2508,6 +4079,67 @@ void Foam::functionObjects::resimExtract::writeBoundaryData()
                     << endl;
             }
         }
+    }
+
+    // v1.2 (extractRimFlux, off by default; development
+    // stage 46): the source's face flux on the window faces, as the solver
+    // leaves phi at the end of the step (relative to the mesh on a moving
+    // mesh), written window-outward
+    if (extractRimFlux_)
+    {
+        const auto* phiPtr = mesh_.findObject<surfaceScalarField>("phi");
+        if (phiPtr)
+        {
+            const label nInt = mesh_.nInternalFaces();
+            scalarField rimPhi(oldInternalFaceIndices_.size());
+            forAll(rimPhi, i)
+            {
+                const label facei = oldInternalFaceIndices_[i];
+                const scalar sgn =
+                    (faceCellsInside_[i] == mesh_.faceOwner()[facei])
+                  ? scalar(1) : scalar(-1);
+                if (facei < nInt)
+                {
+                    rimPhi[i] = sgn*(*phiPtr)[facei];
+                }
+                else
+                {
+                    const label patchi = mesh_.boundaryMesh().whichPatch(facei);
+                    const label pfi = facei - mesh_.boundaryMesh()[patchi].start();
+                    rimPhi[i] = sgn*phiPtr->boundaryField()[patchi][pfi];
+                }
+            }
+            writeRimScalars(boundaryTimeDir, "phi", rimPhi);
+        }
+        else
+        {
+            WarningInFunction
+                << "extractRimFlux: no surfaceScalarField phi at t = "
+                << timeName << endl;
+        }
+    }
+
+    // v1.2: once, the sign that turns a normal gradient taken along
+    // the source face normal to the window's outward normal (+1: the window
+    // cell is the source owner of the face).  With the default orientation
+    // the stored gradients are outward already and the file is only a record;
+    // with normalGradientOrientation source it lets the replay turn them
+    // (resimPressure gradpOutward)
+    if (extractGradSign_ && !gradSignWritten_)
+    {
+        gradSignWritten_ = true;
+        scalarField sgn(oldInternalFaceIndices_.size());
+        forAll(sgn, i)
+        {
+            sgn[i] =
+                (faceCellsInside_[i] == mesh_.faceOwner()[oldInternalFaceIndices_[i]])
+              ? scalar(1) : scalar(-1);
+        }
+        writeRimScalars
+        (
+            outputDir_/"constant"/"boundaryData"/"oldInternalFaces",
+            "gradpSign", sgn
+        );
     }
 }
 
@@ -2816,6 +4448,89 @@ void Foam::functionObjects::resimExtract::writeGhostCellData()
             }
         }
     }
+
+    // v1.2 (extractOuterFlux, off by default): the source's flux on
+    // the band's outer faces, outward from the band (relative to the mesh on
+    // a moving mesh), and once the faces themselves
+    if (extractOuterFlux_)
+    {
+        const fileName ghostDir =
+            outputDir_ / "constant" / "boundaryData" / "ghostCells";
+        const label nOuterLocal = outerFaceIndices_.size();
+        if (!outerStaticWritten_)
+        {
+            outerStaticWritten_ = true;
+            vectorField oSf(nOuterLocal), oCf(nOuterLocal);
+            forAll(outerFaceIndices_, i)
+            {
+                oSf[i] = outerSign_[i]*mesh_.faceAreas()[outerFaceIndices_[i]];
+                oCf[i] = mesh_.faceCentres()[outerFaceIndices_[i]];
+            }
+            if (Pstream::parRun())
+            {
+                tmp<vectorField> tgSf = gatherFieldToMaster(oSf);
+                tmp<vectorField> tgCf = gatherFieldToMaster(oCf);
+                if (Pstream::master())
+                {
+                    writeField(ghostDir, "outerSf", reorderByPermutation(tgSf(), outerSortPermutation_)());
+                    writeField(ghostDir, "outerCentres", reorderByPermutation(tgCf(), outerSortPermutation_)());
+                }
+            }
+            else
+            {
+                writeField(ghostDir, "outerSf", oSf);
+                writeField(ghostDir, "outerCentres", oCf);
+            }
+            if (Pstream::master())
+            {
+                {
+                    OFstream os(ghostDir/"outerFaces");
+                    writeFoamFileHeader(os, "labelList", "outerFaces");
+                    os << outerStoreFaces_;
+                }
+                {
+                    OFstream os(ghostDir/"outerOwner");
+                    writeFoamFileHeader(os, "labelList", "outerOwner");
+                    os << outerStoreOwner_;
+                }
+            }
+            Info<< type() << " " << name()
+                << ": Written the band's outer faces (outerFaces, outerOwner,"
+                << " outerSf, outerCentres); outerPhi per frame" << endl;
+        }
+        const auto* phiPtr = mesh_.findObject<surfaceScalarField>("phi");
+        if (phiPtr)
+        {
+            const label nInt = mesh_.nInternalFaces();
+            scalarField oPhi(nOuterLocal);
+            forAll(outerFaceIndices_, i)
+            {
+                const label facei = outerFaceIndices_[i];
+                if (facei < nInt)
+                {
+                    oPhi[i] = outerSign_[i]*(*phiPtr)[facei];
+                }
+                else
+                {
+                    const label patchi = mesh_.boundaryMesh().whichPatch(facei);
+                    const label pfi = facei - mesh_.boundaryMesh()[patchi].start();
+                    oPhi[i] = outerSign_[i]*phiPtr->boundaryField()[patchi][pfi];
+                }
+            }
+            if (Pstream::parRun())
+            {
+                tmp<scalarField> tg = gatherFieldToMaster(oPhi);
+                if (Pstream::master())
+                {
+                    writeField(ghostTimeDir, "outerPhi", reorderByPermutation(tg(), outerSortPermutation_)());
+                }
+            }
+            else
+            {
+                writeField(ghostTimeDir, "outerPhi", oPhi);
+            }
+        }
+    }
 }
 
 
@@ -3020,10 +4735,182 @@ void Foam::functionObjects::resimExtract::updateMetadataTimesteps()
 
 
 template<class Type>
+void Foam::functionObjects::resimExtract::writeNeighbourTable
+(
+    const fileName& dir,
+    const word& fieldName,
+    const GeometricField<Type, fvPatchField, volMesh>& vf
+) const
+{
+    tmp<Field<Type>> tv = interpolateToFaces(vf, true);
+    if (Pstream::parRun())
+    {
+        tmp<Field<Type>> tg = gatherFieldToMaster(tv());
+        if (Pstream::master())
+        {
+            writeField(dir, "nbr" + fieldName, reorderByPermutation(tg(), oldFaceSortPermutation_)());
+        }
+    }
+    else
+    {
+        writeField(dir, "nbr" + fieldName, tv());
+    }
+}
+
+
+template<class Type>
+void Foam::functionObjects::resimExtract::writeOutsideTable
+(
+    const fileName& dir,
+    const word& tableName,
+    const GeometricField<Type, fvPatchField, volMesh>& vf
+) const
+{
+    tmp<Field<Type>> tv = interpolateToFaces(vf, true);
+    if (Pstream::parRun())
+    {
+        tmp<Field<Type>> tg = gatherFieldToMaster(tv());
+        if (Pstream::master())
+        {
+            writeField(dir, tableName, reorderByPermutation(tg(), oldFaceSortPermutation_)());
+        }
+    }
+    else
+    {
+        writeField(dir, tableName, tv());
+    }
+}
+
+
+// Refinement brief 6 (2026-11-19, the development line): the gradient of the
+// outside cell, exactly the one the convection scheme of the source takes
+// there (LimitedScheme: fvc::grad of the limited quantity -- the field itself
+// for a scalar and for the V schemes, magSqr(field) for a vector with a plain
+// scheme; cubic: gaussGrad)
+void Foam::functionObjects::resimExtract::writeNeighbourGradient
+(
+    const fileName& dir,
+    const word& fieldName,
+    const volScalarField& sf
+) const
+{
+    typedef resimRimScheme RS;
+    const RS::nbrGradType g = RS::nbrGradNeed(mesh_, "div(phi," + fieldName + ')', false);
+    if (g == RS::NBR_NONE) return;
+    const word table(RS::nbrGradTable(g, fieldName));
+    if (RS::firstSay("extract " + name() + " " + table))
+    {
+        Info<< type() << " " << name() << ": div(phi," << fieldName << ") takes the gradients of both cells of a face:"
+            << " neighbour-gradient table " << table << " per frame (3 values per face)" << endl;
+    }
+    if (g == RS::NBR_GAUSSGRAD)
+    {
+        const tmp<volVectorField> tg = fv::gaussGrad<scalar>(mesh_).grad(sf);
+        writeOutsideTable(dir, table, tg());
+    }
+    else
+    {
+        const tmp<volVectorField> tg = fvc::grad(sf);
+        writeOutsideTable(dir, table, tg());
+    }
+}
+
+
+void Foam::functionObjects::resimExtract::writeNeighbourGradient
+(
+    const fileName& dir,
+    const word& fieldName,
+    const volVectorField& vf
+) const
+{
+    typedef resimRimScheme RS;
+    const RS::nbrGradType g = RS::nbrGradNeed(mesh_, "div(phi," + fieldName + ')', true);
+    if (g == RS::NBR_NONE) return;
+    const word table(RS::nbrGradTable(g, fieldName));
+    if (RS::firstSay("extract " + name() + " " + table))
+    {
+        Info<< type() << " " << name() << ": div(phi," << fieldName << ") takes the gradients of both cells of a face:"
+            << " neighbour-gradient table " << table << " per frame (" << RS::nbrGradComponents(g, true)
+            << " values per face)" << endl;
+    }
+    if (g == RS::NBR_GRADMAGSQR)
+    {
+        const volScalarField lPhi(magSqr(vf));
+        const tmp<volVectorField> tg = fvc::grad(lPhi);
+        writeOutsideTable(dir, table, tg());
+    }
+    else if (g == RS::NBR_GAUSSGRAD)
+    {
+        const tmp<volTensorField> tg = fv::gaussGrad<vector>(mesh_).grad(vf);
+        writeOutsideTable(dir, table, tg());
+    }
+    else
+    {
+        const tmp<volTensorField> tg = fvc::grad(vf);
+        writeOutsideTable(dir, table, tg());
+    }
+}
+
+
+void Foam::functionObjects::resimExtract::writeNeighbourStatics() const
+{
+    const fileName dir = outputDir_/"constant"/"boundaryData"/"oldInternalFaces";
+    // the outside cell centres (exchanged across processor faces as the values)
+    tmp<vectorField> tCo = interpolateToFaces(mesh_.C(), true);
+    const vectorField& Co = tCo();
+    scalarField dn(Co.size());
+    forAll(dn, i)
+    {
+        const label f = oldInternalFaceIndices_[i];
+        const vector& Sf = mesh_.faceAreas()[f];
+        const scalar sgn = (faceCellsInside_[i] == mesh_.faceOwner()[f]) ? scalar(1) : scalar(-1);
+        const vector n = sgn*Sf/mag(Sf);
+        dn[i] = n & (Co[i] - mesh_.faceCentres()[f]);
+    }
+    if (Pstream::parRun())
+    {
+        tmp<scalarField> tg = gatherFieldToMaster(dn);
+        if (Pstream::master())
+        {
+            writeField(dir, "nbrDistance", reorderByPermutation(tg(), oldFaceSortPermutation_)());
+        }
+    }
+    else
+    {
+        writeField(dir, "nbrDistance", dn);
+    }
+    // the centres of the outside cells (the positions of the nbr<field> values, nbrPoints): the second layer of the spatial recipe of a
+    // refined window with a stepped rim (resimWindowRecipe, two layers) and the true neighbour centre of the exact
+    // outflow face on a same-mesh fixed window.  At the time of points / pointsTime (the first frame).
+    if (extractNeighbourPoints_)
+    {
+        if (Pstream::parRun())
+        {
+            tmp<vectorField> tg = gatherFieldToMaster(Co);
+            if (Pstream::master())
+            {
+                writeField(dir, "nbrPoints", reorderByPermutation(tg(), oldFaceSortPermutation_)());
+            }
+        }
+        else
+        {
+            writeField(dir, "nbrPoints", Co);
+        }
+    }
+    const scalar dnMin = gMin(dn);
+    Info<< type() << " " << name() << ": neighbour tables nbr<field> per frame, nbrDistance ["
+        << dnMin << ", " << gMax(dn) << "] m" << (extractNeighbourPoints_ ? ", nbrPoints" : "")
+        << (dnMin <= 0 ? " -- NON-POSITIVE distance: a window face whose outside cell centre lies on the window side" : "")
+        << endl;
+}
+
+
+template<class Type>
 Foam::tmp<Foam::Field<Type>>
 Foam::functionObjects::resimExtract::interpolateToFaces
 (
-    const GeometricField<Type, fvPatchField, volMesh>& vf
+    const GeometricField<Type, fvPatchField, volMesh>& vf,
+    const bool outsideOnly
 ) const
 {
     auto tfaceValues = tmp<Field<Type>>::New(faceCellsInside_.size());
@@ -3104,13 +4991,15 @@ Foam::functionObjects::resimExtract::interpolateToFaces
             {
                 // Remote cell - use exchanged value
                 const Type& valueOutside = iter.val();
-                faceValues[facei] = w * valueInside + (1.0 - w) * valueOutside;
+                faceValues[facei] =
+                    outsideOnly ? valueOutside : w * valueInside + (1.0 - w) * valueOutside;
             }
             else
             {
                 // Local cell
                 const Type& valueOutside = vf[faceCellsOutside_[facei]];
-                faceValues[facei] = w * valueInside + (1.0 - w) * valueOutside;
+                faceValues[facei] =
+                    outsideOnly ? valueOutside : w * valueInside + (1.0 - w) * valueOutside;
             }
         }
     }
@@ -3123,7 +5012,8 @@ Foam::functionObjects::resimExtract::interpolateToFaces
             const Type& valueOutside = vf[faceCellsOutside_[facei]];
             const scalar w = faceWeights_[facei];
 
-            faceValues[facei] = w * valueInside + (1.0 - w) * valueOutside;
+            faceValues[facei] =
+                outsideOnly ? valueOutside : w * valueInside + (1.0 - w) * valueOutside;
         }
     }
 
@@ -3274,6 +5164,15 @@ Foam::functionObjects::resimExtract::resimExtract
     extractGhostCells_(false),
     nGhostLayers_(1),
     extractWallDist_(false),
+    frameRotating_(false),
+    frameOrigin_(Zero),
+    frameAxis_(0, 0, 1),
+    frameOmega_(0),
+    frameCellZone_(),
+    multiMotionLayout_(false),
+    motionEntries_(),
+    userFrameDict_(),
+    motionFrameResolved_(false),
     uniqueGhostCells_(),
     ghostCellsWritten_(false),
     wallDistWritten_(false)
@@ -3288,7 +5187,7 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
 {
     fvMeshFunctionObject::read(dict);
 
-    // Read extraction region (box or cylinder)
+    // Read extraction region (box, cylinder or cellZone)
     if (dict.found("box"))
     {
         region_.type = extractionRegion::BOX;
@@ -3309,18 +5208,186 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
         region_.p2 = p2;
         region_.radius = r;
     }
+    else if (dict.found("cellZone"))
+    {
+        region_.type = extractionRegion::CELLZONE;
+        region_.zoneName = dict.get<word>("cellZone");
+        // v1.2: the window as a list of cells (zoneFile):
+        // the zone is added when the mesh lacks it
+        if (dict.found("zoneFile"))
+        {
+            addZoneFromFile(region_.zoneName, dict.get<fileName>("zoneFile"));
+        }
+    }
+    else if (dict.found("planes"))
+    {
+        // v1.2: the window as the intersection of 1 ... 6 (or more)
+        // half-spaces:  planes ( ((point) (outward normal)) ... );
+        region_.type = extractionRegion::PLANES;
+        const List<Tuple2<point, vector>> pl(dict.lookup("planes"));
+        if (pl.empty())
+        {
+            FatalIOErrorInFunction(dict)
+                << "planes: at least one ((point) (outward normal)) is needed"
+                << exit(FatalIOError);
+        }
+        region_.planePoints.setSize(pl.size());
+        region_.planeNormals.setSize(pl.size());
+        forAll(pl, k)
+        {
+            const scalar m = mag(pl[k].second());
+            if (m < VSMALL)
+            {
+                FatalIOErrorInFunction(dict)
+                    << "planes: entry " << k << " has a zero normal"
+                    << exit(FatalIOError);
+            }
+            region_.planePoints[k] = pl[k].first();
+            region_.planeNormals[k] = pl[k].second()/m;
+        }
+        Info<< type() << " " << name() << ": window bounded by " << pl.size()
+            << " cut plane(s); the source's own boundary closes it elsewhere" << endl;
+    }
     else
     {
         FatalIOErrorInFunction(dict)
-            << "Must specify 'box' or 'cylinder' extraction region"
+            << "Must specify 'box', 'cylinder', 'cellZone' or 'planes' extraction region"
             << exit(FatalIOError);
     }
     region_.init();
 
+    // Region reference point: geometric centre, or (cellZone) the
+    // volume-weighted centroid of the zone cells (global in parallel)
+    if (region_.type == extractionRegion::CELLZONE)
+    {
+        const label zoneId = mesh_.cellZones().findZoneID(region_.zoneName);
+        if (zoneId < 0)
+        {
+            FatalIOErrorInFunction(dict)
+                << "cellZone '" << region_.zoneName
+                << "' not found in the mesh. Available cellZones: "
+                << mesh_.cellZones().names()
+                << exit(FatalIOError);
+        }
+        const labelList& zc = mesh_.cellZones()[zoneId];
+        const scalarField& V = mesh_.V();
+        const vectorField& C = mesh_.cellCentres();
+        vector cSum(Zero);
+        scalar vSum = 0;
+        for (const label celli : zc)
+        {
+            cSum += V[celli]*C[celli];
+            vSum += V[celli];
+        }
+        reduce(cSum, sumOp<vector>());
+        reduce(vSum, sumOp<scalar>());
+        regionCentre_ = cSum/max(vSum, VSMALL);
+    }
+    else if (region_.type != extractionRegion::PLANES)
+    {
+        regionCentre_ = region_.centre();
+    }
+
+    // v1.2: the pressure reference point is the CENTRE OF A CELL of
+    // the window -- the cell nearest to the volume centroid of the window's
+    // cells.  resimFoam v1.1 used the geometric centre of the region: it can
+    // lie exactly on a face between two processes (the reference cell is then
+    // found on two ranks, or on none, and the parallel run stops), and for a
+    // window bounded by planes or reaching beyond the source it need not lie
+    // in the mesh at all.  A cell centre is strictly inside one cell.
+    // controlDict resimLegacy: the v1.1 point (not for a planes window).
+    if
+    (
+        !resimLegacy::on(mesh_.time())
+     || region_.type == extractionRegion::PLANES
+    )
+    {
+        const vectorField& C = mesh_.cellCentres();
+        const scalarField& V = mesh_.V();
+        bitSet inRegion(mesh_.nCells());
+        if (region_.type == extractionRegion::CELLZONE)
+        {
+            inRegion.set(mesh_.cellZones()[mesh_.cellZones().findZoneID(region_.zoneName)]);
+        }
+        else
+        {
+            forAll(C, celli)
+            {
+                if (region_.contains(C[celli])) inRegion.set(celli);
+            }
+        }
+        vector cSum(Zero);
+        scalar vSum = 0;
+        for (const label celli : inRegion)
+        {
+            cSum += V[celli]*C[celli];
+            vSum += V[celli];
+        }
+        reduce(cSum, sumOp<vector>());
+        reduce(vSum, sumOp<scalar>());
+        if (vSum <= VSMALL)
+        {
+            FatalIOErrorInFunction(dict)
+                << "The extraction region holds no cell centre of the mesh"
+                << exit(FatalIOError);
+        }
+        const point target(cSum/vSum);
+        // v1.2: the choice must not depend on the number of
+        // processes.  On a window that is symmetric about its centroid
+        // several cells are at the same distance from it; the nearest one was
+        // then decided by the rounding of the parallel sums above and by the
+        // rank number (2026-11-23: another cell with 8 than with 16 processes,
+        // the stored pressure differing by a constant).  Now: of the cells
+        // whose distance is the smallest within a tolerance (1e-6 of the mean
+        // cell size of the window), the one with the smallest x, then the
+        // smallest y, then the smallest z (each within the same tolerance).
+        label nIn = 0;
+        for (const label celli : inRegion)
+        {
+            (void)celli;
+            ++nIn;
+        }
+        reduce(nIn, sumOp<label>());
+        const scalar eps = 1e-6*Foam::cbrt(vSum/scalar(max(nIn, label(1))));
+        scalar best = GREAT;
+        for (const label celli : inRegion)
+        {
+            best = min(best, mag(C[celli] - target));
+        }
+        const scalar gBest = returnReduce(best, minOp<scalar>());
+        DynamicList<label> cand;
+        for (const label celli : inRegion)
+        {
+            if (mag(C[celli] - target) <= gBest + eps) cand.append(celli);
+        }
+        for (direction cmpt = 0; cmpt < 3; ++cmpt)
+        {
+            scalar lo = GREAT;
+            for (const label celli : cand) lo = min(lo, C[celli][cmpt]);
+            reduce(lo, minOp<scalar>());
+            DynamicList<label> kept;
+            for (const label celli : cand)
+            {
+                if (C[celli][cmpt] <= lo + eps) kept.append(celli);
+            }
+            cand.transfer(kept);
+        }
+        // (one cell is left, on one process; should two centres coincide
+        // within the tolerance, the lowest rank and its first cell)
+        label owner = cand.size() ? label(Pstream::myProcNo()) : labelMax;
+        reduce(owner, minOp<label>());
+        vector chosen((owner == label(Pstream::myProcNo())) ? vector(C[cand[0]]) : vector(Zero));
+        reduce(chosen, sumOp<vector>());
+        regionCentre_ = chosen;
+        Info<< type() << " " << name() << ": pressure reference point = the centre "
+            << regionCentre_ << " of the window cell nearest to the centroid "
+            << target << " of the window" << endl;
+    }
+
     // Enforce pRefPoint at center of extraction region in source simulation
     // This must be done early (in read()) before the pressure solver uses fvSolution
     {
-        point pRefPoint = region_.centre();
+        point pRefPoint = regionCentre_;
 
         // Get non-const reference to the solution dictionary
         // The fvMesh stores fvSolution internally, we access it through solutionDict()
@@ -3391,6 +5458,184 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
             << nGhostLayers_ << " layer(s)" << endl;
     }
 
+    // --- Rotating-frame metadata (additive; see resimExtract.H) ----------
+    // Auto-detect from the case's constant/dynamicMeshDict: motion solver
+    // solidBody + solidBodyMotionFunction rotatingMotion, with a constant
+    // scalar omega (a non-constant Function1 has no single omega to record;
+    // it is reported and skipped).  An explicit optional 'frame' sub-dict
+    // is validated ENTRY-BY-ENTRY against the detected values and refused
+    // on any mismatch — the single source of truth stays dynamicMeshDict.
+    {
+        // Re-read (runTimeModifiable) after the window was selected: a
+        // multi-layout frame already resolved from the window cells is
+        // kept — initializeSubset() will not run again.  Everything
+        // else is re-detected from scratch, as before.
+        const bool keepResolved =
+            multiMotionLayout_ && motionFrameResolved_ && subsetInitialized_;
+        if (!keepResolved)
+        {
+            frameRotating_ = false;
+        }
+
+        dictionary dmd;
+        // Calea GLOBALA a cazului: in paralel, constantPath() ar arata spre
+        // processorN/constant, unde dynamicMeshDict nu exista (bug gasit la
+        // prima inregistrare paralela pe TSG, 2026-09-26) — detectia tacea
+        // si blocul frame lipsea din antet.
+        const fileName dmdPath =
+            mesh_.time().rootPath()/mesh_.time().globalCaseName()
+           /"constant"/"dynamicMeshDict";
+        if (isFile(dmdPath))
+        {
+            IFstream dmdIs(dmdPath);
+            dmd.read(dmdIs);
+        }
+
+        // Multi-zone layouts (dynamicMultiMotionSolverFvMesh with one
+        // sub-dict per moving zone, or a top-level multiSolidBody solver):
+        // several motions coexist, so the frame is decided from the
+        // window cells in initializeSubset() -> resolveMotionFrame().
+        multiMotionLayout_ = collectMotionEntries(dmd);
+        if (!keepResolved)
+        {
+            motionFrameResolved_ = false;
+        }
+
+        // optionalSubDict returns the dict itself when absent -> handles
+        // both the flat layout and the solidBodyCoeffs { ... } layout.
+        const dictionary& sb = dmd.optionalSubDict("solidBodyCoeffs");
+        word sbmf;
+        if
+        (
+            !multiMotionLayout_
+         && sb.readIfPresent("solidBodyMotionFunction", sbmf)
+         && sbmf == "rotatingMotion"
+        )
+        {
+            const dictionary& rmc =
+                sb.optionalSubDict("rotatingMotionCoeffs");
+
+            // omega must be a plain scalar (optionally 'constant <val>')
+            // to be recordable; mirror the tolerant parse used by
+            // makeRotorFrameStore.py.
+            const bool omegaOk = readConstantOmega(rmc, frameOmega_);
+
+            if (omegaOk)
+            {
+                frameOrigin_ = rmc.get<vector>("origin");
+                frameAxis_ = rmc.get<vector>("axis");
+                sb.readIfPresent("cellZone", frameCellZone_);
+                if (frameCellZone_ == "none") frameCellZone_.clear();
+                frameRotating_ = true;
+
+                Info<< type() << " " << name()
+                    << ": rotating source detected (dynamicMeshDict): "
+                    << "omega = " << frameOmega_
+                    << ", axis = " << frameAxis_
+                    << ", origin = " << frameOrigin_;
+                if (!frameCellZone_.empty())
+                {
+                    Info<< ", cellZone = " << frameCellZone_;
+                }
+                Info<< nl
+                    << "    frame block will be written into"
+                    << " extractionMetadata"
+                    << (
+                           frameCellZone_.empty()
+                         ? ""
+                         : " if the window lies inside that zone"
+                       )
+                    << endl;
+
+                // v1.2: a re-read after the window was found static (the
+                // census of resolveMotionFrame) keeps that decision
+                if (singleFrameStatic_ && subsetInitialized_)
+                {
+                    frameRotating_ = false;
+                }
+            }
+            else
+            {
+                WarningInFunction
+                    << "rotatingMotion with non-constant omega:"
+                    << " frame block NOT written (no single omega"
+                    << " to record)" << endl;
+            }
+        }
+
+        // Explicit user 'frame' sub-dict: validate, never trust retyping
+        const dictionary* userFramePtr = dict.findDict("frame");
+        userFrameDict_.clear();
+        if (userFramePtr && multiMotionLayout_)
+        {
+            // Multi layout: the governing entry is only known once the
+            // window cells are selected; keep a copy and validate it in
+            // resolveMotionFrame().  Refuse right away when no entry can
+            // ever provide a frame.
+            bool anyRotating = false;
+            for (const motionZoneEntry& e : motionEntries_)
+            {
+                anyRotating = anyRotating || e.rotating;
+            }
+            if (!anyRotating)
+            {
+                FatalIOErrorInFunction(dict)
+                    << "'frame' given explicitly but no motion entry of "
+                    << dmdPath << " is a solidBody rotatingMotion with"
+                    << " constant omega" << nl
+                    << "The single source of truth for the frame is the"
+                    << " source case's dynamicMeshDict (spec 5b)." << nl
+                    << exit(FatalIOError);
+            }
+            userFrameDict_ = *userFramePtr;
+            Info<< type() << " " << name()
+                << ": explicit 'frame' block will be validated against"
+                << " the governing motion entry at window selection"
+                << endl;
+        }
+        else if (userFramePtr)
+        {
+            if (!frameRotating_)
+            {
+                FatalIOErrorInFunction(dict)
+                    << "'frame' given explicitly but no solidBody"
+                    << " rotatingMotion with constant omega was detected"
+                    << " in " << dmdPath << nl
+                    << "The single source of truth for the frame is the"
+                    << " source case's dynamicMeshDict (spec 5b)." << nl
+                    << exit(FatalIOError);
+            }
+
+            const vector uOrigin = userFramePtr->get<vector>("origin");
+            const vector uAxis = userFramePtr->get<vector>("axis");
+            const scalar uOmega = userFramePtr->get<scalar>("omega");
+
+            if
+            (
+                uOrigin != frameOrigin_
+             || uAxis != frameAxis_
+             || uOmega != frameOmega_
+            )
+            {
+                FatalIOErrorInFunction(dict)
+                    << "Explicit 'frame' disagrees with dynamicMeshDict"
+                    << " (bit-exact comparison, spec 5b):" << nl
+                    << "    frame:           origin " << uOrigin
+                    << " axis " << uAxis << " omega " << uOmega << nl
+                    << "    dynamicMeshDict: origin " << frameOrigin_
+                    << " axis " << frameAxis_
+                    << " omega " << frameOmega_ << nl
+                    << "Fix or remove the 'frame' block; omega is never"
+                    << " retyped by hand." << nl
+                    << exit(FatalIOError);
+            }
+
+            Info<< type() << " " << name()
+                << ": explicit 'frame' block validated against"
+                << " dynamicMeshDict (bit-exact)" << endl;
+        }
+    }
+
     // FROZEN WALL-DISTANCE store (strict-0 remedy for wall-distance
     // shadowing on transported-turbulence sources).  Default: follows
     // extractGhostCells (the store is a band+ROI construct).
@@ -3410,6 +5655,68 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
             << ": Frozen wall-distance extraction enabled "
             << "(one-time yWall/yWallCells store)" << endl;
     }
+
+    // Scalar normal gradients along the subset's outward normal (stage 44 of
+    // the development line, 89241dd: the fix of resimFoam v1.1,
+    // which projected on the source face normal).  normalGradientOrientation
+    // source, or controlDict resimLegacy true: the v1.1 orientation.
+    {
+        const bool legacy = resimLegacy::on(mesh_.time());
+        const word o = dict.getOrDefault<word>
+        (
+            "normalGradientOrientation", legacy ? "source" : "outward"
+        );
+        if (o != "outward" && o != "source")
+        {
+            FatalIOErrorInFunction(dict)
+                << "normalGradientOrientation " << o << ": outward or source"
+                << exit(FatalIOError);
+        }
+        orientNormalGradients_ = (o == "outward");
+        if (!orientNormalGradients_)
+        {
+            Info<< type() << " " << name()
+                << ": scalar normal gradients along the SOURCE face normal"
+                << " (the resimFoam v1.1 orientation)" << endl;
+        }
+    }
+
+    // The neighbour tables of the internal-face mode 3 (default on; off with
+    // controlDict resimLegacy true: the v1.1 store)
+    extractNeighbours_ = dict.getOrDefault<bool>
+    (
+        "extractNeighbours", !resimLegacy::on(mesh_.time())
+    );
+    extractNeighbourGradients_ =
+        dict.getOrDefault<bool>("extractNeighbourGradients", true);
+
+    // v1.2: physical patches stored as a cut boundary
+    cutPatchNames_ = dict.getOrDefault<wordList>("cutPatches", wordList());
+
+    // v1.2: the faces of a cyclic patch cut on one side are stored
+    // as a cut boundary (false: the extraction stops instead)
+    storeCutCoupledFaces_ =
+        dict.getOrDefault<bool>("storeCutCoupledFaces", true);
+
+    // v1.2: the optional tables (see resimExtract.H)
+    extractRimFlux_ = dict.getOrDefault<bool>("extractRimFlux", false);
+    extractOuterFlux_ =
+        dict.getOrDefault<bool>("extractOuterFlux", false) && extractGhostCells_;
+    frameAnglesWanted_ = dict.getOrDefault<bool>("frameAngles", false);
+    extractGradSign_ = dict.getOrDefault<bool>
+    (
+        "extractGradSign", !resimLegacy::on(mesh_.time())
+    );
+    if (extractRimFlux_ || extractOuterFlux_ || frameAnglesWanted_)
+    {
+        Info<< type() << " " << name() << ": optional tables:"
+            << (extractRimFlux_ ? " extractRimFlux (oldInternalFaces/<time>/phi)" : "")
+            << (extractOuterFlux_ ? " extractOuterFlux (ghostCells/<time>/outerPhi)" : "")
+            << (frameAnglesWanted_ ? " frameAngles (frameRotating, frameAngles)" : "")
+            << endl;
+    }
+    extractNeighbourPoints_ =
+        dict.getOrDefault<bool>("extractNeighbourPoints", true);
 
     // Read gradient extraction options (for pressure-coupled BC)
     extractGradients_ = dict.getOrDefault<bool>("extractGradients", false);
@@ -3589,7 +5896,28 @@ bool Foam::functionObjects::resimExtract::read(const dictionary& dict)
             << mesh_.time().timeName()
             << " to close the resume-boundary gap." << endl;
         initializeSubset();
-        writeSubsetMesh();    // existing extractionMetadata preserved (see writeSubsetMesh)
+        // The subset mesh of the FIRST run is kept: for a rigidly moving window
+        // (the runner channel) the stored points are the geometry of the first
+        // frame, and rewriting them here would store the rotor at the resume
+        // time instead (the PL recording of 2026-10-29: the blade store's mesh
+        // was overwritten at the 21.7 s restart, the window could no longer be
+        // matched to the source at 20.5 s).  Collective decision as above.
+        bool meshOnDisk = false;
+        if (Pstream::master())
+        {
+            meshOnDisk = isFile(outputDir_ / "constant" / "polyMesh" / "points");
+        }
+        Pstream::broadcast(meshOnDisk);
+        if (meshOnDisk)
+        {
+            meshWritten_ = true;
+            Info<< type() << " " << name()
+                << ": the subset mesh of the first run is kept (not rewritten at the resume time)" << endl;
+        }
+        else
+        {
+            writeSubsetMesh();    // existing extractionMetadata preserved (see writeSubsetMesh)
+        }
         writeBoundaryData();
     }
 
@@ -3622,6 +5950,12 @@ bool Foam::functionObjects::resimExtract::execute()
     // This is critical - the resim BC needs data at every timestep
     writeBoundaryData();
 
+    // v1.2: the rotating motion and the angle of this frame
+    writeFrameAngles();
+
+    // v1.2: the physical patches stored as a cut boundary
+    writeCutPatchData();
+
     // Write ghost cell data alongside boundary data
     if (extractGhostCells_)
     {
@@ -3653,19 +5987,19 @@ bool Foam::functionObjects::resimExtract::write()
 template Foam::tmp<Foam::Field<Foam::scalar>>
 Foam::functionObjects::resimExtract::interpolateToFaces<Foam::scalar>
 (
-    const GeometricField<scalar, fvPatchField, volMesh>&
+    const GeometricField<scalar, fvPatchField, volMesh>&, const bool
 ) const;
 
 template Foam::tmp<Foam::Field<Foam::vector>>
 Foam::functionObjects::resimExtract::interpolateToFaces<Foam::vector>
 (
-    const GeometricField<vector, fvPatchField, volMesh>&
+    const GeometricField<vector, fvPatchField, volMesh>&, const bool
 ) const;
 
 template Foam::tmp<Foam::Field<Foam::tensor>>
 Foam::functionObjects::resimExtract::interpolateToFaces<Foam::tensor>
 (
-    const GeometricField<tensor, fvPatchField, volMesh>&
+    const GeometricField<tensor, fvPatchField, volMesh>&, const bool
 ) const;
 
 template Foam::tmp<Foam::Field<Foam::scalar>>

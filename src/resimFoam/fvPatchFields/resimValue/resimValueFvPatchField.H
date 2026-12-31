@@ -37,15 +37,28 @@ Description
     leave with minimal reflection while secular drift is corrected.
 
     Reads pre-computed face values from boundaryData directory structure.
-    Unlike timeVaryingMappedFixedValue, this BC:
-    - Does NO spatial interpolation (values are pre-computed for exact faces)
-    - Only does temporal interpolation between available timesteps
-    - Expects face values computed via linear cell-to-face interpolation
+    - On a window whose faces are the source's faces the tables are used
+      face by face; only the time is interpolated between the stored frames.
+    - On a window with other faces (resimInit -refineLevel / -coarsenLevel,
+      or a decomposed window) the tables are mapped in space: a fixed window
+      by spatialInterpolation2D (the six faces of an axis-aligned box, as
+      resimFoam v1.1), a rotating or co-rotating window by the surface
+      recipe after turning the store's points to the window position
+      (spatialRecipe auto | box | surface, see resimFaceRecipe.H).
+    - The stored face value is the LINEAR interpolant of the two source cells
+      beside the face (resimExtract), whatever convection scheme the source
+      used: for a source with a centred scheme it is the value the source
+      itself used on that face; for a limited or upwind-biased scheme it is
+      not (measured on the article's window with limitedLinear: the limiter
+      acts on 28-37 % of the window faces and the scheme's face value
+      differs there from the stored one by 3-4 % of the free-stream
+      velocity, 0.1-0.3 % in the flux).  The internal-face rule
+      (resimInternalFace) uses the source's own scheme on the window faces.
 
     The boundaryData structure:
     \verbatim
         constant/boundaryData/<patchName>/
-            points              (optional, not used - no spatial mapping)
+            points              (the store's face centres; used for the spatial mapping)
             <time1>/
                 <fieldName>     (face values as Field<Type>)
             <time2>/
@@ -104,6 +117,7 @@ SourceFiles
 #include "mixedFvPatchFields.H"
 #include "instantList.H"
 #include "spatialInterpolation2D.H"
+#include "resimFaceRecipe.H"
 #include "boundBox.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -175,6 +189,35 @@ private:
 
         //- SPONGE: name of the flux field used for flow-direction detection
         word phiName_;
+
+        //- Stage 38 (relativeFlux, default false): on a moving mesh classify
+        //  the faces by the flux relative to the moving faces (phi -
+        //  fvc::meshPhi(U)) instead of the absolute flux the pressure
+        //  corrector leaves in phi when U's conditions are evaluated
+        bool relativeFlux_;
+
+        //- Stage 41: subtract the mesh flux only while phi is absolute (the
+        //  solver registers resimPhiAbsolute = 1 around the U evaluation after
+        //  the pressure solve); the U matrix assembly sees the relative phi
+        bool relativeFluxStateAware_;
+
+        //- Variant C (2026-11-20, d9aaf1e; keyword outflowMemory).  false: an
+        //  OUTFLOW face is made without the memory of its own old values:
+        //  valueFraction 0, so the face value is the own cell plus the stored
+        //  normal gradient over the face distance (refGrad = the gradU table
+        //  with useRefGrad; a zero gradient otherwise).  Inflow faces keep
+        //  the rule (the table value, valueFraction 1); the inflow / outflow
+        //  decision is unchanged.  true: the resimFoam v1.1 rule (the
+        //  advective relaxation from the face's own old values).
+        //  Default in v1.2 (defaultOutflowMemory): false for the VELOCITY
+        //  (variant C, the rule validated on the rotor windows and on the
+        //  square cylinder), true for scalars (k, omega ...: variant C was
+        //  not tested on them) and for everything with controlDict
+        //  resimLegacy true.
+        bool outflowMemory_;
+
+        //- The default of outflowMemory (see above)
+        static bool defaultOutflowMemory(const Time& runTime);
 
         //- ADVECTIVE: relaxation length scale toward the source value at
         //  outflow faces (k = w*dt/lInf). Larger = more transmissive,
@@ -374,6 +417,13 @@ private:
 
         //- Whether spatial interpolation has been initialized
         mutable bool spatialInterpInitialized_;
+
+        //- v1.2: the surface recipe and the rotation of the store's
+        //  points for a refined, coarsened or decomposed window that rotates
+        //  or co-rotates (boundary entry spatialRecipe auto | box | surface,
+        //  spatialRecipeLimiter; see resimFaceRecipe.H).  A fixed window and
+        //  controlDict resimLegacy keep spatialInterpolation2D (v1.1)
+        mutable resimFaceRecipe faceRecipe_;
 
 
     // Private Member Functions

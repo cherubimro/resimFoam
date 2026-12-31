@@ -1,0 +1,10 @@
+run/
+case/0/
+case/0.[0-9]*/
+case/[1-9]*/
+case/log.*
+case/processor*/
+case/constant/polyMesh/
+case/constant/dynamicMeshDict
+case/system/blockMeshDict
+case/system/extract.dict

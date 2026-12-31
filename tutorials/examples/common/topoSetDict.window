@@ -1,0 +1,21 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      topoSetDict;
+}
+
+// The window: the ring 0.03 < r < 0.055 inside the rotating zone (r < 0.06)
+// of the 2D mixer.  Its two rims are circles that follow the mesh; the parts
+// of the four impeller blades between r = 0.03 and r = 0.05 are walls inside
+// the window (they become corotWallVelocity walls in the co-rotating case).
+actions
+(
+    { name ringWinCells; type cellSet; action new;
+      source cylinderToCell; p1 (0 0 -1); p2 (0 0 1); radius 0.055; }
+    { name ringWinCells; type cellSet; action delete;
+      source cylinderToCell; p1 (0 0 -1); p2 (0 0 1); radius 0.03; }
+    { name ringWin; type cellZoneSet; action new;
+      source setToCellZone; set ringWinCells; }
+);

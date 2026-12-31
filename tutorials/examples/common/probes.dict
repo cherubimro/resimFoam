@@ -1,0 +1,20 @@
+    // Validation probes — three stations inside the extraction window
+    // box ((0.10 -0.175 0.02) (0.45 0.175 0.37)).  The same fragment is
+    // spliced into BOTH the source-run controlDict and the subset replay
+    // controlDict, so the two probe series sample identical physical
+    // points at identical times (fixed deltaT 1e-4, timeFormat general).
+    windowProbes
+    {
+        type            probes;
+        libs            (sampling);
+        writeControl    timeStep;
+        writeInterval   1;
+        timeStart       0.02;
+        fields          (U p);
+        probeLocations
+        (
+            (0.15  0.00  0.196)
+            (0.25  0.05  0.196)
+            (0.40 -0.05  0.196)
+        );
+    }

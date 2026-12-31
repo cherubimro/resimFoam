@@ -382,10 +382,10 @@ exact frame file is read directly (binary or ASCII auto-detected from
 the \code{FoamFile} header).  Otherwise, with
 \code{allowTimeInterpolation true}, the option scans the frame directory
 once, brackets the solver time with four frames
-$t_0<t_1\le t\le t_2<t_3$, and evaluates a \emph{centripetal Catmull--Rom}
+$t_0<t_1\le t\le t_2<t_3$, and evaluates a \emph{Catmull--Rom}
 cubic (Barry--Goldman pyramid with knot spacing
-$k_{j+1}=k_j+\sqrt{t_{j+1}-t_j}$): $C^1$, interpolating $t_1,t_2$,
-overshoot-free on non-uniform frame spacing.  Fewer than four distinct
+$k_{j+1}=k_j+\sqrt{t_{j+1}-t_j}$), interpolating $t_1,t_2$; for uniformly
+spaced frames the knots are uniform and the cubic is $C^1$ in time.  Fewer than four distinct
 bracket frames (range ends), or scheme \code{linear}, degrade gracefully
 to linear interpolation; without \code{allowTimeInterpolation} a missing
 frame is fatal, never extrapolated.

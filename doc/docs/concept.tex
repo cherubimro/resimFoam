@@ -1,6 +1,6 @@
 % ======================================================================
 % concept.tex — fragment, \input by user-manual.tex.
-% Body of /home/bu/concept.tex (the standalone concept document), verbatim;
+% Body of the standalone concept document, verbatim;
 % the master preamble provides the palette, tikzset styles and macros.
 % ======================================================================
 % ============================================================ SECTION 1
@@ -494,7 +494,7 @@ anatomize each mode.
       interface-flux pin &
       statistical; tracks the source everywhere incl.\ far wake
       ($\le3.1\%$ peak $\uv$) &
-      $24.2\times$ interior at $N{=}50$; 44.1--69.7 core-h/replay &
+      $24\times$ interior at $N{=}50$; 44.1--69.7 core-h/replay &
       16 ranks pinned, 96 sponge
       (\code{preserveFaceZones} $+$ hierarchical $+$ DIC-PCG) \\
     \textcolor{modethree}{\textsf{\textbf{3 --- face tables}}} &
@@ -705,7 +705,7 @@ decoupling stability from accuracy: the measured divergence of the
 12-bit reconstruction is $1.9\times10^{-15}$.  Pressure has no
 divergence constraint and is quantized directly.  The validated floor
 --- 12-bit block-float $\bA$ plus 8-bit band $p$ (``A-12$+$p-8'',
-590~kB/frame) --- is $24.2\times$ smaller than the interior reference
+590~kB/frame) --- is $24\times$ smaller than the interior reference
 at $N{=}50$; the potential's $1.28\times$ value-count overhead is the
 price of divergence safety.  In parallel, the pinned path needs no new
 solver code, only a decomposition recipe: preserve the interface faces
@@ -766,7 +766,7 @@ with pinned matrix rows); the sponge path runs at 96 ranks.
       at (12.55,3.42)
       {\textbf{\color{secondarygreen!55!black}divergence-safe: quantize
         $\bA$} --- block-float 12-bit $\bA$ $+$ 8-bit band $p$
-       (A-12$+$p-8, 590 kB/frame, $24.2\times$ interior at $N{=}50$):
+       (A-12$+$p-8, 590 kB/frame, $24\times$ interior at $N{=}50$):
        $\operatorname{div}$ of the reconstruction $=1.9\times10^{-15}$,
        for \emph{any} bit depth of $\bA$};
     \node[card, draw=divred, fill=divred!8, align=left,
@@ -936,20 +936,25 @@ a practical parallel cap of about 16 ranks.
 Modes 2--3 store one frame every $N$ solver steps (mode 1 stores every
 step) and reconstruct the boundary history during replay.  Replay-side
 consumers evaluate the tables at \emph{arbitrary} solver times: within
-the store, the four bracketing frames feed a \emph{centripetal
-Catmull--Rom} cubic,
+the store, the four bracketing frames feed a \emph{Catmull--Rom}
+cubic~\cite{Barry1988} whose knots are spaced by the square root of the
+time intervals (the exponent $\tfrac12$ of the centripetal
+parameterization~\cite{Yuksel2011}, applied here to the frame times
+rather than to the distance between the stored values),
 \begin{equation}
   q(t)\;=\;\mathrm{CR}\bigl(q_0,q_1,q_2,q_3;\,s(t)\bigr),
   \qquad
   s_{j+1}\;=\;s_j+\sqrt{\lvert t_{j+1}-t_j\rvert},
   \label{eq:cr}
 \end{equation}
-a cubic in the centripetal parameter $s$ that passes through
-$q_1,q_2$, is $C^1$, and does not overshoot for non-uniform spacing
-(Fig.~\ref{fig:time}).  Near the range ends the scheme falls back to
+a cubic in the parameter $s$ that passes through $q_1,q_2$ and is
+$C^1$ in $s$.  For uniformly spaced frames (constant $N\Delta t$) the
+knots are uniform and the scheme is the uniform Catmull--Rom cubic,
+which is $C^1$ in time (Fig.~\ref{fig:time}); for non-uniformly spaced
+frames the slope in time changes at a frame where the spacing changes.  Near the range ends the scheme falls back to
 linear interpolation; extrapolation beyond the store is
-\emph{refused}.  The cubic matters beyond accuracy: it keeps the
-imposed boundary forcing $C^1$ in time, so adaptive time stepping and
+\emph{refused}.  The cubic matters beyond accuracy: at a uniform
+cadence it keeps the imposed boundary forcing $C^1$ in time, so adaptive time stepping and
 sub-cadence $\Delta t$ see no derivative kinks at frame boundaries ---
 with linear interpolation, every stored frame injects a small impulsive
 change of slope.  The production cadence is $N{=}50$: one frame per
@@ -1034,7 +1039,7 @@ lookup is exact and interpolation is disabled.
     \node[pill, fill=secondarylight, draw=secondarygreen,
           text=secondarygreen!50!black, inner sep=5pt,
           font=\sffamily\footnotesize, anchor=west] at (0.42,3.72)
-      {centripetal Catmull--Rom cubic:\ \
+      {Catmull--Rom cubic:\ \
        $s_{j+1}=s_j+\sqrt{|t_{j+1}-t_j|}$};
     % legend: frame marker
     \node[diamond, fill=secondarygreen, draw=white, line width=0.9pt,
@@ -1045,10 +1050,10 @@ lookup is exact and interpolation is disabled.
   \caption{Temporal reconstruction of the boundary history.  Stored
   frames (green diamonds) arrive every $N\,\Delta t$; the solver
   queries the tables at arbitrary times (purple ticks).  Each query is
-  answered by a centripetal Catmull--Rom cubic through the four
+  answered by a Catmull--Rom cubic through the four
   bracketing frames $q_0\dots q_3$ (orange halos), which passes through
-  $q_1,q_2$, stays $C^1$ across frame boundaries, and does not
-  overshoot for non-uniform spacing; the first and last segments fall
+  $q_1,q_2$ and, for uniformly spaced frames, stays $C^1$ across frame
+  boundaries; the first and last segments fall
   back to linear, and queries beyond the store are refused --- the
   usable replay interval is trimmed by the interpolation stencil at
   both ends.}
@@ -1070,7 +1075,7 @@ The three modes answer three different questions:
   for archives with an exactness requirement.
 \item \emph{Statistical fidelity everywhere, including the far wake;
   robust parallel replay} --- \textcolor{modetwo}{\textsf{\textbf{mode
-  2}}}.  $24.2\times$ interior reduction at the validated floor; adds
+  2}}}.  $24\times$ interior reduction at the validated floor; adds
   no far-wake bias; pay the vector-potential encoder and the
   three-layer band, and respect the cadence ceiling and the band-$p$
   cliff.

@@ -37,6 +37,8 @@ License
 #include "surfaceFields.H"
 #include "primitivePatchInterpolation.H"
 #include "resimMetadataString.H"
+#include "resimLegacy.H"
+#include "Pstream.H"
 #include <type_traits>
 
 // * * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * //
@@ -139,10 +141,26 @@ Foam::Field<Type> Foam::resimTableFvPatchField<Type>::readFieldData
         Field<Type> data(is);
 
         // Check if spatial interpolation is needed
-        if (data.size() != this->patch().size())
+        if
+    (
+        data.size() != this->patch().size()
+        // (several processes: every process takes this branch, so that the
+        //  collective parts of the recipe run on all of them, also on one
+        //  that happens to hold the whole patch)
+     || (Pstream::parRun() && !resimLegacy::on(this->db().time()))
+    )
         {
             // Initialize spatial interpolation if not done
             initSpatialInterpolation();
+            if (faceRecipe_.use())
+            {
+                // v1.2: the surface recipe (a rotating or co-rotating window)
+                return faceRecipe_.interpolate(data)();
+            }
+            if (data.size() == this->patch().size())
+            {
+                return data;
+            }
 
             if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
             {
@@ -169,10 +187,26 @@ Foam::Field<Type> Foam::resimTableFvPatchField<Type>::readFieldData
     Field<Type> data(is);
 
     // Check if spatial interpolation is needed
-    if (data.size() != this->patch().size())
+    if
+    (
+        data.size() != this->patch().size()
+        // (several processes: every process takes this branch, so that the
+        //  collective parts of the recipe run on all of them, also on one
+        //  that happens to hold the whole patch)
+     || (Pstream::parRun() && !resimLegacy::on(this->db().time()))
+    )
     {
         // Initialize spatial interpolation if not done
         initSpatialInterpolation();
+        if (faceRecipe_.use())
+        {
+            // v1.2: the surface recipe (a rotating or co-rotating window)
+            return faceRecipe_.interpolate(data)();
+        }
+        if (data.size() == this->patch().size())
+        {
+            return data;
+        }
 
         if (spatialInterpPtr_.valid() && spatialInterpPtr_->needsInterpolation())
         {
@@ -213,15 +247,43 @@ void Foam::resimTableFvPatchField<Type>::checkTable()
     label i1 = -1;
     label i2 = -1;
 
+    // End-of-window float tolerance (half a replay step): the solver's
+    // ACCUMULATED time can exceed the parsed last sample time by one ulp
+    // ("0.0006 > 0.0006"), which used to kill the final frame of the window.
+    // Within the window the tolerance is inert (frame spacing >= deltaT).
+    // v1.2: inside the table the fraction is controlDict resimEndTol (default 0.5; 0 with
+    // resimLegacy true = the v1.1 search, bit for bit)
+    const scalar endTol =
+        resimLegacy::endTolFraction(this->db().time())
+       *this->db().time().deltaTValue();
+
     for (label i = 0; i < sampleTimes_.size(); ++i)
     {
-        if (sampleTimes_[i].value() <= currentTime)
+        if (sampleTimes_[i].value() <= currentTime + endTol)
         {
             i1 = i;
         }
-        if (sampleTimes_[i].value() >= currentTime && i2 < 0)
+        if (sampleTimes_[i].value() >= currentTime - endTol && i2 < 0)
         {
             i2 = i;
+        }
+    }
+
+    // v1.2 (2026-12-08): the ends of the table take the half-step tolerance of
+    // resimInternalFace in every mode, resimLegacy included: the accumulated
+    // time a hair past the last frame (or before the first) reads that frame
+    // instead of stopping the run on its final step (the 12 s square-cylinder
+    // replays to 34.0401 stopped on step 15 000).  Inside the table nothing
+    // changes; with resimLegacy the v1.1 search above stays bit for bit.
+    {
+        const scalar tol = 0.5*this->db().time().deltaTValue();
+        if (i2 < 0 && currentTime - sampleTimes_.last().value() <= tol)
+        {
+            i2 = sampleTimes_.size() - 1;
+        }
+        if (i1 < 0 && sampleTimes_.first().value() - currentTime <= tol)
+        {
+            i1 = 0;
         }
     }
 
@@ -467,6 +529,22 @@ void Foam::resimTableFvPatchField<Type>::initSpatialInterpolation() const
 
     spatialInterpInitialized_ = true;
 
+    // v1.2: a window that rotates or co-rotates (or spatialRecipe
+    // surface): the surface recipe on the store's points turned to the
+    // window position; a fixed window and resimLegacy: the v1.1 class below
+    if
+    (
+        faceRecipe_.init
+        (
+            this->patch(),
+            this->db().time().globalPath()/dataDir_/this->patch().name(),
+            "resim"
+        )
+    )
+    {
+        return;
+    }
+
     // Read source points from boundaryData/<patchName>/points
     const fileName pointsPath
     (
@@ -586,7 +664,13 @@ void Foam::resimTableFvPatchField<Type>::initSpatialInterpolation() const
     // Create spatial interpolation
     spatialInterpPtr_.reset
     (
-        new spatialInterpolation2D(srcPoints, tgtPoints, boundingBox_)
+        new spatialInterpolation2D
+        (
+            srcPoints,
+            tgtPoints,
+            boundingBox_,
+            resimLegacy::on(this->db().time())   // the v1.1 search radius
+        )
     );
 
     // Report interpolation mode
@@ -792,7 +876,8 @@ Foam::resimTableFvPatchField<Type>::resimTableFvPatchField
     metadataValidated_(false),
     spatialInterpPtr_(nullptr),
     boundingBox_(),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(dict, pTraits<Type>::nComponents == 1)
 {
     // Parse time interpolation scheme
     const word schemeStr = dict.getOrDefault<word>("timeInterpolationScheme", "linear");
@@ -866,7 +951,8 @@ Foam::resimTableFvPatchField<Type>::resimTableFvPatchField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(nullptr),
     boundingBox_(),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_)
 {}
 
 
@@ -921,7 +1007,8 @@ Foam::resimTableFvPatchField<Type>::resimTableFvPatchField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(nullptr),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_)
 {}
 
 
@@ -975,7 +1062,8 @@ Foam::resimTableFvPatchField<Type>::resimTableFvPatchField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(nullptr),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_)
 {}
 
 
@@ -1389,6 +1477,7 @@ void Foam::resimTableFvPatchField<Type>::write(Ostream& os) const
     fixedValueFvPatchField<Type>::write(os);
 
     os.writeEntry("dataDir", dataDir_);
+    faceRecipe_.write(os);
 
     if (fieldTableName_ != this->internalField().name())
     {

@@ -85,4 +85,4 @@ cd ../sqc-subset && pimpleFoam   # (or pimpleFoamPrecise for strict-0)
 
 ## Storage quantization (offline)
 
-Solver-validated compression recipes for the extracted stores (mode-3: **6/3/static/static** — U 6-bit, p 3-bit, both gradients as static means, 22.2x/142x; mode-2: **A12 + p8** — vector-potential 12-bit + band-p 8-bit, 24.2x at N=50) live with the tools: ../../tools/README.md.
+Solver-validated compression recipes for the extracted stores (mode-3: **6/3/static/static** — U 6-bit, p 3-bit, both gradients as static means, 22.2x/142x; mode-2: **A12 + p8** — vector-potential 12-bit + band-p 8-bit, 24x at N=50) live with the tools: ../../tools/README.md.

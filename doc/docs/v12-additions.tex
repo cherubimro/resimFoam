@@ -1,0 +1,484 @@
+% ======================================================================
+% v12-additions.tex -- fragment, \input by user-manual.tex.
+% What resimFoam 1.2 adds to the published 1.1: the window's edge (cut
+% surfaces and kept boundaries), windows that turn with a rotor, the
+% changed defaults and the new keys.  In the PDF since 2026-11-26.
+% ======================================================================
+
+\section{What version 1.2 adds}
+\label{sec:v12}
+
+Version 1.2 is the processor code of version 1.1 plus what was developed
+since. One switch, \texttt{resimLegacy true;} at the top level of
+\texttt{system/controlDict} (written by \texttt{resimInit -legacy}), makes
+the extraction, the window conditions and \texttt{pimpleFoamPrecise} behave
+as version 1.1. Without it, every known defect of 1.1 is repaired by default
+on every window. The complete list of changes is in \texttt{CHANGELOG.md};
+this section explains the parts a user meets, and
+Section~\ref{sec:v12-keys} lists the new keys with their defaults.
+
+\subsection{The edge of a window}
+\label{sec:v12-edge}
+
+The edge of a window is made of two kinds of faces:
+\begin{itemize}
+  \item \emph{cut surfaces}: faces that were interior faces of the source.
+        The store holds their data (the face tables of mode~3, or the band
+        of cells beside them in modes~1 and~2);
+  \item \emph{boundaries of the source} that lie on the window's edge. They
+        are kept as patches of the window, with the source's own conditions,
+        and nothing is stored for them.
+\end{itemize}
+A box inside the flow has six cut surfaces. A plane behind a body has one:
+the window is everything downstream of it, closed by the source's outlet and
+side boundaries. Two planes give a slab. All are the same thing to the tools.
+
+\paragraph{How the window is given.} In the dictionary of
+\texttt{resimExtract}, one of:
+\begin{verbatim}
+box       ((x0 y0 z0) (x1 y1 z1));
+cylinder  ((x0 y0 z0) (x1 y1 z1) R);
+cellZone  name;                    // a zone of the mesh (topoSet)
+cellZone  name;  zoneFile "cells.txt";   // a list of cell labels
+planes    ( ((0.10 0 0) (-1 0 0))        // point on the plane,
+            ((0.45 0 0) ( 1 0 0)) );     // normal pointing OUT of the window
+\end{verbatim}
+\texttt{planes} takes one to six (or more) half-spaces; a cell belongs to the
+window when all its vertices are on the inner side of every plane. A side of
+a \texttt{box} that lies outside the source cuts nothing.
+
+Planes may have any orientation: the normal is normalised by the code and a zero normal is refused. A cell belongs to the window when all its vertices are on the inner side of every plane. A plane that follows a surface of the mesh is therefore cut exactly; a tilted plane, or one that falls between two mesh surfaces, is cut along a staircase of mesh faces that lies just inside the plane, never outside it. Example (coarse square-cylinder test, 2026-11-23): \texttt{planes ( ((0.10 0 0) (-1 0.3 0)) )} gives 2280 cut faces lying between 0.6 mm and 17 mm inside the plane, none outside. On a source with a moving zone (a rotor behind a sliding interface) the planes are applied once, to the mesh as it stands when the extraction is set up; the set of cells is then fixed. The natural use is planes in the STATIONARY parts, for instance one before the rotor and one after it: the window then holds the whole moving zone with both sides of its sliding interface, its cut faces lie on stationary cells only, and it is replayed as a fixed window whose inside moves as the source's (resimInit keeps the interface patches and copies the source's dynamicMeshDict). A plane (or any other edge of a window) that goes through a moving zone or across its sliding interface is NOT supported and is refused with a message: blades would cross the edge of the window and the cut faces would change at every step. The alternatives are: planes in the stationary parts with the whole rotor inside; a stationary window that ends at the sliding interface; a window entirely inside the moving zone (a rotating window, or its co-rotating twin), which follows the blade and is better given as a cellZone, a box or a cylinder. The planes are not re-applied at later times.
+
+\paragraph{What happens to a kept boundary.} The patch and its condition are
+taken over only when the condition needs nothing from the part of the source
+that the window does not contain. \texttt{resimInit} checks this for every
+kept patch and every field, copies the non-uniform values of the condition
+face by face from the source at the window's start time, and refuses the
+window otherwise.
+
+\begin{center}
+\begin{tabular}{p{0.24\textwidth}p{0.30\textwidth}p{0.36\textwidth}}
+\toprule
+class of the condition & examples & what \texttt{resimInit} does \\
+\midrule
+local, no memory & \texttt{fixedValue}, \texttt{zeroGradient},
+  \texttt{noSlip}, \texttt{slip}, \texttt{symmetry}, \texttt{inletOutlet},
+  \texttt{totalPressure}, wall functions & kept \\
+coupled & \texttt{cyclic}, \texttt{cyclicAMI}, \texttt{cyclicACMI} &
+  kept with both halves in the window; the faces of a conforming cyclic
+  that lost their pair are replayed from stored tables (below) \\
+over the whole patch & \texttt{flowRateInletVelocity}, \texttt{fixedMean} &
+  kept only when the window holds the whole patch \\
+mapped, non-local & \texttt{mapped\ldots}, \texttt{timeVaryingMapped\ldots} &
+  refused \\
+with memory & \texttt{advective}, \texttt{waveTransmissive} &
+  kept only with the state taken from the source at the start time \\
+unknown, coded & & refused; \texttt{-allowPatchTypes "(type)"} declares a
+  type local \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A refusal names the patch, the field and the type, and gives two ways out:
+a larger window, or the patch treated as a cut boundary:
+\begin{verbatim}
+// resimExtract:
+cutPatches (inlet);
+// then:
+resimInit -sourceCase <src> ... -cutPatches "(inlet)" -lInf <L>
+\end{verbatim}
+The source's values and normal gradients on the patch are then stored per
+frame and the patch gets the conditions of a cut surface.
+
+\paragraph{A cyclic patch cut on one side.} The faces whose cell is in the
+window and whose pair is not are stored automatically by
+\texttt{resimExtract} (the group \texttt{cutCoupledFaces}: the face value the
+source used, formed with the transformed pair cell).
+\texttt{resimInit} makes them a patch of that name and replays them from
+their tables; \texttt{-lInf} is needed. \texttt{storeCutCoupledFaces false}
+stops the extraction instead.
+
+\paragraph{Refined and coarsened windows.} The value lists of the kept
+patches are carried to the new faces by the window's surface recipe (a local
+linear fit on a finer patch, the mean of the fine faces on a coarser one).
+
+\paragraph{Pressure reference.} The reference point of the pressure is the
+centre of the window cell nearest to the centroid of the window (in 1.1 the
+geometric centre of the region, which can fall on a face between two
+processes or outside the mesh).
+
+\subsection{What the face tables of mode 3 hold}
+\label{sec:v12-tables}
+
+\begin{itemize}
+  \item The stored face value of $\mathbf{U}$ and $p$ is the \emph{linear
+        interpolant of the two source cells} beside the face, whatever
+        convection scheme the source used. For a centred scheme this is the
+        value the source itself used on the face; for a limited or
+        upwind-biased scheme it is not. The rule that applies the source's
+        own scheme on the window faces is the internal face
+        (\texttt{resimInit -mode3BC -mode3InternalFaceBC}).
+  \item The stored normal gradient of $\mathbf{U}$ is the difference of the
+        two cells divided by their distance; of $p$, the cell gradients
+        interpolated to the face and projected on the window's outward
+        normal.
+  \item Every time step is written; \texttt{writeInterval} of the function
+        object does not thin the store.
+\end{itemize}
+
+\paragraph{The weight of the pressure condition.} With $\varphi$ the flux
+through a window face, positive along the window's outward normal, and the
+maximum taken over all faces of the patch,
+\begin{equation}
+  \hat\varphi = \frac{\varphi}{\max|\varphi|},\qquad
+  w = w_D + (1 - w_N - w_D)\,\tanh\!\left(\frac{|\hat\varphi|}{\Delta_w}\right),
+  \qquad 0\le w\le 1 ,
+\end{equation}
+and the face pressure is $p_f = w\,p_{\mathrm{table}} + (1-w)\,(p_c +
+(\partial_n p)_{\mathrm{table}}/\delta)$, with $p_c$ the cell value and
+$\delta$ the inverse distance from the cell centre to the face. With the
+defaults $w_D = 0.8$, $w_N = 0.8$, $\Delta_w = 0.1$ the weight of the table
+value goes from $0.8$ on a face without flow to $0.2$ on a face with strong
+flow, in either direction.
+
+\paragraph{Variant C.} On an outflow face of the velocity the value is made
+from the window cell and the stored normal gradient, without the memory of
+the face's own old values that the rule of 1.1 had
+(\texttt{outflowMemory false}, the default; \texttt{true} gives the 1.1
+rule).
+
+\subsection{Windows that turn with a rotor}
+\label{sec:v12-rotor}
+
+A window inside a rotating zone can be replayed in two ways.
+\begin{itemize}
+  \item \emph{Rotating window}: the window mesh turns as the source's zone.
+        \texttt{resimInit} prepares it (the points at the start time and at
+        time zero, the motion's zone, \texttt{dynamicMeshDict}).
+  \item \emph{Co-rotating window}: a static mesh at the start position; the
+        velocity is the absolute velocity with its components in the basis
+        that turns with the window; no body force.
+\end{itemize}
+\begin{verbatim}
+resimInit -sourceCase <src> -mode3BC -lInf <L> [-refineLevel 1]
+resimCorotCase -from <rotating window case> -to <new case>
+pimpleFoamPrecise -case <new case>
+resimCorotCase -toAbsolute -case <new case>     # Uabs: back in the fixed basis
+\end{verbatim}
+\texttt{resimCorotCase} copies the rotating case, makes the mesh static,
+turns the vector and tensor tables of the store into the basis of the start
+time (the rest is linked), retypes the moving walls to
+\texttt{corotWallVelocity}, changes \texttt{grad(U) cellLimited} to
+\texttt{corotCellLimited} and writes \texttt{constant/corotFrameProperties}
+with the motion's angular velocity verbatim. \texttt{-zero} makes the control
+with a frame that does not turn.
+
+A window finer or coarser than the source works on both, with every mode-3
+rule: the conditions map the store's tables through a surface recipe after
+turning the store's points to the position of the window
+(\texttt{spatialRecipe auto | box | surface} in the boundary entry of
+\texttt{resimValue} and \texttt{resimPressure}; \texttt{auto}, the
+default: the surface recipe when the window turns, the mapping of 1.1 on a
+fixed window. \texttt{resimInternalFace} takes \texttt{auto | box | surface
+| surfaceFaces}, default \texttt{surface}: two layers of the store when it
+has \texttt{nbrPoints}, \texttt{surfaceFaces} for one layer).
+
+\subsection{Defaults that differ from 1.1}
+\label{sec:v12-defaults}
+
+Every row also goes back with \texttt{resimLegacy true} in the case named
+(or \texttt{resimInit -legacy} for the window).
+\begingroup\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.50\textwidth}>{\raggedright\arraybackslash}p{0.42\textwidth}}
+\toprule
+change (the 1.2 default) & key back to 1.1 \\
+\midrule
+\endhead
+outflow rule of the velocity (variant C) & \texttt{outflowMemory true} \\
+start values of the window faces from the store's first frame (\texttt{-mode3BC}) & \texttt{-mode3LegacyBC} \\
+scalar normal gradients (gradp \ldots) stored along the window's outward normal & \texttt{normalGradientOrientation source} (source case) \\
+a stored gradp along the source normal turned outward at replay when the store has \texttt{gradpSign} & \texttt{resimPressure gradpOutward false} \\
+neighbour tables written into the store & \texttt{extractNeighbours false} (source case) \\
+pressure reference at the centre of a window cell; the extractor also sets it in the source run & \texttt{resimLegacy} (source case; a planes window always takes the new point) \\
+end-of-window tolerance of the table search: half a replay step & \texttt{controlDict resimEndTol 0} \\
+restart guard of \texttt{resimValue} compares time indices & \texttt{resimLegacy} \\
+replay \texttt{ddtCorr}: on for the internal face and for moving windows & \texttt{PIMPLE replayDdtCorr false} \\
+mode 2: the pressure part of the flux on every face of a band cell (\texttt{bandFlux full}) &
+  \texttt{PIMPLE bandFlux legacy} (\texttt{interface}: the milder repair) \\
+time snapped to the written decimal at every write (modes 2 and 3) & \texttt{controlDict resimTimeSnap off} \\
+search radius of the coarsening recipe squared, as the octree expects & \texttt{resimLegacy} \\
+\texttt{resimInit -coarsenLevel}: cells grouped by position, 17 digits & \texttt{-legacy} \\
+\texttt{resimInit}: the source's start directory matched numerically & \texttt{-legacy} \\
+walls of a mode-2 window keep the source's wall treatment & \texttt{-legacy} \\
+kept boundaries checked, values copied face by face & \texttt{-legacy} (warnings only) \\
+no source state at the usable start of a fixed mode-3 window: the start moves to the first store frame that has one & \texttt{-legacy} (the start stays, with a warning) \\
+\bottomrule
+\end{longtable}
+\endgroup
+The replay's \texttt{ddtCorr} is a setting, not a repair: on for the internal
+face and for moving windows, off for the 1.1 faces on a fixed window
+(\texttt{PIMPLE replayDdtCorr}).
+
+\paragraph{The flux correction after the mesh motion on a moving window.}
+The source of a rotating case corrects its flux after every mesh motion (\texttt{correctPhi}): the flux is rebuilt
+from the face velocities on the moved faces and projected to a divergence-free one over the whole mesh. A window
+can make that projection only with its own faces held, which is another operation; for a window that moves as one
+rigid body the relative flux of the previous step is already the flux through the same faces and needs no
+correction. A mode-3 replay therefore skips the correction on a rigidly moving window
+(\texttt{PIMPLE replayCorrectPhi}, default \texttt{false} there; \texttt{true} keeps it). It is kept under
+\texttt{resimLegacy}, in mode 2 and on a window that holds a sliding interface. With the correction the rotating
+replay and its co-rotating twin differed by 2.2\,\% of the velocity on the same mesh and by 8.8\,\% or more on a
+refined window with the internal-face rule; without it by 0.5\,\% at the first step and less than 0.1\,\% later.
+
+The time coupling of the flux (\texttt{ddtCorr}) is applied on the window faces themselves only when their flux is
+free, that is with the internal-face rule (\texttt{PIMPLE replayRimDdtCorr}, default \texttt{true} there). With
+variant C and the 1.1 faces the face velocity is prescribed and the coupling is zero on those faces, as OpenFOAM
+does on a fixed-value patch. On the small rotating test window (same mesh, variant C, 24 steps) the replay stood at
+11.5\,\% of the velocity from its source with the coupling and at 6.8\,\% without. On that window variant C still drifts
+from the source (14.5\,\% after 54 steps) while the internal-face rule stays at 3--5\,\%. What drifts is the flux
+through the window faces: the replay's face fluxes differ from the source's own by 4--9\,\% of their RMS after the
+first step and by 27--38\,\% after 54 steps (internal face: 3--7\,\% and 13\,\%); on the ring this is a net flow from
+the outer circle to the inner one, which the source cannot have, and half of the ring (one closed surface) drifts
+the same way. Variant C leaves the flux of an outflow face free and imposes on an inflow face both the source's
+velocity and a blend of its pressure and pressure gradient. With the source's own flux imposed on every face
+(\texttt{resimExtract extractRimFlux true}; in the pressure entry \texttt{inflowPressure fluxConsistent},
+\texttt{fluxTarget source}, \texttt{fluxAllFaces true}) the replay stays at 0.7--0.8\,\% for 150 steps on a
+developed source (1.1\,\% after 54 steps from rest), below the internal-face rule; this needs one more scalar per
+face and frame in the store and a window at the source's resolution, and it is not a default. The pressure gradient
+of these faces is the store's (\texttt{fluxPressureGradient table}, the default); the gradient derived from the
+flux (\texttt{flux}, the earlier form) is nearly zero on a face cut through the flow: it gave 2--2.6\,\% here and
+diverged on the windows of the turbine tutorial. On those windows (\texttt{tutorials/francis99BEP}, 198 steps) the
+rule with the store's gradient holds the flux of every face at the source's and stops the drift of variant C on the
+draft-tube cone (velocity next to the faces 1.5\,\% against 3.0\,\%, internal face 1.4\,\%), with a pressure
+start pulse that decays more slowly than with the other rules (pressure next to the faces near 10\,\% from step
+130 on; internal face 4.5\,\%). Over 1000 recorded steps of the same source (988 replayed steps) the internal face
+stays the most accurate rule on both windows and flat (runner channel: velocity 4.9\,\%, pressure next to the faces
+0.6\,\%; cone: 1.4\,\% and 4.2\,\%); it is the recommended rule on rotating and co-rotating windows at the
+source's resolution (\texttt{resimInit -mode3BC -mode3InternalFaceBC}), while variant C stays the default of
+\texttt{-mode3BC}. Plain variant C holds on the runner channel (4.9\,\% and 1.5\,\%) but not on
+the cone (pressure next to the faces up to 190\,\% of the small pressure fluctuation there, 67\,\% at the end). With
+the source's flux on every face the cone keeps its velocity (1.4\,\%) and the pressure next to the faces grows
+slowly in its mean level only (14.7\,\% at the end, 7.5\,\% with the mean removed); on the runner channel this rule
+ends slightly worse than plain variant C (2.9\,\%). Mode 2 on the cone, with the default
+(no \texttt{ddtCorr} in the band replay), holds for about 200 steps and then leaves the source (velocity
+27.6\,\% at step 990, pressure next to the band many times the small pressure fluctuation there), through an
+odd-even instability in the thin cell layers next to the bottom band at the axis; the band constraints of
+\texttt{system/fvOptions} and the three forms of the band flux do not change it. With the time coupling of the
+flux in the band replay (\texttt{PIMPLE replayDdtCorrSteps 1000000}) it stays flat over the whole store: 1.48\,\%
+velocity and 1.69\,\% pressure at step 990, the most accurate rule measured on the cone. It is not the default:
+on the square-cylinder window it moves the stresses further from the source (2.62\,\% against 1.62\,\%, mean of
+nine measures, three realizations each). \texttt{inflowPressure fluxConsistent} alone (the flux of the prescribed
+velocity on the inflow faces) gives 3.7\,\% after 24 steps and 9.7\,\% after 54. The start matters as much as the rule:
+the numbers above are for a source recorded from rest; recorded after 2.2 turns, variant C stands at 0.9\,\% after
+the first step, 3.3\,\% after 24 and 6.1\,\% after 54 (internal face 0.7, 2.0 and 3.5\,\%). On a refined window
+\texttt{inflowPressure fluxConsistent} made the pressure matrix singular in the first step (the start-time flux of
+the window faces is zero there, every face counted as an inflow face and none kept the pressure level); such an
+evaluation now keeps the blend. With the loose settings of the test case (two outer correctors, Courant number 2,
+start from rest) the option is still unstable on the refined window after about twelve steps; it runs with five
+outer correctors, with half the time step or on a developed source.
+That window is the case \texttt{tests/corotWindowRefined}: a smoke test of the tools for rotating and co-rotating
+windows (a 3\,072-cell mixer, a minute of run time, pass thresholds), not a tutorial and not a measure of accuracy on a
+real machine. The rotor tutorial is \texttt{tutorials/francis99BEP}.
+
+\paragraph{The band cells' momentum diagonal (mode 2).}
+With \texttt{bandFlux interface} or \texttt{full} the pressure part of the flux on the faces of the band cells is
+formed with $1/A$ of those cells. Their momentum rows are pinned, but $A$ is still assembled from the fluxes of
+their faces, which are not divergence free, and in a small cell it can cross zero. $1/A$ of the band cells is
+therefore kept within $(0, \Delta t]$ (\texttt{PIMPLE bandRAUBound}, default \texttt{true}; not applied with
+\texttt{bandFlux legacy} or under \texttt{resimLegacy}). Without the bound a replay with \texttt{bandFlux full}
+shows Courant-number peaks of one to three steps at times fixed by the store. \texttt{PIMPLE courantReport
+<threshold>} prints the cell with the largest Courant number and its faces whenever the threshold is exceeded.
+
+\subsection{Mode 1 and the gradient scheme of the pressure}
+Mode 1 (the exact replay with the band and the direct pressure solver) is written for
+\texttt{gradSchemes \{ grad(p) Gauss linear; \}}: the solver builds the pressure
+gradient of the momentum equation and of the flux correction by hand, face by face, with
+the linear face value, so that the source and the window do the same operations in the same
+order.  A source that uses another scheme for \texttt{grad(p)} (least squares, a limited
+scheme) can be recorded and replayed in modes 2 and 3 without any restriction, but in mode 1
+the replay is then no longer equal to the source to the last bit.  Use \texttt{Gauss linear}
+for \texttt{grad(p)} in the source and in the window when the exact mode is wanted.
+
+\subsection{The band pressure of mode 2: hard or soft}
+By default the pressure of the band cells is fixed to the stored value by removing their
+rows from the pressure equation (the behaviour of version 1.1).  With
+\texttt{PIMPLE \{ bandSoftPressure <lambda>; \}} (a positive number) the rows stay in the
+equation and the stored value is imposed by a penalty: the diagonal of a band cell becomes
+$(1+\lambda)$ times as large and $\lambda$ times the diagonal times the stored value is added
+to the right-hand side.  A large $\lambda$ is the hard pin, a small one lets the pressure of
+the band follow the window.  When the sponge of the band is on, the strength follows the
+sponge weight $w$ of the cell, $\lambda\,w/(1-w)$, and the outermost layer ($w=1$) stays
+fixed hard.  The option is off under \texttt{resimLegacy}.
+
+\subsection{Store codecs and windows that move}
+\texttt{resimCodec3p} accepts the store of a rotating or co-rotating window: when the points of
+the store are not at the geometry of the case, the order of the tables is checked with
+quantities that a rigid motion does not change (the store's face centres against the face
+centroids of the case patch), the tables are coded as they are stored, and the correction of
+the net flux is switched off by default (\texttt{-fluxCorrection} and
+\texttt{-noFluxCorrection} force it).  On a rotating store written with
+\texttt{frameAngles true}, \texttt{-fluxCorrection} uses the face normals turned to the angle
+of every frame.  Measured once with it, on the runner channel of \texttt{francis99BEP} (8 node
+bits, 970 steps): 10.4\,\% pressure next to the faces against 1.6\,\% from the uncoded knots,
+and the same 10.4\,\% with it off: the loss comes from the coding of the gradient tables (the
+velocity gradient is kept as a sign), not from the correction, which stays off by default.  \texttt{-nodeBits} sets the number of bits of the
+velocity and pressure nodes (6 by default).  \texttt{resimCodec3n} also codes every other
+table it finds in the frames (the gradient tables of the neighbour cell, \texttt{nbrnut}, the
+optional flux tables); \texttt{resimCodec3p} and \texttt{resimCodec2a} copy the tables they do
+not code into the decoded store unchanged.  The codecs need a binary store.
+
+\subsection{Options that are off by default}
+\label{sec:v12-options}
+
+\begin{itemize}
+  \item \texttt{resimExtract}: \texttt{extractRimFlux} (the source's face
+        flux on the window faces), \texttt{extractOuterFlux} (the flux on the
+        outer faces of the ghost band; \texttt{resimOuterMap} then writes the
+        map \texttt{pimpleFoamPrecise} uses), \texttt{frameAngles} (the
+        rotating motion and the angle of every frame).
+  \item \texttt{resimPressure}: \texttt{fluxTarget source},
+        \texttt{fluxAllFaces}, \texttt{levelPin} (the flux-consistent inflow
+        pressure with the stored source flux as its target),
+        \texttt{fluxPressureGradient table | flux} (with \texttt{fluxAllFaces}:
+        the gradient of the flux faces from the store, the default, or
+        derived from the flux, the earlier form).
+        \emph{Experimental:} \texttt{levelPin}, and \texttt{inflowPressure
+        fluxConsistent} on its own (without \texttt{fluxTarget source} and
+        \texttt{fluxAllFaces}), have no validated run; \texttt{levelPin} stops at the first step on the rotating
+        window of \texttt{corotWindowRefined}, \texttt{fluxConsistent} alone
+        is unstable on its refined window with two outer correctors and
+        Courant number 2 from rest. The source's flux on every face
+        (\texttt{fluxConsistent} with \texttt{fluxTarget source},
+        \texttt{fluxAllFaces} and \texttt{fluxPressureGradient table}) does
+        not use \texttt{levelPin}.
+  \item \texttt{pimpleFoamPrecise}: \texttt{PIMPLE bandRepinU true} (the band
+        velocity pinned again after the pressure correction),
+        \texttt{PIMPLE bandSoftPressure <lambda>}, \texttt{PIMPLE
+        replayDdtCorrSteps <n>} (the replay \texttt{ddtCorr} also in the band
+        of mode 2, for the first $n$ steps), \texttt{PIMPLE courantReport
+        <threshold>}.
+  \item \texttt{libresimRigidRotor}: \texttt{rigidGeometryCoeffs \{
+        cacheMovedFaces true; \}}.
+\end{itemize}
+
+\subsection{Which solver replays what}
+\label{sec:v12-solver}
+
+\begin{itemize}
+  \item Stock \texttt{pimpleFoam}: mode~3 with variant~C (the default) or
+        with the 1.1 faces, on a fixed window; mode~1 in its functional
+        form. A rotating window is tested only with
+        \texttt{pimpleFoamPrecise}: with stock \texttt{pimpleFoam} its replay
+        settings (\texttt{replayDdtCorr}, \texttt{replayCorrectPhi}, the
+        absolute flux that the outflow rule of a moving window reads) do not act.
+  \item \texttt{pimpleFoamPrecise} (needs PETSc): mode~1 strict-0 (with
+        MUMPS), the mode-2 band, the internal-face rule of mode~3, the
+        co-rotating window. The replay keys of the PIMPLE dictionary
+        (\texttt{bandFlux}, \texttt{replayDdtCorr},
+        \texttt{replayCorrectPhi}, \texttt{replayStartNut} \ldots) and
+        \texttt{resimTimeSnap} act only in this solver; a replay with
+        \texttt{pimpleFoam} gets the changes of the boundary conditions
+        only.
+\end{itemize}
+
+\subsection{A 1.2 store read by 1.1}
+\label{sec:v12-store11}
+
+Version 1.1 reads a store written by 1.2 and ignores the tables it does not
+know (the neighbour tables, \texttt{pointsTime}, \texttt{gradpSign}, the
+outer flux). In mode~2 its replay is the same, byte for byte, as from a 1.1
+store. In mode~3 it is not: 1.2 stores the pressure gradient along the
+window's outward normal and 1.1 applies it as stored, so on half of the
+window faces it has the opposite sign to the one of its own store. A store
+meant for 1.1 is extracted with \texttt{resimLegacy true} in the source's
+\texttt{controlDict}; it differs from a 1.1 store only in
+\texttt{extractionMetadata} and an extra \texttt{pointsTime}, and 1.1 replays
+it byte for byte as its own (checked on the coarse square-cylinder test case,
+1 December 2026). The coded stores were not tried with 1.1.
+
+\subsection{Keys of 1.2: reference}
+\label{sec:v12-keys}
+
+The keys below are new in 1.2. Where the column \emph{default} is empty the
+key has no effect unless given. \texttt{resimLegacy true} restores the 1.1
+behaviour for every key that changes numbers.
+
+\begingroup\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.47\textwidth}}
+\toprule
+key & default & what it does \\
+\midrule
+\endhead
+\multicolumn{3}{@{}l}{\emph{\texttt{system/controlDict} of a case}} \\
+\texttt{resimLegacy} & \texttt{false} & the 1.1 behaviour (source: the 1.1 store; window: the 1.1 conditions and solver) \\
+\texttt{resimEndTol} & \texttt{0.5} & end-of-window tolerance of the table search, in replay steps \\
+\texttt{resimTimeSnap} & on in modes 2, 3 & the time snapped to the written decimal at every write (\texttt{pimpleFoamPrecise}) \\
+\texttt{resimWindowResolution} & & written by \texttt{resimInit -refineLevel / -coarsenLevel}: tables with another number of faces are mapped in space \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{\texttt{resimExtract}}} \\
+\texttt{planes}, \texttt{cellZone}, \texttt{zoneFile} & & the region (Section~\ref{sec:v12-edge}) \\
+\texttt{cutPatches} & \texttt{()} & source patches stored as cut boundaries \\
+\texttt{storeCutCoupledFaces} & \texttt{true} & the unpaired faces of a cyclic cut on one side stored \\
+\texttt{normalGradientOrientation} & \texttt{outward} & \texttt{source}: the 1.1 orientation of the scalar gradients \\
+\texttt{extractGradSign} & \texttt{true} & \texttt{gradpSign}, once: $+1$ where the window cell owns the source face \\
+\texttt{extractNeighbours} & \texttt{true} & the neighbour tables of the internal face \\
+\texttt{extractNeighbourGradients} & \texttt{true} & with them, the gradient table of the outside cell (schemes such as \texttt{filteredLinear2}) \\
+\texttt{extractNeighbourPoints} & \texttt{true} & with them, the centres of the outside cells (\texttt{nbrPoints}) \\
+\texttt{extractRimFlux} & \texttt{false} & the source's flux on the window faces \\
+\texttt{extractOuterFlux} & \texttt{false} & mode~2: the flux on the outer faces of the band (\texttt{resimOuterMap}) \\
+\texttt{frameAngles} & \texttt{false} & a rotating window: the motion and the angle of every frame \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{\texttt{resimValue} (and \texttt{resimPressure} where it applies)}} \\
+\texttt{outflowMemory} & \texttt{false} & \texttt{true}: the 1.1 outflow rule \\
+\texttt{spatialRecipe} & \texttt{auto} & \texttt{auto | box | surface}: the spatial mapping of the tables \\
+\texttt{spatialRecipeLimiter} & on for scalars & bounds the recipe's values by the store's \\
+\texttt{relativeFlux}, \texttt{relativeFluxStateAware} & \texttt{false} & rotating windows: the flux classification relative to the moving mesh \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{\texttt{resimPressure}}} \\
+\texttt{gradpOutward} & \texttt{auto} & \texttt{auto}: a source-oriented gradp turned outward when the store has \texttt{gradpSign}; \texttt{true}: by the axis-aligned box rule; \texttt{false}: as stored \\
+\texttt{blendFlux} & \texttt{relative} & \texttt{relative | absolute}: the flux measure of the weight $w$ \\
+\texttt{gradientMode} & \texttt{table} & \texttt{table | compact | auto}; \texttt{compact} needs the map \texttt{upwindCell}, which no tool of this repository writes \\
+\texttt{inflowPressure} & \texttt{blend} & \texttt{fluxConsistent}: the flux-consistent inflow pressure (Section~\ref{sec:v12-options}) \\
+\texttt{fluxTarget}, \texttt{fluxAllFaces}, \texttt{fluxPressureGradient}, \texttt{levelPin} & \texttt{velocity}, \texttt{false}, \texttt{table}, \texttt{false} & the source's flux on every face (Section~\ref{sec:v12-options}) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{\texttt{resimInternalFace}}} \\
+\texttt{convectionOrder} & \texttt{second} & the order of the outflow face value \\
+\texttt{snGradForm} & \texttt{stored} & \texttt{stored | mixed} \\
+\texttt{spatialRecipe} & \texttt{surface} & \texttt{auto | box | surface | surfaceFaces} \\
+\texttt{limiter} & \texttt{auto} & scalars: \texttt{auto | on | off} \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{\texttt{resimUpwindValue}}} \\
+\texttt{mapFile} & \texttt{upwindCell} & the map of the upwind cell (made by hand) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{PIMPLE of \texttt{pimpleFoamPrecise}}} \\
+\texttt{bandFlux} & \texttt{full} & \texttt{legacy | interface | full}; \texttt{fullFlux true} = \texttt{full} \\
+\texttt{bandRAUBound} & \texttt{true} & $1/A$ of the band cells within $(0,\Delta t]$ \\
+\texttt{bandRepinU} & \texttt{false} & the band velocity pinned again after the pressure correction \\
+\texttt{bandSoftPressure} & \texttt{0} & the band pressure held by a penalty \\
+\texttt{replayDdtCorr} & see Section~\ref{sec:v12-defaults} & ddtCorr in a mode-3 replay \\
+\texttt{replayRimDdtCorr} & with the internal face & the coupling on the window faces \\
+\texttt{replayDdtCorrSteps} & \texttt{0} & mode~2: ddtCorr for the first $n$ steps \\
+\texttt{replayCorrectPhi} & \texttt{false} on a rigidly moving mode-3 window & the flux correction after the mesh motion \\
+\texttt{replayStartNut} & \texttt{auto} & \texttt{IC | validate | auto}: $\nu_t$ of the first step \\
+\texttt{ddtCorrForm} & \texttt{Uf} co-rotating, else \texttt{phi} & the form of ddtCorr \\
+\texttt{rimOutflowCorrection} & \texttt{exact} & internal face: \texttt{exact | scheme | full} \\
+\texttt{courantReport} & \texttt{0} & print the largest Courant number above the threshold \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{\texttt{constant/} of a window}} \\
+\texttt{corotFrameProperties} & & \texttt{active}, \texttt{origin}, \texttt{axis}, \texttt{omega}, \texttt{thetaRef}, \texttt{movingTwin} (written by \texttt{resimCorotCase}) \\
+\texttt{rotatingFrameProperties} & & \texttt{active}, \texttt{origin}, \texttt{axis}, \texttt{omega}, \texttt{frameTransformed} (\texttt{resimInit -rotatingFrameBCs}) \\
+\texttt{rigidGeometryCoeffs} & & \texttt{cacheMovedFaces} (\texttt{false}), \texttt{verifyInterval} (\texttt{100}): \texttt{libresimRigidRotor} \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\begin{sloppypar}\noindent
+The options of the 1.2 tools are listed by \texttt{<tool> -help}:
+\texttt{resimCorotCase}, \texttt{resimWindowPhi} (\texttt{-sourceTime},
+\texttt{-wallBCs}, \texttt{-points0}), \texttt{resimOuterMap},
+\texttt{resimRotorFrame}, and the codecs (\texttt{tools/README.md}). The
+diagnostic \texttt{RESIM\_OPDUMP} (an environment variable) writes the
+operands of the pressure equation of \texttt{pimpleFoamPrecise} on the first
+\texttt{RESIM\_OPDUMP\_STEPS} time steps (default 1); it is meant for
+development only.
+\end{sloppypar}

@@ -1,0 +1,32 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: a window replayed at another resolution than the source's -- once refined (each cell cut
+# in eight), once coarsened (eight cells joined) -- from the same store.  Mode 3, variant C; the
+# store's face tables are interpolated onto the finer or coarser faces at run time (the surface
+# recipe).  The square cylinder (coarse), box window 0.02 -> 0.03 s.  About 10 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init windowResolution
+
+# 1. the source and the store
+ex_source
+
+# 2. the refined window: resimInit -refineLevel 1
+ex_window_face resimulation/refined -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 -refineLevel 1
+T0R=$T0
+note "refined window: $(grep -a -m1 'cells' resimulation/refined/log.resimInit | sed 's/^ *//' | cut -c1-100)"
+
+# 3. the coarsened window: resimInit -coarsenLevel 1 (groups of 2 x 2 x 2 cells)
+ex_window_face resimulation/coarsened -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 -coarsenLevel 1
+
+# 4. the two replays (the face conditions read the store through the surface recipe)
+ex_replay resimulation/refined pimpleFoam
+ex_replay resimulation/coarsened pimpleFoam
+
+# 5. the probes of both against the source
+T0=$T0R; ex_compare resimulation/refined
+ex_compare resimulation/coarsened "" nop   # the pressure of the coarsened window is noisy (CHANGELOG, Known limits): reported, not gated
+pass "a refined and a coarsened window replayed from one store, the velocity at the probes tracks the source"

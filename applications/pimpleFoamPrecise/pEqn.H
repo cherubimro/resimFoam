@@ -30,6 +30,53 @@ License
 
 volScalarField rAU(1.0/UEqn.A());
 
+// v1.2 (PIMPLE bandRAUBound, default true with bandFlux interface /
+// full; never under resimLegacy or with bandFlux legacy): 1/A of the BAND
+// cells kept within (0, deltaT].
+// The momentum rows of the band cells are pinned, but their diagonal A is
+// still assembled from the fluxes of their faces, and those are not
+// divergence free (bandFlux full adds a pressure part to the faces between
+// two band cells).  With a centred convection scheme the diagonal holds half
+// the divergence of the cell; in a small band cell with a net inflow it can
+// cross zero, 1/A becomes huge or negative, and -- since bandFlux full takes
+// the pressure part of the band faces with this 1/A -- the flux of the next
+// iteration is made with it: the short Courant-number peaks of the mode-2
+// replays with bandFlux full (15 ... 1500 for one to three steps, at the same
+// times in every realization; found with PIMPLE courantReport: a corner band
+// cell with 1/A = -0.89 against 5e-4 beside it).  With divergence-free fluxes
+// A is never below 1/deltaT (Euler; 1.5/deltaT for backward): the bound
+// removes only the spurious part.
+if (useGhostCells && bandFluxMode != 0 && !resimLegacyOn
+ && pimple.dict().getOrDefault<bool>("bandRAUBound", true))
+{
+    // the bound of the Euler scheme, deltaT: valid for backward too (deltaT/1.5 there, and deltaT at its first step)
+    const scalar rAUmax = runTime.deltaTValue();
+    const labelList& bandCellIds = mesh.cellZones()["ghostCells"];
+    label nBound = 0;
+    for (const label c : bandCellIds)
+    {
+        if (!(rAU[c] > 0) || rAU[c] > rAUmax) { rAU[c] = rAUmax; ++nBound; }
+    }
+    reduce(nBound, sumOp<label>());
+    static bool bandRAUSaid = false;
+    if (nBound > 0 && !bandRAUSaid)
+    {
+        bandRAUSaid = true;
+        Info<< "bandRAUBound: 1/A of " << nBound << " band cell(s) brought back to deltaT = " << rAUmax
+            << " at t = " << runTime.timeName()
+            << " (said once; PIMPLE bandRAUBound false keeps the raw values)" << endl;
+    }
+    rAU.correctBoundaryConditions();
+}
+
+// OPDUMP (2026-11-18): the operator dump of the first step(s), resimOpDump.H; odc = the corrector of the step (1, 2, ...)
+static label odStep = -1, odc = 0;
+const label ods = runTime.timeIndex() - runTime.startTimeIndex();
+const bool odOn = resimOpDump::on(ods) && pimple.firstIter();
+if (ods != odStep) { odStep = ods; odc = 0; }
+++odc;
+if (odOn) resimOpDump::geo(ods, odc, "rAU", rAU);
+
 // Mode-3 single-layer ghost (2026-06-19): the lone ghost cell's rAU is
 // polluted by the zeroGradient OIF outer boundary (spurious UEqn.A()
 // diagonal). With a single layer there is no buffered inner layer, so the
@@ -574,6 +621,7 @@ if (useDirectSolver)
         << " at cell " << maxHcorrCell << endl;
 }
 volVectorField HbyA(constrainHbyA(rAU * tH_U(), U, p));
+if (odOn) resimOpDump::geo(ods, odc, "HbyA", HbyA);   // OPDUMP
 
 // Overwrite ghost HbyA from extracted source data, so that phiHbyA
 // and the pressure equation use exact intermediate velocity in ghost cells.
@@ -839,13 +887,144 @@ if (krylovGhostInject && canonicalAssembly)
 
 surfaceScalarField phiHbyA("phiHbyA", fvc::flux(HbyA));
 
+// Stage 52: the internal-face rim of U (resimInternalFace, vector) -- the rim
+// phiHbyA from the band-interpolated (1 - f) HbyA_P + f U_N, as the pinned
+// band cell of mode 2 gives (constrainHbyA alone sets HbyA_b = U_b); before
+// the ddtCorr term
+forAll(U.boundaryField(), patchi)
+{
+    if (isA<resimInternalFaceFvPatchVectorField>(U.boundaryField()[patchi]))
+    {
+        const resimInternalFaceFvPatchVectorField& rb =
+            refCast<const resimInternalFaceFvPatchVectorField>(U.boundaryField()[patchi]);
+        const fvPatch& fp = mesh.boundary()[patchi];
+        phiHbyA.boundaryFieldRef()[patchi] =
+            (fp.Sf() & rb.rimHbyA(vectorField(HbyA.primitiveField(), fp.faceCells())))();
+    }
+}
+
+// stage 54: mode 2 -- the source's flux on the band's outer faces (the mode-2 window's oldInternalFaces patch) replaces the
+// zeroGradient extrapolation of the pinned band velocity (the vaneless window: a 6.5 % mass imbalance there)
+if (odOn) resimOpDump::geo(ods, odc, "phiHbyA0", phiHbyA);   // OPDUMP: before ddtCorr
+if (useGhostCells && outerFlux.active()) outerFlux.impose(phiHbyA);
+
 // Update persistent HbyA field for function object access.
 // HbyA_stored lives in createFields.H and persists across the time loop.
 HbyA_stored = HbyA;
 
-if (false && pimple.ddtCorr() && !useGhostCells)
+// Option (development line, 89241dd; off by default): a BAND (mode-2) replay with
+// ddtCorr on its first N steps (PIMPLE replayDdtCorrSteps N), the coupling of
+// the restart flux; resimFoam v1.1 and the default keep ddtCorr off in a band
+// replay
 {
-    phiHbyA += MRF.zeroFilter(fvc::interpolate(rAU)*fvc::ddtCorr(U, phi, Uf));
+    const label replayDdtCorrSteps =
+        pimple.dict().getOrDefault<label>("replayDdtCorrSteps", 0);
+    if
+    (
+        useGhostCells && replayDdtCorrSteps > 0
+     && runTime.timeIndex() - runTime.startTimeIndex() <= replayDdtCorrSteps
+    )
+    {
+        phiHbyA += MRF.zeroFilter(fvc::interpolate(rAU)*fvc::ddtCorr(U, phi, Uf));
+    }
+}
+
+if (replayDdtCorr && !useGhostCells)
+{
+    // co-rotating frame, stage 2: PIMPLE ddtCorrForm Uf (forced by the co-rotating
+    // frame) takes the dynamic-mesh form of the source (Sf & Uf.oldTime(),
+    // fvcDdtUfCorr) also on a static mesh; the default keeps the dispatch
+    // of fvc::ddtCorr(U, phi, Uf) by mesh.dynamic()
+    surfaceScalarField ddtc
+    (
+        ddtCorrUf ? fvc::ddtCorr(U, Uf()) : fvc::ddtCorr(U, phi, Uf)
+    );
+
+    // Stage 38: the rim faces (oldInternalFaces) of the window are internal
+    // faces of the source and carry its ddtCorr there; fvcDdtPhiCoeff zeroes a
+    // boundary patch only by the patch types of U.oldTime() (resimInit writes
+    // the rim of U_0 as zeroGradient, so the rim stayed active by accident).
+    // The rule is set explicitly here, independent of the U_0 file:
+    // replayRimDdtCorr: the standard coupling coefficient and the backward /
+    // Euler flux correction from the face's own old values (the formulas of
+    // backwardDdtScheme::fvcDdtPhiCorr / fvcDdtUfCorr and EulerDdtScheme);
+    // otherwise zero (the fixed-value treatment).
+    {
+        const label rim = mesh.boundaryMesh().findPatchID("oldInternalFaces");
+        if (rim >= 0)
+        {
+            fvsPatchScalarField& dc = ddtc.boundaryFieldRef()[rim];
+            if (!replayRimDdtCorr)
+            {
+                dc = Zero;
+            }
+            else
+            {
+                word ddtName;
+                {
+                    ITstream& is = mesh.ddtScheme("ddt(" + U.name() + ')');
+                    is >> ddtName;
+                }
+                if (ddtName != "backward" && ddtName != "Euler")
+                {
+                    FatalErrorInFunction
+                        << "replayRimDdtCorr: ddt(U) scheme " << ddtName
+                        << " not supported (backward or Euler)" << exit(FatalError);
+                }
+                const scalar deltaT = runTime.deltaTValue();
+                scalar coefft0 = 1, coefft00 = 0;
+                if (ddtName == "backward")
+                {
+                    // backwardDdtScheme::deltaT0_(U): Euler when U has no second old level
+                    const scalar deltaT0 =
+                        (U.nOldTimes() < 2) ? GREAT : runTime.deltaT0Value();
+                    const scalar coefft = 1 + deltaT/(deltaT + deltaT0);
+                    coefft00 = deltaT*deltaT/(deltaT0*(deltaT + deltaT0));
+                    coefft0 = coefft + coefft00;
+                }
+                const scalar rDeltaT = 1.0/deltaT;
+                const vectorField& Sfb = mesh.Sf().boundaryField()[rim];
+                const vectorField& U0b = U.oldTime().boundaryField()[rim];
+                const vectorField& U00b = U.oldTime().oldTime().boundaryField()[rim];
+                // the old fluxes of the face: phi.oldTime() on a static mesh,
+                // Sf & Uf.oldTime() (the current Sf) on a moving one, as
+                // fvc::ddtCorr(U, phi, Uf) dispatches by mesh.dynamic()
+                scalarField phi0b(dc.size()), phi00b(dc.size());
+                if (mesh.dynamic() || ddtCorrUf)
+                {
+                    phi0b = Sfb & Uf().oldTime().boundaryField()[rim];
+                    phi00b = Sfb & Uf().oldTime().oldTime().boundaryField()[rim];
+                }
+                else
+                {
+                    phi0b = phi.oldTime().boundaryField()[rim];
+                    phi00b = phi.oldTime().oldTime().boundaryField()[rim];
+                }
+                forAll(dc, i)
+                {
+                    const scalar dphi = phi0b[i] - (Sfb[i] & U0b[i]);
+                    const scalar coeff =
+                        1 - min(mag(dphi)/(mag(phi0b[i]) + SMALL), scalar(1));
+                    dc[i] =
+                        coeff*rDeltaT
+                       *(
+                            (coefft0*phi0b[i] - coefft00*phi00b[i])
+                          - (Sfb[i] & (coefft0*U0b[i] - coefft00*U00b[i]))
+                        );
+                }
+            }
+        }
+    }
+
+    if (odOn)   // OPDUMP
+    {
+        const surfaceScalarField odRf(fvc::interpolate(rAU));
+        resimOpDump::geo(ods, odc, "rAUf", odRf);
+        resimOpDump::geo(ods, odc, "ddtCorr", ddtc);
+        const surfaceScalarField odDf(odRf*ddtc);
+        resimOpDump::geo(ods, odc, "ddtCorrFlux", odDf);
+    }
+    phiHbyA += MRF.zeroFilter(fvc::interpolate(rAU)*ddtc);
 }
 
 
@@ -859,9 +1038,12 @@ MRF.makeRelative(phiHbyA);
 if (!useGhostCells && p.needReference()
     && !(useDirectSolver && reducedAddrPtr.valid()))
 {
+    // co-rotating frame, stage 2: the entrainment flux plays meshPhi on the static mesh
+    if (corot.active()) phiHbyA -= corot.meshPhi(U);
     fvc::makeRelative(phiHbyA, U);
     adjustPhi(phiHbyA, U, p);
     fvc::makeAbsolute(phiHbyA, U);
+    if (corot.active()) phiHbyA += corot.meshPhi(U);
 }
 
 tmp<volScalarField> rAtU(rAU);
@@ -872,6 +1054,20 @@ if (pimple.consistent())
     phiHbyA +=
         fvc::interpolate(rAtU() - rAU)*fvc::snGrad(p)*mesh.magSf();
     HbyA -= (rAU - rAtU())*fvc::grad(p);
+}
+
+// Rotating frame (co-rotating window): well-balanced centrifugal at faces.
+// The analytic potential flux enters phiHbyA with the same face
+// interpolation of the same coefficient (rAtU) that fvm::laplacian uses
+// for p, so the discrete equilibrium p = Pc + const, u_rel = 0 is exact
+// by construction.
+// Safe w.r.t. the other phiHbyA consumers in this file: the ghost/krylov/
+// direct-solver modes are refused at startup when rotFrameActive (guard in
+// pimpleFoamPrecise.C), and the binary phiHbyA dumps further down are
+// timeIndex-1 diagnostics reachable only in those modes.
+if (rotFrameActive)
+{
+    phiHbyA += fvc::interpolate(rAtU())*rotFrameSgPcMagSf;
 }
 
 if (pimple.nCorrPISO() <= 1)
@@ -891,6 +1087,84 @@ if (
 )
 {
     constrainPressure(p, U, phiHbyA, rAtU(), MRF);
+}
+
+// Stage 45: the flux-consistent inflow of the mode-3 rim (resimPressure
+// inflowPressure fluxConsistent): the gradient that makes the rim face flux
+// equal to U_b & Sf (the fixedFluxPressure formula), set before the matrix
+// construction calls updateCoeffs. phiHbyA and U_b are both absolute here.
+forAll(p.boundaryFieldRef(), patchi)
+{
+    fvPatchScalarField& pf = p.boundaryFieldRef()[patchi];
+    if (isA<resimPressureFvPatchScalarField>(pf))
+    {
+        resimPressureFvPatchScalarField& rp =
+            refCast<resimPressureFvPatchScalarField>(pf);
+        if (rp.fluxConsistentInflow())
+        {
+            const fvPatch& fp = mesh.boundary()[patchi];
+            // the target flux of the face: U_b & Sf (stage 45), or -- v1.2
+            // (stage 46), fluxTarget source --
+            // the source's own face flux from the store's table
+            // oldInternalFaces/<time>/phi.  The table is relative to the
+            // mesh and phiHbyA is absolute here: the mesh flux of the step
+            // is added (a moving mesh: the ddt scheme's meshPhi; a
+            // co-rotating window: the frame's entrainment flux)
+            scalarField fluxTarget(fp.Sf() & U.boundaryField()[patchi]);
+            bool fromSource = false;
+            if (rp.fluxTargetSource())
+            {
+                const scalarField& tab = rp.sourceFluxTable();
+                label nBad = (tab.size() != fp.size()) ? 1 : 0;
+                reduce(nBad, sumOp<label>());
+                if (nBad == 0)
+                {
+                    fluxTarget = tab;
+                    if (mesh.moving())
+                    {
+                        tmp<surfaceScalarField> tmphi(fvc::meshPhi(U));
+                        fluxTarget += tmphi().boundaryField()[patchi];
+                    }
+                    else if (corot.active())
+                    {
+                        tmp<surfaceScalarField> tmphi(corot.meshPhi(U));
+                        fluxTarget += tmphi().boundaryField()[patchi];
+                    }
+                    fromSource = true;
+                }
+            }
+            rp.setFluxGradient
+            (
+                (phiHbyA.boundaryField()[patchi] - fluxTarget)
+               /(fp.magSf()*rAtU().boundaryField()[patchi]),
+                fromSource
+            );
+            // v1.2 (fluxPressureGradient table): on a face cut through
+            // the flow the boundary value of phiHbyA is only the face velocity
+            // (U_b & Sf), so the gradient above is the small difference between
+            // the source's flux and its interpolated velocity -- nearly zero --
+            // and not the pressure gradient of the flow: the face pressure and
+            // with it grad(p) of the rim cells were wrong (the turbine windows of
+            // 2026-11-24 diverged).  With this key the gradient is the store's
+            // (gradp table) and phiHbyA of the face is set so that the flux is
+            // still the source's:  phiHbyA_b = target + rAU |Sf| gradp.
+            if (fromSource && rp.fluxGradientFromTable())
+            {
+                rp.updateCoeffs();   // the table gradient of this time (refGrad), the flux faces (valueFraction 0)
+                const scalarField& vf = rp.valueFraction();
+                const scalarField& g = rp.refGrad();
+                const scalarField& rAb = rAtU().boundaryField()[patchi];
+                scalarField& pHb = phiHbyA.boundaryFieldRef()[patchi];
+                forAll(pHb, facei)
+                {
+                    if (vf[facei] == 0)
+                    {
+                        pHb[facei] = fluxTarget[facei] + rAb[facei]*fp.magSf()[facei]*g[facei];
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Read ghost p for constraining the pressure equation.
@@ -978,6 +1252,7 @@ if (useGhostCells && ghostPValues.size() > 0 && !krylovGhostInject
     }
 }
 
+if (odOn) resimOpDump::geo(ods, odc, "phiHbyA", phiHbyA);   // OPDUMP
 // Non-orthogonal pressure corrector loop
 while (pimple.correctNonOrthogonal())
 {
@@ -1004,7 +1279,62 @@ while (pimple.correctNonOrthogonal())
     {
         pEqn.setReference(pRefCell, pRefValue);
     }
+    // Band flux (bandFlux interface / full; the Francis-99 stage 55): the
+    // pressure coefficients of the band cells' faces BEFORE fvOptions.constrain
+    // (ghostP setValues zeroes them)
+    const bool bandFluxRestore =
+        useGhostCells && bandFluxMode != 0 && !krylovGhostExtract && !krylovGhostInject;
+    scalarField bandSavedUpper;
+    List<scalarField> bandSavedInt(mesh.boundary().size());
+    List<scalarField> bandSavedBou(mesh.boundary().size());
+    if (bandFluxRestore)
+    {
+        const scalarField& Up = pEqn.upper();
+        bandSavedUpper.setSize(ghostCellFaces.size());
+        forAll(ghostCellFaces, i) bandSavedUpper[i] = Up[ghostCellFaces[i]];
+        forAll(ghostCoupledFaces, patchi)
+        {
+            const labelList& pf = ghostCoupledFaces[patchi];
+            if (pf.empty()) continue;
+            const scalarField& iC = pEqn.internalCoeffs()[patchi];
+            const scalarField& bC = pEqn.boundaryCoeffs()[patchi];
+            bandSavedInt[patchi].setSize(pf.size());
+            bandSavedBou[patchi].setSize(pf.size());
+            forAll(pf, k)
+            {
+                bandSavedInt[patchi][k] = iC[pf[k]];
+                bandSavedBou[patchi][k] = bC[pf[k]];
+            }
+        }
+    }
+
     fvOptions.constrain(pEqn);
+    // v1.2 (PIMPLE bandSoftPressure): rows that the constraint did
+    // not eliminate keep their pressure part in pEqn.flux(); only the part
+    // that was removed is restored below (hard pin: the coefficients are
+    // zero now, the saved values are unchanged to the bit).
+    if (bandFluxRestore && bandSoftP)
+    {
+        const scalarField& Up = pEqn.upper();
+        forAll(ghostCellFaces, i) bandSavedUpper[i] -= Up[ghostCellFaces[i]];
+        forAll(ghostCoupledFaces, patchi)
+        {
+            const labelList& pf = ghostCoupledFaces[patchi];
+            if (pf.empty()) continue;
+            const scalarField& iC = pEqn.internalCoeffs()[patchi];
+            const scalarField& bC = pEqn.boundaryCoeffs()[patchi];
+            forAll(pf, k)
+            {
+                bandSavedInt[patchi][k] -= iC[pf[k]];
+                bandSavedBou[patchi][k] -= bC[pf[k]];
+            }
+        }
+    }
+    if (odOn)   // OPDUMP
+    {
+        resimOpDump::geo(ods, odc, "pAsm", p);
+        resimOpDump::matrix(ods, odc, "pEqn", static_cast<const fvScalarMatrix&>(pEqn));
+    }
 
     // Kahan-summed fvc::div(phiHbyA) for direct solver paths.
     // Compensated summation eliminates FP accumulation order
@@ -4696,7 +5026,7 @@ while (pimple.correctNonOrthogonal())
         // Manual matrix row elimination for ghost cells.
         // Equivalent to fvMatrix::setValues but skips boundary faces
         // (which crash because subset mesh has minimal boundary structure).
-        if (eliminateGhostRows && useGhostCells && ghostPValues.size() > 0)
+        if (eliminateGhostRows && useGhostCells && ghostPValues.size() > 0 && !bandSoftP)
         {
             const labelList& ghostCellIds =
                 mesh.cellZones()["ghostCells"];
@@ -4757,9 +5087,62 @@ while (pimple.correctNonOrthogonal())
     {
         phi = phiHbyA - pEqn.flux();
 
+        // legacy band flux in parallel (development line): the interior side of a
+        // processor face of a band cell drops its pressure part, as the band
+        // side has none (serial: such a face is internal and keeps phiHbyA
+        // only).  resimLegacy keeps the v1.1 disagreement of the two ranks.
+        if (useGhostCells && bandFluxMode == 0 && !resimLegacyOn && Pstream::parRun())
+        {
+            surfaceScalarField::Boundary& phiBf = phi.boundaryFieldRef();
+            forAll(ghostCoupledOther, patchi)
+            {
+                const labelList& po = ghostCoupledOther[patchi];
+                if (po.empty()) continue;
+                const scalarField& iC = pEqn.internalCoeffs()[patchi];
+                const scalarField& bC = pEqn.boundaryCoeffs()[patchi];
+                const scalarField pI(p.boundaryField()[patchi].patchInternalField());
+                const scalarField pN(p.boundaryField()[patchi].patchNeighbourField());
+                forAll(po, k)
+                {
+                    const label f = po[k];
+                    phiBf[patchi][f] += iC[f]*pI[f] - bC[f]*pN[f];
+                }
+            }
+        }
+        // bandFlux interface / full: the pressure part of the flux on the
+        // selected band-cell faces (v1.1 meant to restore it on the
+        // band-interior faces, but saved the coefficients after setValues had
+        // zeroed them) and on the coupled faces of band cells, so that both
+        // ranks of a processor face carry the same flux.  bandFlux full is
+        // the corrected flux of stage 55 (every internal face of a band cell).
+        if (bandFluxRestore && eliminateGhostRows)
+        {
+            const labelList& own = mesh.owner();
+            const labelList& nei = mesh.neighbour();
+            forAll(ghostCellFaces, i)
+            {
+                const label facei = ghostCellFaces[i];
+                phi[facei] -= bandSavedUpper[i]*(p[nei[facei]] - p[own[facei]]);
+            }
+            surfaceScalarField::Boundary& phiBf = phi.boundaryFieldRef();
+            forAll(ghostCoupledFaces, patchi)
+            {
+                const labelList& pf = ghostCoupledFaces[patchi];
+                if (pf.empty()) continue;
+                const scalarField pI(p.boundaryField()[patchi].patchInternalField());
+                const scalarField pN(p.boundaryField()[patchi].patchNeighbourField());
+                forAll(pf, k)
+                {
+                    phiBf[patchi][pf[k]] -=
+                        bandSavedInt[patchi][k]*pI[pf[k]]
+                      - bandSavedBou[patchi][k]*pN[pf[k]];
+                }
+            }
+        }
         // Correct ghost-interior faces (only in standard row
-        // elimination mode where upper was zeroed).
-        if (
+        // elimination mode where upper was zeroed).  The resimFoam v1.1
+        // path, kept for bandFlux legacy.
+        else if (
             !krylovGhostExtract
          && !krylovGhostInject
          && eliminateGhostRows
@@ -4780,6 +5163,33 @@ while (pimple.correctNonOrthogonal())
     }
 }
 
+// v1.2, the CPU counterpart of stage 48 (resimPressure levelPin, off
+// by default): every rim face is Neumann with the source's flux, so the
+// pressure is known up to a constant; the constant is set so that the mean
+// over the rim faces of (owner cell p - table p) is zero.  The face flux does
+// not depend on it.
+forAll(p.boundaryFieldRef(), patchi)
+{
+    fvPatchScalarField& pf = p.boundaryFieldRef()[patchi];
+    if (isA<resimPressureFvPatchScalarField>(pf))
+    {
+        resimPressureFvPatchScalarField& rp =
+            refCast<resimPressureFvPatchScalarField>(pf);
+        if (rp.levelPinActive())
+        {
+            const scalar off = rp.levelOffset();
+            p.primitiveFieldRef() -= off;
+            p.correctBoundaryConditions();
+            rp.reportLevel(off);
+        }
+    }
+}
+
+if (odOn)   // OPDUMP
+{
+    resimOpDump::geo(ods, odc, "p", p);
+    resimOpDump::geo(ods, odc, "phi", phi);
+}
 #include "continuityErrs.H"
 
 // Explicitly relax pressure for momentum corrector
@@ -4884,12 +5294,28 @@ else if (krylovGhostExtract && sourceCellMap.size() > 0)
     U.primitiveFieldRef() =
         HbyA.primitiveField() - rAtU().primitiveField() * canonGradP;
 }
+else if (rotFrameActive)
+{
+    // Balanced reconstruction: BOTH the potential flux and snGrad(p) are
+    // taken at faces and reconstructed together — a cell-gradient here
+    // would re-introduce the boundary-cell imbalance the face treatment
+    // removes.  At equilibrium snGrad(p) == snGrad(Pc) face by face, so
+    // the correction is exactly zero and u_rel stays 0.
+    U = HbyA
+      + rAtU()*fvc::reconstruct
+        (
+            rotFrameSgPcMagSf - fvc::snGrad(p)*mesh.magSf()
+        );
+}
 else
 {
     U = HbyA - rAtU*fvc::grad(p);
 }
+resimPhiAbsolute.value() = 1;     // stage 41: phi is absolute here (before makeRelative)
 U.correctBoundaryConditions();
+resimPhiAbsolute.value() = 0;
 fvOptions.correct(U);
+if (odOn) resimOpDump::geo(ods, odc, "Ucorr", U);   // OPDUMP
 
 // G3 forensics: per-corrector corrected-U dump + one-time mesh V/weights
 if (runTime.timeIndex() == 1)
@@ -4931,7 +5357,11 @@ if (runTime.timeIndex() == 1)
 // the HbyA constraint, and nut is independently overwritten at ghost
 // cells (downstream of turbulence->correct) so the comment's "feedback
 // into nut" concern doesn't apply.
-if (useGhostCells && bitExactGhostOverwrite)
+// v1.2 (PIMPLE bandRepinU true, off by default): the same overwrite
+// in clean mode 2.  resimFoam v1.1 leaves the band velocity as the pressure
+// correction made it; whether pinning it again helps has not been measured,
+// so it is an option (it is in the test list), not a default.
+if (useGhostCells && (bitExactGhostOverwrite || bandRepinU))
 {
     const labelList& ghostCellIds = mesh.cellZones()["ghostCells"];
     const fileName& ghostDir = currentGhostDir;
@@ -4966,8 +5396,74 @@ if (useGhostCells && bitExactGhostOverwrite)
     }
 }
 
-// Correct Uf if the mesh is moving
-fvc::correctUf(Uf, U, phi);
+// Correct Uf if the mesh is moving (co-rotating frame, stage 2: with the Uf form of
+// ddtCorr on a static mesh the same correction is applied explicitly, since
+// fvc::correctUf is gated by mesh.dynamic())
+if (ddtCorrUf && !mesh.dynamic())
+{
+    corotFrame::correctUf(Uf(), U, phi);
+}
+else
+{
+    fvc::correctUf(Uf, U, phi);
+}
 
 // Make the fluxes relative to the mesh motion
 fvc::makeRelative(phi, U);
+// co-rotating frame, stage 2 (variant A): relative to the rotating basis -- the
+// entrainment flux E (swept volumes of the static faces) is the meshPhi of
+// the source's moving mesh, expressed in the basis attached to the mesh
+if (corot.active()) phi -= corot.meshPhi(U);   // the ddt scheme's combination, as fvc::meshPhi(U)
+
+// v1.2, diagnostic (PIMPLE courantReport <threshold>, default 0 = off):
+// when the largest cell Courant number of the flux just made exceeds the
+// threshold, print the cell (centre, band cell or not, volume, 1/A, p, U,
+// HbyA) and every internal face of it (flux, the neighbour's band flag, 1/A,
+// p).  Written to find where the short Courant peaks of a mode-2 replay with
+// the corrected band flux come from; reads only, changes nothing.
+{
+    const scalar coRep = pimple.dict().getOrDefault<scalar>("courantReport", 0);
+    if (coRep > 0 && pimple.finalIter() && pimple.corrPISO() == pimple.nCorrPISO())
+    {
+        scalarField sumPhi(fvc::surfaceSum(mag(phi))().primitiveField());
+        const scalarField& Vc = mesh.V();
+        label cMax = -1; scalar coMax = -1;
+        forAll(sumPhi, c)
+        {
+            const scalar co = 0.5*sumPhi[c]/Vc[c]*runTime.deltaTValue();
+            if (co > coMax) { coMax = co; cMax = c; }
+        }
+        const scalar coGlobal = returnReduce(coMax, maxOp<scalar>());
+        if (coGlobal > coRep && coMax == coGlobal && cMax >= 0)
+        {
+            const labelList& own = mesh.owner();
+            const labelList& nei = mesh.neighbour();
+            const scalarField& rAUi = rAU.primitiveField();
+            auto band = [&](const label c) { return (useGhostCells && isGhost[c]) ? 1 : 0; };
+            Pout<< "COURANTREPORT t " << runTime.timeName() << " outer " << pimple.corr()
+                << " Co " << coMax << " cell " << cMax << " C " << mesh.C()[cMax]
+                << " band " << band(cMax) << " V " << Vc[cMax] << " rAU " << rAUi[cMax]
+                << " dt " << runTime.deltaTValue()
+                << " p " << p[cMax] << " U " << U[cMax] << " HbyA " << HbyA[cMax] << endl;
+            const cell& cf = mesh.cells()[cMax];
+            for (const label f : cf)
+            {
+                if (f >= mesh.nInternalFaces())
+                {
+                    const label pi = mesh.boundaryMesh().whichPatch(f);
+                    const label lf = f - mesh.boundaryMesh()[pi].start();
+                    Pout<< "COURANTREPORT   boundary face, patch " << mesh.boundaryMesh()[pi].name()
+                        << " phi " << phi.boundaryField()[pi][lf]
+                        << " phiHbyA " << phiHbyA.boundaryField()[pi][lf]
+                        << " magSf " << mesh.magSf().boundaryField()[pi][lf] << endl;
+                    continue;
+                }
+                const label o = (own[f] == cMax) ? nei[f] : own[f];
+                Pout<< "COURANTREPORT   face " << f << " phi " << phi[f] << " phiHbyA " << phiHbyA[f]
+                    << " magSf " << mesh.magSf()[f]
+                    << " nbr " << o << " band " << band(o) << " rAU " << rAUi[o]
+                    << " p " << p[o] << " U " << U[o] << " HbyA " << HbyA[o] << endl;
+            }
+        }
+    }
+}

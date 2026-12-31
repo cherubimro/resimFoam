@@ -91,10 +91,18 @@ Note
 #include <petscksp.h>
 
 #include "fvCFD.H"
+#include "resimPressureFvPatchField.H"   // stage 45: the flux-consistent inflow gradient of the rim
+#include "resimInternalFaceFvPatchVectorField.H"   // stage 52: the internal-face rim of U (the rim phiHbyA in pEqn.H)
+#include "resimOpDump.H"   // OPDUMP: the operator dump of the first step(s) (RESIM_OPDUMP)
+#include "resimOuterFlux.H"   // stage 54: the source flux on the outer faces of a mode-2 band (pEqn.H)
+#include "corotFrame.H"       // stage 2: the co-rotating frame, variant A (createCorotFrame.H, pEqn.H)
+#include "resimLegacy.H"      // v1.2: controlDict resimLegacy, the resimFoam v1.1 compatibility switch
 #include "dynamicFvMesh.H"
+#include "cyclicAMIPolyPatch.H"   // v1.2: a sliding interface inside a mode-3 window (replayCorrectPhi)
 #include "singlePhaseTransportModel.H"
 #include "turbulentTransportModel.H"
 #include "pimpleControl.H"
+#include "uniformDimensionedFields.H"
 #include "CorrectPhi.H"
 #include "fvOptions.H"
 #include "localEulerDdtScheme.H"
@@ -108,6 +116,8 @@ Note
 #include <cmath>
 #include <algorithm>
 #include <fstream>
+#include <sstream>
+#include <cstdlib>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -589,6 +599,7 @@ int main(int argc, char *argv[])
 
     #include "createFields.H"
     #include "createUfIfPresent.H"
+    #include "createCorotFrame.H"
     #include "CourantNo.H"
     #include "setInitialDeltaT.H"
 
@@ -696,6 +707,143 @@ int main(int argc, char *argv[])
     // Must be done BEFORE turbulence->validate() to save/restore ghost nut.
     const bool useGhostCells =
         mesh.cellZones().findZoneID("ghostCells") >= 0;
+
+    // Stage 41: the flux state for the rim conditions (resimValue
+    // relativeFluxStateAware): 1 while phi is absolute (the U evaluation after
+    // the pressure solve), 0 otherwise (phi relative to the moving mesh)
+    uniformDimensionedScalarField resimPhiAbsolute
+    (
+        IOobject("resimPhiAbsolute", runTime.constant(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
+        dimensionedScalar(dimless, Zero)
+    );
+
+    // v1.2: controlDict resimLegacy true = every number-changing repair off
+    // (resimFoam v1.1 exactly; see resimLegacy.H)
+    const bool resimLegacyOn = resimLegacy::on(runTime);
+    if (resimLegacyOn)
+    {
+        Info<< "controlDict resimLegacy true: the resimFoam v1.1 behaviour"
+            << " (replay ddtCorr off, the v1.1 band flux, the v1.1 window"
+            << " conditions)" << endl;
+    }
+
+    // Stage 37 (decision of 2026-10-21): a mode-3 window replay (rim
+    // boundary conditions on oldInternalFaces, no ghost band) couples the
+    // time derivative of the flux (ddtCorr) as the source does: without it the
+    // first replay step meets the source's ddtCorr-consistent flux with a
+    // local pressure spike (Francis-99 DT_HORN: AX20 9.4 % -> 3.0 % of p-p).
+    // PIMPLE replayDdtCorr true / false sets it explicitly.
+    //
+    // v1.2 default (when the key is absent), chosen so that every default is
+    // a configuration that was validated:
+    //   - a window whose U rim is the source's internal face
+    //     (resimInternalFace): ON, as in pimpleFoam (without it the replay
+    //     parts from the reference at the second step;
+    //     refinement report 3, 2026-11-18);
+    //   - the v1.1 faces (resimValue; variant C or the v1.1 rule) on a
+    //     window that MOVES (a rotating mesh, or a co-rotating frame that
+    //     rotates): ON (the decision of 2026-10-21; the rotor windows of the
+    //     variant C tests ran so);
+    //   - the v1.1 faces on a FIXED window: OFF, as resimFoam v1.1 (the
+    //     square-cylinder validation of the article and of variant C ran so;
+    //     with it on, one 12 s realization showed the outlet pressure defect
+    //     unrepaired and a larger mean-velocity error outside the wake);
+    //   - controlDict resimLegacy true: OFF.
+    const bool mode3Window =
+        !useGhostCells && mesh.boundaryMesh().findPatchID("oldInternalFaces") >= 0;
+    bool rimInternalFaceU = false;
+    forAll(U.boundaryField(), patchi)
+    {
+        if (isA<resimInternalFaceFvPatchVectorField>(U.boundaryField()[patchi]))
+        {
+            rimInternalFaceU = true;
+        }
+    }
+    const bool windowMoves =
+        mesh.dynamic() || (corot.active() && corot.movingTwin());
+    const bool replayDdtCorrDefault =
+        !resimLegacyOn && (rimInternalFaceU || windowMoves);
+    const bool replayDdtCorr =
+        mode3Window
+     && mesh.solutionDict().subOrEmptyDict("PIMPLE").getOrDefault<bool>
+        (
+            "replayDdtCorr", replayDdtCorrDefault
+        );
+    // Stage 38: the rim faces (oldInternalFaces) carry the ddtCorr coupling with
+    // the standard coefficient, as the internal faces of the source do -- set
+    // explicitly in pEqn.H.  Until stage 37 this happened by accident:
+    // fvcDdtPhiCoeff zeroes the coupling by the patch types of U.oldTime(), and
+    // resimInit writes the rim of U_0 as zeroGradient (not fixesValue), while a
+    // replay that zeroes it by U's resimValue (fixesValue true) differs from it
+    // from the first pressure solve.  PIMPLE replayRimDdtCorr false zeroes the
+    // rim coupling (the fixed-value treatment, the stage-37 behaviour).
+    // v1.2: by default only when the U rim is the source's internal
+    // face (a face whose flux is free).  On the v1.1 faces and variant C
+    // (resimValue: the face velocity is prescribed) the coupling is zero, the
+    // fixed-value treatment of fvcDdtPhiCoeff: measured on the co-rotating
+    // tutorial (same mesh, variant C, 24 steps), the rotating replay against
+    // its SOURCE: 11.5 % of U with the rim coupling, 6.8 % without, and the
+    // rotating replay and its co-rotating twin then agree to 1e-6.  It only
+    // matters on a moving window (on a fixed one ddtCorr is off for these
+    // faces).  PIMPLE replayRimDdtCorr true brings the former behaviour back.
+    const bool replayRimDdtCorr =
+        replayDdtCorr
+     && mesh.solutionDict().subOrEmptyDict("PIMPLE").getOrDefault<bool>("replayRimDdtCorr", rimInternalFaceU);
+    // v1.2: the flux correction after the mesh motion (correctPhi:
+    // phi = Sf & Uf on the moved faces, then a pressure-like projection) on
+    // a mode-3 window that moves RIGIDLY.  The source makes that projection
+    // on its whole mesh; on the window it can only be made with the window
+    // faces held (zero gradient), which is another operation: measured on
+    // the co-rotating tutorial, it is what separated the rotating replay
+    // from its co-rotating twin (2.2 % of U on the same mesh, 8.8 % on a
+    // refined window with the internal-face rule, unbounded growth with the
+    // hub wall inside; without it 0.3 %, 0.4 % and 0.3 %), with no gain
+    // against the source.  For a rigid motion the relative flux of the
+    // previous step is the flux through the same material faces and needs
+    // no correction: this is what the co-rotating twin has.  So: skipped by
+    // default on a mode-3 window without a sliding interface inside, at
+    // every step at which the cell volumes did not change (a rigid motion);
+    // PIMPLE replayCorrectPhi true keeps the correction (always kept under
+    // resimLegacy, in mode 2, on a window that holds a sliding interface
+    // and on a window that deforms).
+    bool windowHasSliding = false;
+    forAll(mesh.boundaryMesh(), patchi)
+    {
+        if (isA<cyclicAMIPolyPatch>(mesh.boundaryMesh()[patchi])) windowHasSliding = true;
+    }
+    const bool replayCorrectPhi =
+        mesh.solutionDict().subOrEmptyDict("PIMPLE").getOrDefault<bool>
+        (
+            "replayCorrectPhi", resimLegacyOn || !mode3Window || windowHasSliding
+        );
+    if (mode3Window && mesh.dynamic())
+    {
+        Info<< "mode-3 window on a moving mesh: the flux correction after the"
+            << " mesh motion (correctPhi) is "
+            << (replayCorrectPhi ? "kept" : "skipped at the steps of rigid motion")
+            << " (PIMPLE replayCorrectPhi; default "
+            << ((resimLegacyOn || windowHasSliding) ? "true: " : "false: ")
+            << (resimLegacyOn ? "resimLegacy" : windowHasSliding ? "a sliding interface inside the window" : "a rigidly moving window")
+            << ")" << endl;
+    }
+    if (mode3Window)
+    {
+        Info<< "mode-3 window: ddtCorr " << (replayDdtCorr ? "on" : "off")
+            << " (PIMPLE replayDdtCorr; default " << (replayDdtCorrDefault ? "on" : "off") << ": "
+            << (
+                   resimLegacyOn ? "resimLegacy"
+                 : rimInternalFaceU ? "internal-face rim"
+                 : windowMoves ? "v1.1 faces on a moving window"
+                 : "v1.1 faces on a fixed window"
+               )
+            << ")";
+        if (replayDdtCorr)
+        {
+            Info<< (replayRimDdtCorr ? ", the rim faces (oldInternalFaces) included (standard coupling coefficient)"
+                                      : ", zero on the rim faces (PIMPLE replayRimDdtCorr; default: included only on an internal-face rim)");
+        }
+        Info<< endl;
+    }
 
     // bitExactGhostOverwrite was declared at the top of main() (right after
     // createDyMControls.H) so it could gate the early serial-mesh geometry fix.
@@ -1553,7 +1701,12 @@ int main(int argc, char *argv[])
     //
     // The bug was masked on cases with U=0 at IC (e.g. ufr2-02): grad(U)=0 →
     // validate produces nut=0 = IC nut → both bit-identical by accident.
+    // Guarded like k below: a laminar run (e.g. the rotating-frame
+    // equilibrium null test) registers no nut field; all bit-exact replay
+    // cases are turbulent and keep the exact previous behaviour.
     scalarField savedNutIC;
+    const bool hasNut = mesh.foundObject<volScalarField>("nut");
+    if (hasNut)
     {
         const volScalarField& nut =
             mesh.lookupObject<volScalarField>("nut");
@@ -1572,13 +1725,66 @@ int main(int argc, char *argv[])
 
     turbulence->validate();
 
-    // Restore full nut field from IC (unconditional).
+    // Restore full nut field from IC (when a turbulence model provides one).
+    if (hasNut)
     {
         volScalarField& nut =
             mesh.lookupObjectRef<volScalarField>("nut");
         nut.primitiveFieldRef() = savedNutIC;
         Info<< "Restored full nut field from IC after validate() ("
             << savedNutIC.size() << " cells, unconditional)" << endl;
+        // Refinement brief 4 (2026-11-18, the development line), the start of a refined / coarsened mode-3 window.
+        // There the nut of the initial-condition file is the source's nut interpolated (or volume-averaged) to
+        // another mesh; it is not the nut of the interpolated U.  Starting from the nut that validate() computes
+        // from the initial U instead, the two agree to round-off on the same mesh; with a recipe they differ, and
+        // the first step then differs by 1e-6 .. 2e-5 in U (refinement report 3).  So: with a spatial recipe on an
+        // internal-face rim the replay keeps validate()'s
+        // nut too.  The same-mesh window keeps the restored nut (bitwise as before).
+        // PIMPLE replayStartNut IC | validate | auto (default auto; resimLegacy: IC).
+        // 2026-12-11: auto takes validate()'s nut on EVERY refined / coarsened window
+        // (controlDict resimWindowResolution, which resimInit -refineLevel / -coarsenLevel writes), not only on an
+        // internal-face rim: with the v1.1 faces / variant C (box recipe) the replay had kept the interpolated nut and
+        // left stock pimpleFoam by 8e-6 .. 5e-5 in U after one step; with validate()'s nut the two agree to
+        // 1e-15 (lu store, coarsened rule-C window).
+        {
+            const word startNut
+            (
+                mesh.solutionDict().subOrEmptyDict("PIMPLE").getOrDefault<word>
+                (
+                    "replayStartNut", resimLegacyOn ? word("IC") : word("auto")
+                )
+            );
+            if (startNut != "IC" && startNut != "validate" && startNut != "auto")
+            {
+                FatalErrorInFunction
+                    << "PIMPLE replayStartNut " << startNut << ": IC, validate or auto" << exit(FatalError);
+            }
+            bool recipeRim =
+                !useGhostCells && mode3Window && runTime.controlDict().found("resimWindowResolution");
+            if (!useGhostCells && startNut != "IC")
+            {
+                forAll(U.boundaryField(), patchi)
+                {
+                    if (isA<resimInternalFaceFvPatchVectorField>(U.boundaryField()[patchi]))
+                    {
+                        recipeRim = recipeRim
+                         || refCast<const resimInternalFaceFvPatchVectorField>(U.boundaryField()[patchi]).usesRecipe();
+                    }
+                }
+            }
+            if (startNut == "validate" || (startNut == "auto" && recipeRim))
+            {
+                const scalarField nutIC(nut.primitiveField());
+                turbulence->validate();
+                const scalarField& nv = nut.primitiveField();
+                scalar dmax = 0, nmax = 0;
+                forAll(nv, i) { dmax = max(dmax, mag(nv[i] - nutIC[i])); nmax = max(nmax, mag(nv[i])); }
+                reduce(dmax, maxOp<scalar>()); reduce(nmax, maxOp<scalar>());
+                Info<< "replayStartNut: the first step starts from the nut of validate() (computed from the initial U); "
+                    << "it differs from the nut of the initial-condition file by at most "
+                    << dmax << " (" << dmax/max(nmax, VSMALL) << " of the largest nut)" << endl;
+            }
+        }
     }
 
     // Restore full k field from IC.
@@ -1610,6 +1816,76 @@ int main(int argc, char *argv[])
             << ")" << endl;
     }
 
+    // v1.2: say which band fields are held through the equations
+    // (system/fvOptions, one ResimBandConstraint per field: the mode-2 recipe
+    // of the squareCylinderFace and swirlBandAMI tutorials).  Without those
+    // entries only U and p of the band cells are overwritten from the store
+    // (after each pressure correction); the transported turbulence fields of
+    // the band are solved freely against the zero-gradient outer faces and
+    // leave the source's values, although the store has them (measured on the
+    // francis99BEP cone, k-omega SST-SAS, no fvOptions: band k 2 % off the
+    // store after 10 steps, 23 % after 250).  A message only: no number
+    // changes.
+    if (useGhostCells && !resimLegacyOn)
+    {
+        wordHashSet bandHeld;
+        const dictionary& fvoDict = fvOptions;
+        for (const entry& e : fvoDict)
+        {
+            if (!e.isDict())
+            {
+                continue;
+            }
+            const dictionary& d = e.dict();
+            const word optType(d.getOrDefault<word>("type", word::null));
+            if
+            (
+                optType.find("ResimBandConstraint") == std::string::npos
+             || !d.getOrDefault<bool>("active", true)
+            )
+            {
+                continue;
+            }
+            wordList optFields;
+            d.optionalSubDict(word(optType + "Coeffs"))
+                .readIfPresent("fields", optFields);
+            for (const word& fn : optFields)
+            {
+                bandHeld.insert(fn);
+            }
+        }
+        Info<< "Band fields held by a ResimBandConstraint (system/fvOptions): "
+            << bandHeld.sortedToc() << endl;
+        if (!bandHeld.found("U") || !bandHeld.found("p"))
+        {
+            Info<< "    U and p of the band: "
+                << (bandHeld.found("U") ? "" : "U ")
+                << (bandHeld.found("p") ? "" : "p ")
+                << "held only by the overwrite after each pressure correction"
+                << " (not the validated mode-2 recipe: see"
+                << " tutorials/squareCylinderFace/resim/mode2-band)" << endl;
+        }
+        DynamicList<word> bandFree;
+        for (const word& fn : wordList({"k", "omega", "nuTilda", "epsilon"}))
+        {
+            if (mesh.foundObject<volScalarField>(fn) && !bandHeld.found(fn))
+            {
+                bandFree.append(fn);
+            }
+        }
+        if (bandFree.size())
+        {
+            WarningInFunction
+                << "Mode 2: the transported turbulence field(s) " << bandFree
+                << " are NOT held in the band cells (no ResimBandConstraint"
+                << " for them in system/fvOptions): they are solved freely in"
+                << " the band and leave the source's values." << nl
+                << "    Add one scalarResimBandConstraint per field (see"
+                << " tutorials/swirlBandAMI/testcases/mode1-strict0/"
+                << "resimulation/fvOptions.komega)." << endl;
+        }
+    }
+
     // Precompute internal faces at the ghost-interior boundary.
     // Needed for flux correction after setValues zeros these coefficients.
     labelList ghostInteriorFaces;
@@ -1637,6 +1913,134 @@ int main(int argc, char *argv[])
         ghostInteriorFaces = gFaces;
 
         Info<< "Ghost-interior faces: " << ghostInteriorFaces.size() << endl;
+    }
+
+    // Band-cell face flux after the pressure correction.  setValues
+    // (fvOptions ghostP) zeroes the pressure coefficients of the faces of band
+    // cells, so their flux keeps phiHbyA only unless the pressure part is
+    // restored from coefficients saved BEFORE fvOptions.constrain (pEqn.H).
+    // PIMPLE bandFlux (development line: 89241dd, 635e31f; the Francis-99 stage 55
+    // fullFlux of this tree, one implementation now):
+    //   legacy: the resimFoam v1.1 serial behaviour (no pressure part
+    //     on those faces); in parallel the other side of a processor face of
+    //     a band cell is made equal to it (v1.1 kept the pressure part there,
+    //     so the two ranks disagreed);
+    //   interface: the pressure part restored on the faces between the band
+    //     and the interior (what v1.1 meant: exact continuity next to the
+    //     band; recommended for uncoded stores -- with a coded mode-2 store
+    //     the coding error of the band pressure enters the flux, about 2 % of
+    //     the peak u'v' on the square cylinder);
+    //   full: restored on every internal and coupled face of a band cell
+    //     (the "corrected" flux of the rotating mode-2 windows, Francis-99
+    //     stage 55; on the square cylinder with a coded store -2.35 % +- 0.35 %
+    //     peak u'v' and intermittent instability with the dense store).
+    //     PIMPLE fullFlux true is the same (the stage-55 key).
+    // controlDict resimLegacy true: resimFoam v1.1 exactly (also in parallel).
+    // Default (decision of 2026-11-22, v1.2: every known defect
+    // of resimFoam v1.1 is repaired by default, on every window): full, on
+    // fixed and on moving windows alike.  (Until then: full only on a
+    // rotating window, where the v1.1 flux fails and the rotor windows were
+    // validated with the corrected flux; legacy on a fixed one.)  The v1.1
+    // flux stays as bandFlux legacy and under controlDict resimLegacy.
+    // NOTE, measured before this decision and not yet repeated with it: on
+    // the square-cylinder window bandFlux full gave -2.35 % +- 0.35 % of the
+    // peak u'v' with a coded store and was intermittently unstable with the
+    // dense store; bandFlux interface is the milder repair.
+    // v1.2: the band velocity pinned again to the store after the
+    // pressure correction, also in clean mode 2 (pEqn.H); default false
+    const bool bandRepinU =
+        pimple.dict().getOrDefault<bool>("bandRepinU", false) && !resimLegacyOn;
+    if (bandRepinU)
+    {
+        Info<< "PIMPLE bandRepinU true: the band velocity is overwritten from"
+            << " the store again after every pressure correction" << endl;
+    }
+    // v1.2: the band pressure of mode 2 held by a penalty instead of
+    // the hard pin (ResimBandConstraint; 0 = hard pin, the v1.1 behaviour)
+    const bool bandSoftP =
+        !resimLegacyOn
+     && pimple.dict().getOrDefault<scalar>("bandSoftPressure", 0) > 0;
+    if (bandSoftP)
+    {
+        Info<< "PIMPLE bandSoftPressure "
+            << pimple.dict().get<scalar>("bandSoftPressure")
+            << ": the band pressure is held by a penalty (soft pin), the rows"
+            << " of the band cells stay in the pressure equation" << endl;
+    }
+    label bandFluxMode = 0;
+    {
+        word m
+        (
+            pimple.dict().getOrDefault<word>
+            (
+                "bandFlux", resimLegacyOn ? "legacy" : "full"
+            )
+        );
+        if (pimple.dict().getOrDefault<bool>("fullFlux", false))
+        {
+            if (pimple.dict().found("bandFlux") && m != "full")
+            {
+                FatalErrorInFunction
+                    << "PIMPLE fullFlux true contradicts bandFlux " << m
+                    << " (fullFlux true = bandFlux full)" << exit(FatalError);
+            }
+            m = "full";
+        }
+        if (m == "legacy") bandFluxMode = 0;
+        else if (m == "interface") bandFluxMode = 1;
+        else if (m == "full") bandFluxMode = 2;
+        else
+        {
+            FatalErrorInFunction
+                << "PIMPLE bandFlux " << m << ": legacy, interface or full"
+                << exit(FatalError);
+        }
+        if (resimLegacyOn) bandFluxMode = 0;
+    }
+    labelList ghostCellFaces;                                    // internal faces restored
+    List<labelList> ghostCoupledFaces(mesh.boundary().size());   // band side, restored
+    List<labelList> ghostCoupledOther(mesh.boundary().size());   // interior side of band faces (legacy)
+    if (useGhostCells)
+    {
+        const labelList& own = mesh.owner();
+        const labelList& nei = mesh.neighbour();
+        DynamicList<label> gF;
+        for (label facei = 0; facei < mesh.nInternalFaces(); facei++)
+        {
+            const bool o = isGhost[own[facei]], n = isGhost[nei[facei]];
+            if ((bandFluxMode == 2 && (o || n)) || (bandFluxMode == 1 && o != n)) gF.append(facei);
+        }
+        ghostCellFaces = gF;
+        // band flag of the cell across each coupled face
+        volScalarField bandMark
+        (
+            IOobject("bandMark", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER),
+            mesh, dimensionedScalar(dimless, Zero), word("zeroGradient")
+        );
+        forAll(isGhost, c) if (isGhost[c]) bandMark[c] = 1;
+        bandMark.correctBoundaryConditions();
+        label nCoupled = 0, nOther = 0;
+        forAll(mesh.boundary(), patchi)
+        {
+            const fvPatch& pp = mesh.boundary()[patchi];
+            if (!pp.coupled()) continue;
+            const labelUList& fc = pp.faceCells();
+            const scalarField nb(bandMark.boundaryField()[patchi].patchNeighbourField());
+            DynamicList<label> pf, po;
+            forAll(fc, i)
+            {
+                const bool me = isGhost[fc[i]], other = nb[i] > 0.5;
+                if ((bandFluxMode == 2 && me) || (bandFluxMode == 1 && me && !other)) pf.append(i);
+                if (bandFluxMode == 0 && !resimLegacyOn && !me && other) po.append(i);
+            }
+            ghostCoupledFaces[patchi] = pf; ghostCoupledOther[patchi] = po;
+            nCoupled += pf.size(); nOther += po.size();
+        }
+        Info<< "Band flux "
+            << (resimLegacyOn ? "resimFoam v1.1 (resimLegacy)" : bandFluxMode == 2 ? "full" : bandFluxMode == 1 ? "interface" : "legacy")
+            << ": pressure part restored on " << returnReduce(ghostCellFaces.size(), sumOp<label>()) << " internal and "
+            << returnReduce(nCoupled, sumOp<label>()) << " coupled faces; " << returnReduce(nOther, sumOp<label>())
+            << " coupled faces on the interior side made consistent" << endl;
     }
 
     // Canonical face ordering for deterministic Amul.
@@ -1815,6 +2219,24 @@ int main(int argc, char *argv[])
     // nut_preUEqn) are needed — no all-cell or face data extraction.
     const bool useDirectSolver =
         pimple.dict().getOrDefault<bool>("directSolver", false);
+
+    // Rotating-frame window replays are incompatible (for now) with the
+    // bit-exact replay modes: the krylov and direct-solver U-correction
+    // paths bypass the balanced face-potential reconstruction (pEqn.H),
+    // so combining them would silently re-introduce the centrifugal
+    // discretisation imbalance.
+    if
+    (
+        rotFrameActive
+     && (useDirectSolver || krylovGhostExtract || krylovGhostInject)
+    )
+    {
+        FatalErrorInFunction
+            << "rotatingFrameProperties 'active true;' cannot be combined "
+            << "with directSolver, krylovGhostExtract or krylovGhostInject "
+            << "(unsupported, would break the well-balanced centrifugal "
+            << "treatment)." << exit(FatalError);
+    }
 
     // DirectSolver objects (created once, reused across timesteps)
     // Full-mesh solvers are only initialized when no reduced system exists.
@@ -3028,6 +3450,29 @@ int main(int argc, char *argv[])
 
         Info<< "Time = " << runTime.timeName() << nl << endl;
 
+        // co-rotating frame, stage 2 (variant A): the frame of the new time level
+        // (dTheta_n, the entrainment flux E) and the old time levels of U
+        // and Uf rotated into the new basis -- the source's ddt of U_abs at
+        // the moved cell, expressed in the basis attached to the static mesh
+        if (corot.active())
+        {
+            corot.update();
+            corot.rotateOldTimes(U, Uf);
+            // as dynamicMotionSolverFvMesh::update() does after moving the
+            // mesh: the boundary values of U (the rim tables of the new time,
+            // the wall velocity of the new frame) refreshed before the first
+            // outer iteration -- without it the explicit terms (grad(U) of
+            // the stress and of linearUpwind) of the first outer iteration
+            // see the values of the previous step's evaluation (measured on
+            // RU_CHANNEL4, 40 steps at 1e-13: 5e-4 ... 9e-4 of U instead of
+            // the rounding-level identity with the kinematic twin).  Only when
+            // the twin is a MOVING window: a frame that never rotates (the
+            // omega = 0 control) steps exactly as the static replay, which
+            // has no such refresh (acceptance test 2026-10-24: 1.8e-9 of U and
+            // 0 of 48 files identical with it)
+            if (corot.movingTwin()) U.correctBoundaryConditions();
+        }
+
         // --- Pressure-velocity PIMPLE corrector loop
         while (pimple.loop())
         {
@@ -3040,7 +3485,22 @@ int main(int argc, char *argv[])
                 {
                     MRF.update();
 
-                    if (correctPhi)
+                    bool doCorrectPhi = correctPhi;
+                    if (doCorrectPhi && mode3Window && !replayCorrectPhi)
+                    {
+                        // skipped only when the step moved the cells rigidly
+                        const scalar dV =
+                            gMax(mag(mesh.V().field() - mesh.V0().field())/mesh.V().field());
+                        // 1e-4: the first step of a window whose start-time points were read with a few digits
+                        // shows ~1e-6; a deforming zone changes its cells by far more
+                        doCorrectPhi = (dV > 1e-4);
+                        if (runTime.timeIndex() - runTime.startTimeIndex() <= 2)
+                        {
+                            Info<< "replayCorrectPhi false: largest relative change of a cell volume in this step "
+                                << dV << (doCorrectPhi ? " (not rigid: correctPhi kept)" : " (rigid: correctPhi skipped)") << endl;
+                        }
+                    }
+                    if (doCorrectPhi)
                     {
                         // Calculate absolute flux
                         // from the mapped surface velocity
@@ -3075,10 +3535,10 @@ int main(int argc, char *argv[])
                 {
                     currentGhostDir = ghostBasePath / runTime.timeName();
                 }
-                // Phase 1 (every-step dump, bit-exact path): exact-step read
+                // Every-step dump (bit-exact path): exact-step read
                 #include "overwriteGhostCells.H"
 
-                // Phase 2 (sparse-N dump, non-bit-exact): if
+                // Sparse-N dump (non-bit-exact): if
                 // ghostTimeInterpolation != "exact", this header scans
                 // available time dirs, picks 4 bracketing times, and
                 // Catmull-Rom interpolates U and p at current time.
@@ -3090,7 +3550,7 @@ int main(int argc, char *argv[])
                     #include "overwriteGhostCellsInterp.H"
                 }
 
-                // Phase 2 mass-conservation correction: adjust OIF flux
+                // Sparse-N dump, mass-conservation correction: adjust OIF flux
                 // after ghost U overwrite to enforce ∫φ·dA = 0 across the
                 // ghost-interior interface.  No-op when adjustGhostFlux=false
                 // (default).  Safe at N=1: source's ghost U is divergence-
@@ -3544,7 +4004,7 @@ int main(int argc, char *argv[])
             {
                 #include "overwriteGhostCells.H"
 
-                // Phase 2: same time-interp logic after pressure correction
+                // Sparse-N dump: same time-interp logic after pressure correction
                 {
                     const labelList& ghostCells =
                         mesh.cellZones()["ghostCells"];
@@ -3552,7 +4012,7 @@ int main(int argc, char *argv[])
                     #include "overwriteGhostCellsInterp.H"
                 }
 
-                // Phase 2 flux balance after the second ghost overwrite too
+                // Sparse-N dump: flux balance after the second ghost overwrite too
                 {
                     const labelList& ghostCells =
                         mesh.cellZones()["ghostCells"];
@@ -3628,6 +4088,16 @@ int main(int argc, char *argv[])
             {
                 laminarTransport.correct();
                 turbulence->correct();
+                if (resimOpDump::on(runTime.timeIndex() - runTime.startTimeIndex()))   // OPDUMP: after the turbulence model
+                {
+                    const label ods = runTime.timeIndex() - runTime.startTimeIndex();
+                    for (const word& fn : wordList({"k", "omega", "nut"}))
+                    {
+                        if (mesh.foundObject<volScalarField>(fn)) resimOpDump::geo(ods, 99, fn, mesh.lookupObject<volScalarField>(fn));
+                    }
+                    { const volScalarField odNu(turbulence->nuEff()); resimOpDump::geo(ods, 99, "nuEff", odNu); }
+                    if (mesh.foundObject<volScalarField>("yWall")) resimOpDump::geo(ods, 99, "y", mesh.lookupObject<volScalarField>("yWall"));
+                }
 
                 // Overwrite ghost cell nut and nuTilda after turbulence.
                 if (useGhostCells)
@@ -3994,6 +4464,57 @@ int main(int argc, char *argv[])
         }
 
         runTime.write();
+
+        // Time snap at the writes (development line: e5bdee5, 2026-11-01).  A restart reads the written decimal
+        // time name while the uninterrupted run accumulates value += deltaT and differs from it by about one ulp
+        // (22.502500000000005 against 22.5025); through the table weights of the window conditions and the rotor
+        // angle the restarted run then differs from the continuous one from its first step.  With controlDict
+        // resimTimeSnap true the run continues, after a write, from the written decimal, as the restart does (a
+        // change of at most a few ulp of the time).
+        // Default (v1.2, decision of 2026-11-23; the CPU restart was shown bitwise with it on 2026-11-23):
+        // ON for the replays of modes 2 and 3 (a ghost band without the bit-exact machinery, or a window with rim
+        // conditions); OFF in mode 1 (direct / Krylov / canonical paths: a source and its window that write at
+        // different intervals must keep the same time values) and for a run that is not a window replay; always
+        // OFF under controlDict resimLegacy (resimFoam v1.1 exactly).
+        {
+            static const bool timeSnapDefault =
+                !resimLegacyOn
+             && (
+                    mode3Window
+                 || (
+                        useGhostCells
+                     && !(useDirectSolver || krylovGhostExtract || krylovGhostInject || g3OnlyDump || canonicalAssembly)
+                    )
+                );
+            static const bool timeSnap =
+                runTime.controlDict().getOrDefault<Switch>("resimTimeSnap", timeSnapDefault) && !resimLegacyOn;
+            static bool timeSnapTold = false;
+            if (!timeSnapTold && !resimLegacyOn)   // (no new line in the log of a v1.1 reproduction)
+            {
+                timeSnapTold = true;
+                Info<< "controlDict resimTimeSnap: " << (timeSnap ? "on" : "off")
+                    << " (default " << (timeSnapDefault ? "on" : "off") << ": "
+                    << (
+                           timeSnapDefault ? "replay of mode 2 or 3"
+                         : "mode 1 or not a window replay"
+                       )
+                    << ")" << endl;
+            }
+            if (timeSnap && runTime.writeTime())
+            {
+                const scalar tw = std::strtod(runTime.timeName().c_str(), nullptr);
+                if (tw != runTime.value() && mag(tw - runTime.value()) <= 1e-9*mag(tw))
+                {
+                    // (formatted aside: the precision of Info is not touched)
+                    std::ostringstream snapMsg;
+                    snapMsg.precision(17);
+                    snapMsg << runTime.value() << " -> " << tw;
+                    Info<< "time snapped to the written decimal " << runTime.timeName()
+                        << " (" << snapMsg.str().c_str() << ")" << endl;
+                    runTime.setTime(tw, runTime.timeIndex());
+                }
+            }
+        }
 
         runTime.printExecutionTime(Info);
     }

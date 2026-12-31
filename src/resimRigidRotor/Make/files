@@ -1,0 +1,6 @@
+wave/patchWaveFast.C
+wave/meshWaveFastPatchDistMethod.C
+geometry/rigidRotorFvGeometryScheme.C
+mesh/multiMotionRigidRotorFvMesh.C
+
+LIB = $(FOAM_USER_LIBBIN)/libresimRigidRotor

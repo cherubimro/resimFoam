@@ -1,0 +1,27 @@
+// PIMPLE dictionary for the mode-1 SUBSET member (window replay).
+// Exact PETSc/MUMPS direct solves; band pinned as Dirichlet rows from the
+// case-local store; band-face fluxes reset from the pinned band velocities
+// (g3FluxReset) so the {U,p,nut} x 3-layer store closes bit-exactly.
+// Spliced into resimulation/subset/system/fvSolution by Allrun AFTER
+// resimInit (which inherits the dump's iterative flags — the re-assert trap).
+// The relative ghostPerIterationDir resolves to the subset's own store when
+// the case directory is named "subset" (evrika-rig convention).
+PIMPLE
+{
+    nCorrectors       2;
+    nOuterCorrectors  3;
+    pRefPoint         (0.225 0 0.195);
+    pRefValue         0;
+
+    ghostPerIterationDir "../subset/constant/boundaryData/ghostCells";
+
+    g3OnlyDump         true;
+    krylovDIC          false;
+    krylovDILU         false;
+    canonicalAssembly  false;
+    directSolver       true;
+    restoreNonSubset   true;
+    sourceGhostDirichlet true;
+    g3FluxReset        true;
+    perIterationGhost  false;
+}

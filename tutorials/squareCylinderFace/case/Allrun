@@ -13,7 +13,7 @@ cd "${0%/*}" || exit                                # Run from this directory
 # Original mesh setup by Niklas Nordin
 #
 # This case demonstrates flow around a square cylinder at Re = 22000
-# using LES with the Smagorinsky subgrid-scale model.
+# using LES with the sigma subgrid-scale model.
 #
 # Reference:
 #   Lyn, D.A., Einav, S., Rodi, W., Park, J.-H. (1995)

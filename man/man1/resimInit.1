@@ -1,6 +1,6 @@
 .\" Man page for resimInit (resimFoam 4D window toolkit)
 .\" Render locally:  man -l man/man1/resimInit.1
-.TH RESIMINIT 1 "July 2026" "resimFoam" "resimFoam Manual"
+.TH RESIMINIT 1 "December 2026" "resimFoam" "resimFoam Manual"
 .SH NAME
 resimInit \- initialize a window re\-simulation case from resimExtract output
 .SH SYNOPSIS
@@ -151,7 +151,14 @@ p gets type
 .PP
 All other fields keep the default behaviour (plain
 .B resim
-value tables when present in boundaryData, zeroGradient otherwise).
+value tables when present in boundaryData, zeroGradient otherwise); since
+2026\-12\-19 these tables also carry
+.B allowTimeInterpolation true
+and
+.BR "timeInterpolationScheme cubic" ,
+as U and p, so a replay at a smaller deltaT than the store's, or on a
+rarefied store, does not stop on nut, k or omega (not with
+.BR \-legacy ).
 Requires
 .BR \-lInf .
 The store must contain
@@ -198,6 +205,75 @@ interpolate the boundaryData spatially at runtime (barycentric).
 Coarsen the subset mesh N times (structured hexahedral meshes only).
 The resim BCs interpolate area\-weighted at runtime.
 .TP
+.B \-coarsenGroup
+With \-coarsenLevel: join groups of eight cells around interior points
+also on a box window (a window that is not a filled box always takes
+this path).
+.TP
+.BI \-coarsenMinCos " c"
+With coarsening by groups: boundary faces of one patch merge when
+their normals agree to this cosine (default 0.9999).
+.TP
+.B \-mode3InternalFaceBC
+With \-mode3BC: the source's internal face on the window faces
+(resimInternalFace for U, p and the transported turbulence fields)
+instead of variant C. Needs the neighbour tables of the store
+(resimExtract extractNeighbours, the default of the 1.2 extractor).
+\-lInf is not used.
+.TP
+.B \-mode3AdvectiveBC
+With \-mode3BC: the advective entries of the development line (the
+velocity's outflow faces with memory). Requires \-lInf.
+.TP
+.B \-mode3LegacyBC
+With \-mode3BC: the window\-face entries of resimFoam 1.1 exactly.
+.TP
+.B \-legacy
+Reproduce resimFoam 1.1 exactly (with \-mode3BC the same as
+\-mode3LegacyBC; the window's controlDict gets resimLegacy true; a
+missing source state at the start time is a warning, not an error). When
+the source has no state at the usable start of a fixed mode\-3 window,
+1.2 moves the start to the first store frame that has one; with
+\-legacy the start stays, as in 1.1, and the warning names the frame
+1.2 would take.
+.TP
+.BI \-cutPatches " (patch ...)"
+Physical patches of the source treated as a cut boundary of the
+window, for conditions that cannot be kept (mapped, non\-local, with
+memory). The source's values on the patch, stored per frame by
+resimExtract cutPatches, are replayed like the window faces. Requires
+\-lInf.
+.TP
+.BI \-allowPatchTypes " (type ...)"
+Boundary\-condition types that resimInit does not know and that the
+user declares local (they need only the cell beside the face). Without
+it an unknown or coded type on a kept patch is refused.
+.TP
+.BI \-zoneFile " file"
+A cellZone window whose zone is not in the source mesh: the list of
+cell labels of the undecomposed source mesh, one per line, as given to
+resimExtract (zoneFile). Default: the path that the extractor wrote
+into the store; the option replaces it (a moved case). A list that
+does not give the store's cell count is refused.
+.TP
+.B \-rebuildMesh
+Build the window mesh from the source also when the store holds one (a
+serial extraction): the non\-uniform values of the kept patches are
+then copied face by face.
+.TP
+.B \-startTimePoints
+Build the window on the source's points of the window's start time
+(a moving\-mesh source that holds deformed points there). By default
+this is not done; give this option for a store that was written on
+the source's start-time points.
+.B \-noStartTimePoints
+never applies them.
+.TP
+.BI \-rotatingFrameBCs " dictFile"
+Co\-rotating windows: per\-patch U boundary conditions for the native
+initial fields (default: system/rotatingFrameBCs of the store case,
+when present).
+.TP
 .BI \-case " dir"
 Case directory (instead of the current directory).
 .TP
@@ -223,6 +299,16 @@ add the shipped fvOptions snippet.
 .B mode 3 (rim BCs)
 Mixed rim boundary conditions, no cell-layers band. Initialize with
 .BR "\-mode3BC \-lInf <L>" .
+.SH WINDOWS AND MOVING ZONES
+A window is either entirely inside one moving zone of the source (a
+rotating window; resimCorotCase makes its co\-rotating twin), or
+entirely outside the moving zones, or it holds whole moving zones with
+its cut faces on stationary cells only (for instance a slab between two
+planes in the stationary parts, the rotor and both sides of its
+sliding interface inside): resimInit then keeps the interface patches
+and copies the source's dynamicMeshDict, and the window faces are
+replayed as on a fixed window. A cut through a moving zone or across
+its sliding interface is refused by resimExtract.
 .SH EXAMPLES
 Mode\-3 window from a serial extraction store, square\-cylinder tutorial:
 .PP
@@ -247,7 +333,7 @@ missing \-lInf with \-mode3BC, contradictory option combinations, ...).
 the repository README.md, tutorials/squareCylinderFace/Alltest,
 tutorials/squareCylinderFace/resim/mode3\-face/boundaryField\-snippets.txt.
 .SH NOTES
-Built against OpenFOAM v2512. Sourcing the OpenFOAM environment and
+Built against OpenFOAM v2606 and v2512. Sourcing the OpenFOAM environment and
 building with ./Allwmake places
 .B resimInit
 in $FOAM_USER_APPBIN and

@@ -5,9 +5,26 @@ binaries shipped by this repository.
 
 ```
 man/man1/resimInit.1          window case initializer (all replay modes)
-man/man1/pimpleFoamPrecise.1  strict-0 solver: options, PIMPLE dict flags,
-                              OMP_NUM_THREADS same-width law
+man/man1/pimpleFoamPrecise.1  strict-0 solver and window replay solver:
+                              options, PIMPLE dict flags, the 1.2 replay
+                              keys, OMP_NUM_THREADS same-width law
+man/man1/resimExtract.1       the extraction function object: region, keys
+man/man1/resimCompare.1       strict-0 verdict and statistics comparator
+man/man1/resimCorotCase.1     the co-rotating replay case of a rotating window
+man/man1/resimOuterMap.1      mode-2 outer-face map onto the outer-flux table
+man/man1/resimPotential.1     mode-2 band vector-potential codec
+man/man1/resimQuantize.1      block-float quantization of a stored table
+man/man1/resimStatic.1        a stored table replaced by its time mean
 ```
+
+Tools without a page here: `resimWindowPhi`, `resimRotorFrame`, the codecs
+`resimCodec3p`, `resimCodec3n`, `resimCodec2a` (see `tools/README.md`),
+`resimCryptoTest`, and the test tools `resimCoarsenMesh`, `resimRecipeTest`,
+`resimRimFaceCheck` (see `tests/README.md`); `<tool> -help` lists their
+options. `Allwmake` also generates pages from the built tools' `-help`
+(`doc/make-manpages.sh`) and installs them in `$HOME/.local/share/man/man1`.
+The pages under `doc/man1` are such a generated copy, made from the 1.2
+tools (OpenFOAM v2512, 2026-12-02), including the tools without a page here.
 
 ## Reading without installing
 

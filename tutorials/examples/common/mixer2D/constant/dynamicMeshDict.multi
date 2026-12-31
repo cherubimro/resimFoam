@@ -1,0 +1,41 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      dynamicMeshDict;
+}
+
+// The layout of rotor / guide-vane turbine sources: one solidBody rotatingMotion zone
+// (the runner) + one displacementLaplacian zone (the guide vanes), the
+// rest of the mesh static.  Same keywords, same nesting, same omega.
+dynamicFvMesh   dynamicMultiMotionSolverFvMesh;
+
+dynamicMultiMotionSolverFvMeshCoeffs
+{
+    gvMovement
+    {
+        solver   displacementLaplacian;
+        motionSolverLibs (fvMotionSolvers);
+        cellZone baffleRing;
+        displacementLaplacianCoeffs
+        {
+            diffusivity inverseDistance (stator);
+        }
+    }
+    runnerRotation
+    {
+        solver solidBody;
+        cellZone rotor;
+        solidBodyCoeffs
+        {
+            solidBodyMotionFunction  rotatingMotion;
+            rotatingMotionCoeffs
+            {
+                origin      (0 0 0);
+                axis        (0 0 1);
+                omega       -34.8287433552476;
+            }
+        }
+    }
+}

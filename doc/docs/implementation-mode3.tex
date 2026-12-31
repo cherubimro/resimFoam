@@ -226,6 +226,16 @@ Trust the \code{TypeName} macro, not the comment block.
 \subsection{\code{resimValue}: flux-classified velocity}
 \label{sec:m3-value}
 
+\paragraph{Version 1.2.} This section describes the rule of version 1.1.
+In 1.2 it is kept as \code{outflowMemory true} (or \code{resimInit
+-legacy} / \code{-mode3LegacyBC}). The default of 1.2 is variant~C: on an
+outflow face the value is made from the window cell and the stored normal
+gradient, without the memory of the face's own old values that the relaxation
+below carries. Version 1.2 also adds a third rule, the internal face
+(\code{resimInternalFace}, \code{resimInit -mode3BC -mode3InternalFaceBC}),
+which treats the window face as the source's internal face. Both are
+described in Section~\ref{sec:v12-tables} and in \code{CHANGELOG.md}.
+
 Velocity needs two different behaviours on the same patch at the same
 instant: where the source flow \emph{enters} the window the data must be
 admitted; where it \emph{leaves}, eddies produced inside must exit
@@ -524,9 +534,9 @@ blending modes.
 \code{checkTable()} maintains bracketing frame indices
 $[i_0,i_1,i_2,i_3]$ with $t_{i_1}\le t\le t_{i_2}$ and a rolling
 four-slot cache --- advancing one frame reloads one file, not four.
-Reconstruction is linear or centripetal Catmull--Rom over the four
-frames (Barry--Goldman pyramid, $\alpha{=}\tfrac12$ knots:
-non-uniform-safe, no overshoot, linear fallback at the range ends).
+Reconstruction is linear or Catmull--Rom over the four
+frames (Barry--Goldman pyramid, knots spaced by the square root of the
+frame intervals, uniform for uniformly spaced frames; linear fallback at the range ends).
 Extrapolation is refused in both directions --- fatal --- and the
 stored \code{extractionMetadata} is validated up front: a replay
 $\Delta t$ \emph{larger} than the extraction $\Delta t$ is fatal too

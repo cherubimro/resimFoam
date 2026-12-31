@@ -1,4 +1,4 @@
-.TH RESIMQUANTIZE 1 "July 2026" "resimFoam" "resimFoam Manual"
+.TH RESIMQUANTIZE 1 "December 2026" "resimFoam" "resimFoam Manual"
 .SH NAME
 resimQuantize \- block-floating-point quantization of a resimFoam
 extraction-store table, in place
@@ -60,9 +60,9 @@ list-count marker, reinterpreted as little-endian IEEE-754 doubles;
 every byte before and after the payload window (FoamFile header, list
 delimiters, trailing content) is preserved verbatim.  This is correct
 for binary-format stores \(em the validated configuration \(em and for
-raw headerless numeric bodies.  Ascii-format frames are transformed
-blindly the same way (the reference-tool behaviour, kept for parity);
-quantize binary stores.
+raw headerless numeric bodies.  A frame whose FoamFile header declares
+format ascii is refused with an error (since 1.2; 1.1 and the reference
+tools transformed it blindly); quantize binary stores.
 .PP
 Rounding parity: rounding uses round-half-to-even (C
 .BR rint (3)

@@ -31,8 +31,8 @@ length changes. Mode 1 builds its own dedicated dump store.
 
 | env | default | meaning |
 |---|---|---|
-| `TSG_SOURCE_CASE` | the workstation TSRsetup archive | TSRsetup-lineage case: full TSG mesh + a reconstructed developed checkpoint (U p k omega nut). The staging step copies plain mesh files, aligns rotor phase to the checkpoint, and rebases to a fresh t=0 state |
-| `TSG_RIG` | `/run/media/.../openfoam-spaceTimeWindow/tmp/testcases-tsg` | rig/scratch dir for all heavy data (df-guarded before big runs) |
+| `TSG_SOURCE_CASE` | none: must be set | TSRsetup-lineage case: full TSG mesh + a reconstructed developed checkpoint (U p k omega nut). The staging step copies plain mesh files, aligns rotor phase to the checkpoint, and rebases to a fresh t=0 state |
+| `TSG_RIG` | none: must be set | rig/scratch dir for all heavy data (df-guarded before big runs) |
 | `LONGER` | 1 | TIME-WINDOW multiplier — the sizing knob. The TSG mesh stays native (2.7M source / ~522k window); the default window is sized for an hour-class serial run per mode |
 | `OMP_NUM_THREADS` | 1 (modes 2/3), 4 (mode 1) | ALWAYS pinned explicitly by the scripts — unset lets OpenBLAS grab every core; mode 1 additionally asserts equal width across the pair |
 | `M3_LINF` | 10 | mode-3 U-BC relaxation length (large = Sommerfeld; swirl keeps it large) |
@@ -41,6 +41,15 @@ Default windows: modes 2/3 extract 12 steps (1.44 ms; mode-3 usable replay
 = frames 3..10 after cubic clipping); mode 1 runs a 3-step congruent pair
 (the step-1 Euler-degenerate ddt state, the first full backward step, and
 one settled step — the three step-1-law regimes).
+
+Run with resimFoam 1.2 on 2026-11-30 (32 virtual CPUs, OpenFOAM
+v2512, `OMP_NUM_THREADS=1` for all three): `TSG_SOURCE_CASE` = the validated
+TSG case `timisoaraSwirlGeneratorVal` (kOmegaSSTSAS; its 36-rank state at
+0.233052 s reconstructed with `reconstructPar`). All three PASS: mode 1 exact
+0.0 at every step (42 min), mode 2 (25 min, of which 23 for the serial source
+run with the extraction), mode 3 (80 s with the shared store). In the mode-2
+band, U and p stay on the store exactly; k and omega follow it through the
+sponge (minWeight 0.3), so they differ from the source there by design.
 
 ## Measured runtimes (serial, this workstation: 8-core, 30 GB RAM)
 
@@ -86,7 +95,7 @@ The TSG mesh is a Fluent import — it cannot be regenerated from the repo.
 The case is the OpenFOAM Sig Turbomachinery *Timisoara Swirl Generator*
 (<https://openfoamwiki.net/index.php/Sig_Turbomachinery_/_Timisoara_Swirl_Generator>;
 formally: Petit et al., Int. J. of Fluid Machinery and Systems
-4(1):199-207, 2011, doi:10.5293/IJFMS.2011.4.1.199).
+4(1):199-208, 2011, doi:10.5293/IJFMS.2011.4.1.199).
 `TSG_SOURCE_CASE` must point at a TSRsetup-lineage case (2,703,588 cells)
 holding a reconstructed developed checkpoint with U p k omega nut. The
 staging step (`common/lib.sh: prepare_source_base`) rebases it to a clean

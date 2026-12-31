@@ -1,0 +1,137 @@
+.TH RESIMEXTRACT 1 "November 2026" "resimFoam" "resimFoam Manual"
+.SH NAME
+resimExtract \- function object that records a window of a running simulation
+.SH SYNOPSIS
+In the
+.B functions
+block of the source case's system/controlDict:
+.PP
+.nf
+extract4DWindow
+{
+    type            resimExtract;
+    libs            (resimFoam);
+    writeControl    timeStep;
+    writeInterval   1;
+    timeStart       0.02;
+    timeEnd         0.03;
+    box             ((0.10 -0.175 0.02) (0.45 0.175 0.37));
+    outputDir       "../store";
+    fields          (U p nut);
+}
+.fi
+.SH DESCRIPTION
+While the source runs (pimpleFoam or
+.BR pimpleFoamPrecise (1)),
+resimExtract writes the store of a window: the mesh region, and for every
+recorded step the values on the window's cut surface (mode 3) and, on request,
+in a band of cells outside it (modes 1 and 2).
+.BR resimInit (1)
+makes the window case from the store.
+.SH THE REGION
+Exactly one of:
+.TP
+.B box ((xmin ymin zmin) (xmax ymax zmax));
+An axis-aligned box.
+.TP
+.B cylinder ((x1 y1 z1) (x2 y2 z2) radius);
+A cylinder given by the two end points of its axis and its radius.
+.TP
+.B cellZone <name>;
+The cells of a cellZone of the mesh (a material window: the right choice inside
+a moving zone).  With
+.B zoneFile "<file>";
+the zone need not exist in the mesh: the file lists the cell labels of the
+undecomposed mesh, one per line ('#' starts a comment); the path is written
+into the store and
+.BR resimInit (1)
+reads the same list (resimInit \-zoneFile overrides it).
+.TP
+.B planes ( ((point) (outward normal)) ... );
+The intersection of one to six (or more) half-spaces.  Where the window is not
+closed by a plane, the source's own boundary closes it: those patches are kept
+by
+.BR resimInit (1)
+with the source's conditions.
+.PP
+Box, cylinder and planes: a cell belongs to the window when all its vertices
+are inside the region.
+.SS Planes
+Planes may have any orientation: the normal is normalised by the code and a zero normal is refused.
+A cell belongs to the window when ALL its vertices are on the inner side of every plane.
+A plane that follows a surface of the mesh is therefore cut exactly; a tilted plane, or one that falls between two mesh surfaces, is cut along a staircase of mesh faces that lies just inside the plane, never outside it.
+Example (coarse square-cylinder test, 2026-11-23): planes ( ((0.10 0 0) (-1 0.3 0)) ) gives 2280 cut faces lying between 0.6 mm and 17 mm inside the plane, none outside.
+On a source with a moving zone (a rotor behind a sliding interface) the planes are applied once, to the mesh as it stands when the extraction is set up; the set of cells is then fixed. The natural use is planes in the STATIONARY parts, for instance one before the rotor and one after it: the window then holds the whole moving zone with both sides of its sliding interface, its cut faces lie on stationary cells only, and it is replayed as a fixed window whose inside moves as the source's (resimInit keeps the interface patches and copies the source's dynamicMeshDict). A plane (or any other edge of a window) that goes through a moving zone or across its sliding interface is NOT supported and is refused with a message: blades would cross the edge of the window and the cut faces would change at every step. The alternatives are: planes in the stationary parts with the whole rotor inside; a stationary window that ends at the sliding interface; a window entirely inside the moving zone (a rotating window, or its co-rotating twin), which follows the blade and is better given as a cellZone, a box or a cylinder.
+The planes are not re-applied at later times.
+.SH OPTIONS
+.TP
+.B outputDir "<dir>";
+The store case.
+.TP
+.B fields (U p ...);  initialFields (U p ...);
+The recorded fields; the fields written once at the start (serial runs).
+.TP
+.B timeStart, timeEnd, writeControl, writeInterval
+The recorded interval. The extractor writes a frame at every time step of
+the interval; writeInterval does not thin the store (thin it afterwards,
+for example with a codec).
+.TP
+.B writeFormat binary | ascii;
+The format of the store (the codecs need binary).
+.TP
+.B extractGradients true; gradientFields (p);  extractVectorGradients true; vectorGradientFields (U);
+The normal gradients on the cut surface (needed by resimInit \-mode3BC).
+.TP
+.B normalGradientOrientation outward | source;
+Scalar normal gradients along the window's outward normal (default) or along
+the source face normal (resimFoam 1.1).
+.TP
+.B extractNeighbours true | false;
+The tables of the cell beyond each cut face (default true; false under
+controlDict resimLegacy).
+.TP
+.B extractGhostCells true; nGhostLayers N;
+The band of N cell layers outside the window (modes 1 and 2).
+.TP
+.B extractRimFlux true;
+The source's face flux on the cut surface (resimPressure fluxTarget source).
+.TP
+.B extractOuterFlux true;
+With extractGhostCells: the flux on the outer faces of the band
+.RB ( resimOuterMap (1)).
+.TP
+.B cutPatches (patch ...);
+Physical patches of the source whose condition a window cannot keep (mapped,
+non-local, with memory): their values are stored per frame like a cut surface
+(resimInit \-cutPatches "(patch ...)" \-lInf L).
+.TP
+.B frameAngles true;
+A rotating window: the motion and the angle of every frame.
+.TP
+.B extractNeighbourGradients true | false;  extractNeighbourPoints true | false;
+With extractNeighbours: the gradient table of the outside cell (only for the
+convection schemes that need it, e.g. filteredLinear2) and the centres of the
+outside cells (nbrPoints, once). Default true.
+.TP
+.B extractGradSign true | false;
+The file oldInternalFaces/gradpSign, once: +1 where the window cell is the
+source owner of the face, \-1 otherwise (used by resimPressure gradpOutward
+auto). Default true; false under controlDict resimLegacy.
+.TP
+.B storeCutCoupledFaces true | false;
+The faces of a cyclic patch whose cell is in the window and whose pair is not
+are stored as the group cutCoupledFaces. Default true; false stops the
+extraction instead.
+.TP
+.B encrypt true;  publicKey "<base64>";
+Encrypt the store with libsodium (a build with FOAM_USE_SODIUM=1; resimCryptoTest
+\-genkey makes a key pair). Unchanged from 1.1.
+.SH NOTES
+The function object sets the pressure reference point of the source to the
+centre of a window cell (the cell nearest to the window's centroid; the choice
+does not depend on the number of processes).
+.SH SEE ALSO
+.BR resimInit (1),
+.BR pimpleFoamPrecise (1),
+.BR resimOuterMap (1),
+.BR resimCorotCase (1)

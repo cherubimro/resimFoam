@@ -54,8 +54,8 @@ Description
     reinterpreted as little-endian doubles; all surrounding bytes
     (FoamFile header, delimiters) are preserved verbatim.  This is
     correct for binary-format stores (the validated configuration) and
-    for raw headerless bodies; ascii-format frames are transformed
-    blindly the same way, exactly like the Python reference tools.
+    for raw headerless bodies.  A frame whose FoamFile header declares
+    format ascii is refused (v1.2; the Python reference transformed it blindly).
 
     Safety guards, checked per file before any write: the file must
     realpath-resolve inside the case, must not be a symlink, and must

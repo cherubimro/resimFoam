@@ -1,5 +1,57 @@
 # TODO
 
+## Status on 2026-11-30 (resimFoam 1.2)
+
+Closed since the sections below were written (details in `CHANGELOG.md`):
+
+- **Coverage** is measured (gcov/lcov, all shipped tests and validators;
+  measured once with an external setup; the method is not yet part of the repository):
+  51.4 % of the lines, 29.1 % of the branches, 51.2 % of the functions. Every
+  tool and library is reached except the encryption in the measured build
+  (built without `FOAM_USE_SODIUM`; `tests/validate-crypto.sh` and the example
+  `encryptedStore` run it in a libsodium build) and the three test tools
+  `resimCoarsenMesh`, `resimRecipeTest`, `resimRimFaceCheck`.
+- **Tests** are in `tests/`: the validators of the recipes, the codecs (with
+  unit tests of the codec core), the window tools, the opt-in libraries and the
+  encryption, and the test cases `corotWindowRefined` and `multiMotionWindow`.
+- **Examples**, one feature each, are in `tutorials/examples` (12; all passed). They cover the two items left open below: the encryption round
+  trip (`encryptedStore`) and the coarsened (area-weighted) replay
+  (`windowResolution`).
+- **Prose** for the encryption and for the change of resolution: the user
+  manual (sections "Store encryption" and "Changing resolution") and the
+  examples' READMEs.
+
+Still open:
+
+- the 12 s statistical validation is the one of the 1.1 article (section
+  "Validation gap" below predates it); 1.2 reproduces 1.1 bit for bit under
+  `-legacy`, so it holds for that path, and variant C was checked on the
+  article's window on 2026-11-21 (the statistics nearly unchanged). The 12 s
+  campaign with the three mode-3 rules ran on the cluster on 2026-12-08/09
+  (article window 22.0401-34.0401, 2.57 M-cell source, 24 ranks per replay;
+  internal faces 3 realizations, variant C 3, the 1.1 rule 2; rule of
+  `anal-s4.py`: 3 standard errors and 0.5 points). Internal faces against
+  the 1.1 rule: better on 16 metrics, worse on 4 (peak shear stress at
+  x/H 2 and 4, streamwise fluctuation at x/H 2.5 and 4), the centreline and
+  the inlet pressure much closer to the source. Internal faces against
+  variant C: C is closer on 7 metrics (mostly the velocity fluctuations),
+  internal faces on 2 (the pressure fluctuation near the inlet); over the
+  whole window C stays a little closer for velocity (rms 0.28 against 0.38 %
+  of U_inf for the mean velocity), the same for pressure. Decided
+  (2026-12-09): variant C stays the default of `resimInit -mode3BC`, the
+  internal-face rule stays an option (`-mode3InternalFaceBC`), as the code
+  already does;
+- no CI: `tests/Alltest -full` runs every test and validator with one
+  command (2026-12-01: 13 of 13 jobs pass), but nothing runs it on a push;
+- the reproducible environment (first section below): the 1.2 `.sif` is
+  built and passes `tests/Alltest -full` 13 of 13 inside (2026-12-04, see
+  `container/README.md`); the Spack route too (2026-12-05: Spack 1.2.2,
+  `tests/Alltest -full` 13 of 13, see `spack/README.md`); the Docker image
+  too (2026-12-05, built with Podman, 13 of 13, two defects of the
+  `Dockerfile` fixed, see `container/README.md`);
+- the known limits at the end of `CHANGELOG.md`.
+
+
 ## Reproducible build/run environment: Spack and/or Apptainer
 
 Date raised: 2026-07-20.
@@ -139,6 +191,16 @@ assumption is checked rather than implied.
   but only if that OpenBLAS is built `USE_OPENMP=1`. A pthreads one reintroduces
   the separate `OPENBLAS_NUM_THREADS` knob that `Allwmake` warns about, and the
   `foss` toolchain's threading model needs checking rather than assuming.
+- `bootstrapPetsc.sh` downloads OpenBLAS (0.3.32) into the PETSc library
+  folder, which the environment puts on `LD_LIBRARY_PATH`. On Debian 13 with
+  the system numpy (linked to the system `libblas.so.3`, OpenBLAS 0.3.29) that
+  copy shadows the system one and `import numpy` fails (`undefined symbol:
+  gotoblas`): `tests/Alltest -full` then fails codecs, rotor and wtools
+  ("python3 with numpy needed"). Seen on the cluster node c1, 2026-12-08;
+  passed with `/usr/lib/x86_64-linux-gnu/openblas-pthread` first on
+  `LD_LIBRARY_PATH`. Pip numpy (its own OpenBLAS) is not affected. Document
+  the work-around in the README, or let Alltest run python with the PETSc
+  folder removed from the path?
 - Should the extraction store record the BLAS/compiler identity it was written
   under, so `resimCompare` can refuse or flag a cross-environment comparison?
   That is useful independently of whether Spack or Apptainer is adopted, and is
@@ -156,7 +218,8 @@ control that, but recording it is what makes a violation detectable at all.
 
 ## Validation gap: the testcases prove mechanism, not statistics
 
-Date raised: 2026-07-20.  **Scaffolding built 2026-07-24** (not yet run):
+Date raised: 2026-07-20.  **Closed by the 12 s campaign of the 1.1 article** (see the status at the
+top); kept as the record of the scaffolding.  **Scaffolding built 2026-07-24** (not yet run):
 `tutorials/squareCylinderFace/validation-12s/` -- a self-contained, HPC-ready
 run (`run-validation.sh` + `submit.slurm` + gnuplot + a relative-Reynolds-stress
 gate) that drives the winner recipe (mode-2 A12+p8 @ N=50 / mode-3
@@ -338,7 +401,8 @@ MUMPS factorization -- not same width alone, and not a BLAS choice.
 
 ## Coverage gaps: shipped features the testcases never exercise
 
-Date raised: 2026-07-23.
+Date raised: 2026-07-23.  **Superseded on 2026-11-30**: see the status at the
+top (measured coverage, `tests/`, `tutorials/examples`); kept as the record.
 
 The three sqc testcases (`mode1-strict0`, `mode2-band`, `mode3-shell`) cover the
 **exact-store pipeline** end to end -- extract -> init -> solve -> compare -- on
@@ -364,10 +428,10 @@ the run logs for evidence of each code path firing.
 
 | item | kind | status | why untested |
 |---|---|---|---|
-| `resimPotential` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 A12 winner: `tools/validate-recipes.sh` gates the divergence lock (`div` machine-zero, `>>` direct float32) |
+| `resimPotential` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 A12 winner: `tests/validate-recipes.sh` gates the divergence lock (`div` machine-zero, `>>` direct float32) |
 | `resimStatic` | standalone tool | ✅ TESTED (2026-07-23) | mode-3 static gradU/gradp: `validate-recipes.sh` gates every frame -> time-mean |
 | `resimQuantize` | standalone tool | ✅ TESTED (2026-07-23) | mode-2 p8 + mode-3 U6/p3: `validate-recipes.sh` gates lossy + idempotent |
-| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | ✅ TESTED (2026-07-24) | `tools/validate-crypto.sh` (`applications/resimCryptoTest`): round-trip byte-exact + wrong-key refused. Needs a `FOAM_USE_SODIUM=1` build (still compiled out by default; now wired into the container recipes) |
+| `sodiumCrypto` encrypt/decrypt | code path in `resimExtract` + `resimInit` | ✅ TESTED (2026-07-24) | `tests/validate-crypto.sh` (`applications/resimCryptoTest`): round-trip byte-exact + wrong-key refused. Needs a `FOAM_USE_SODIUM=1` build (still compiled out by default; now wired into the container recipes) |
 | `spatialInterpolation2D` (whole class) | code path in the table BCs | ✅ TESTED (2026-07-24) | `REFINE=1 ./Allrun` in `mode3-shell` (resimInit `-refineLevel 1`) fires BARYCENTRIC at runtime and the replay tracks the source; fixed the `-refineLevel` duplicate-start-dir bug that had blocked it |
 | cubic **time** interpolation (`ResimBandConstraint`) | mode-2 band replay | ✅ TESTED (2026-07-24) | `STRIDE=25 ./Allrun` in `mode2-band` subsamples the dense store so the band fvOption cubic-interpolates the gaps; probes track the source (~1%). Literal N=50 needs the 12 s window -- the COARSE 100-step window caps cubic at ~N=25 |
 | `directSolverCensus` | pimpleFoamPrecise switch | never enabled | default false; diagnostic-only census print |
@@ -377,7 +441,7 @@ the run logs for evidence of each code path firing.
 The three lossy codec tools apply to **mode-2 and mode-3 only** -- mode-1 is
 strict-0 (bit-exact) and forbids lossy compression by construction, so the codecs
 are irrelevant there, not a mode-1 gap.  They are now covered by
-`tools/validate-recipes.sh`, which gates the **winner recipes only** (mode-2
+`tests/validate-recipes.sh`, which gates the **winner recipes only** (mode-2
 A12+p8, mode-3 6/3/static/static -- the configs the precision plots selected),
 each on a deterministic property.  `sodiumCrypto` is a special case: not merely
 untested but **compile-gated off** -- `FOAM_USE_SODIUM` is unset in every build,
@@ -430,7 +494,10 @@ point onto one of the 6 faces, interpolates per face in 2D) and needs the store'
 
 ## Documentation gaps: two features are doxygen-only
 
-Date raised: 2026-07-23.
+Date raised: 2026-07-23.  **Mostly closed on 2026-11-30**: the user manual
+has the prose for both features, and the examples `encryptedStore` and
+`windowResolution` demonstrate them; step 3's remainder (the validators in
+`Alltest`) and step 5 were done on 2026-12-01 (below).
 
 Documentation exists at three layers, surveyed per feature:
 
@@ -486,15 +553,15 @@ not stale before citing them.)
    matching private key, verify the decrypted store reproduces the plaintext one
    (this can even be strict-0: encryption is a transport layer, not a numeric
    one, so a decrypt->compare should be exact 0.0).
-3. **Codec-tool testcases -- DONE (2026-07-23).** `tools/validate-recipes.sh`
+3. **Codec-tool testcases -- DONE (2026-07-23).** `tests/validate-recipes.sh`
    gates the winner recipes (A12 divergence lock, p8/U6/p3 lossy+idempotent,
    static gradU/gradp -> time-mean) on the mode-2/mode-3 stores, exit 0/1.
-   REMAINING: wire it into `Alltest` after mode-2/mode-3 so it runs in CI.
+   DONE (2026-12-01): `tests/Alltest -full` runs it after the testcases.
 4. **mode-3 cross-resolution testcase -- DONE (2026-07-24).** `REFINE=1 ./Allrun`
    in `mode3-shell` runs `resimInit -refineLevel 1`, refining the rim so
    `spatialInterpolation2D` interpolates the store onto the finer faces at
    runtime -- log.replay shows "Mode: BARYCENTRIC (refinement)" and the testcase
    passes (probes track the source).  REMAINING: an AREA_WEIGHTED (`-coarsenLevel`)
    variant, and a tolerance gate specific to the interpolation error.
-5. **Minor switch coverage.** `directSolverCensus true` (assert the census prints)
-   and `directFactorReuse false`, plus the unused `resimCompare` options.
+5. **Minor switch coverage -- DONE (2026-12-01).** `tests/validate-mode1-options.sh`:
+   `directSolverCensus true`, `directFactorReuse false` and the unused `resimCompare` options.

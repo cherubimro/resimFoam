@@ -1,4 +1,4 @@
-.TH RESIMSTATIC 1 "July 2026" "resimFoam" "resimFoam Manual"
+.TH RESIMSTATIC 1 "December 2026" "resimFoam" "resimFoam Manual"
 .SH NAME
 resimStatic \- replace every frame of a resimFoam extraction-store
 table with the time-mean field, in place
@@ -46,9 +46,10 @@ bytes following the first
 list-count marker, reinterpreted as little-endian IEEE-754 doubles;
 every byte before and after the payload window is preserved verbatim.
 This is correct for binary-format stores \(em the validated
-configuration \(em and for raw headerless numeric bodies.  Ascii-format
-frames are transformed blindly the same way (the reference-tool
-behaviour, kept for parity); use binary stores.
+configuration \(em and for raw headerless numeric bodies.  A frame whose
+FoamFile header declares format ascii is refused with an error (since
+1.2; 1.1 and the reference tools transformed it blindly); use binary
+stores.
 .SS Safety guards
 Before any file is modified it must
 .IP \(bu 3

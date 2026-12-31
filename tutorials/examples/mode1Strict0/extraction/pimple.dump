@@ -1,0 +1,24 @@
+// PIMPLE dictionary for the mode-1 DUMP member (flow of record).
+// Iterative solvers + per-step converged G3 ghost-band dump into the subset
+// store.  Spliced into extraction/dump/system/fvSolution by Allrun.
+// pRefPoint = window centre: the resimExtract FO force-sets exactly this
+// value at construction, and the subset inherits it from resimInit — keeping
+// all three dictionaries reference-symmetric by construction.
+PIMPLE
+{
+    nCorrectors       2;
+    nOuterCorrectors  3;
+    pRefPoint         (0.225 0 0.195);
+    pRefValue         0;
+
+    ghostPerIterationDir "../../resimulation/subset/constant/boundaryData/ghostCells";
+
+    krylovGhostExtract false;
+    g3OnlyDump         true;
+    krylovDIC          false;
+    krylovDILU         false;
+    canonicalAssembly  false;
+    directSolver       false;
+    restoreNonSubset   true;
+    sourceGhostDirichlet false;
+}

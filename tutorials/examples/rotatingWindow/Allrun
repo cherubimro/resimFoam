@@ -1,0 +1,85 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: a rotating window.  The window is a ring inside the rotor of a 2D mixer; it turns with the
+# rotor, so its mesh moves in the replay as in the source (resimInit prepares the rigidly moving window
+# from the store's rotation, frameAngles true in the recording).  Mode 3 with the internal face, the
+# recommended rule on rotating windows; pimpleFoamPrecise.  Then the replay against the source.
+# About 2 minutes.
+cd "${0%/*}" || exit
+. "${WM_PROJECT_DIR:?}/bin/tools/RunFunctions"
+COMMON=$(cd ../common && pwd)
+BASE=$COMMON/mixer2D          # the 2D mixer: 3072 cells, a rotor zone r < 0.06 turning behind an AMI
+NSTEPS=30; DT=1e-3; TSTART=0.002
+LINF=0.02
+RIN=0.03; ROUT=0.055          # the window: the ring 0.03 < r < 0.055 inside the rotor zone (it turns with it)
+ROOT=$(pwd)
+RUN=$ROOT/run
+rm -rf "$RUN"; mkdir -p "$RUN"
+say() { echo "== $*"; }
+die() { echo "EXAMPLE rotatingWindow: FAIL ($*)"; exit 1; }
+
+# ---- 1. the source
+say "1. source: mesh, the window zone, $NSTEPS steps with the recording"
+SRC=$RUN/source
+cp -r "$BASE" "$SRC"
+rm -rf "$SRC/0" "$SRC"/log.* "$SRC/constant/polyMesh"
+cp -r "$SRC/0.orig" "$SRC/0"
+cp "$SRC/constant/dynamicMeshDict.legacy" "$SRC/constant/dynamicMeshDict"
+cp "$COMMON/topoSetDict.window" "$SRC/system/topoSetDict"
+sed -i "s/radius 0.055;/radius $ROUT;/; s/radius 0.03;/radius $RIN;/" "$SRC/system/topoSetDict"
+DT=${DT:-1e-3}         # time step of the source and of the replays
+END=$(python3 -c "print('%g' % ($NSTEPS*$DT))")
+sed -i "s/^endTime .*/endTime         $END;/; s/^deltaT .*/deltaT          $DT;/" "$SRC/system/controlDict"
+cat > "$SRC/system/extract.dict" <<EOD
+extract
+{
+    type            resimExtract;
+    libs            ("libresimFoam.so");
+    cellZone        ringWin;
+    outputDir       "$RUN/window-rot";
+    fields          (U p);
+    extractGradients true;
+    gradientFields  (p);
+    extractVectorGradients true;
+    vectorGradientFields (U);
+    frameAngles     true;
+    writeFormat     ascii;
+    writeControl    timeStep;
+    writeInterval   1;
+    timeStart       $TSTART;
+}
+EOD
+(
+    cd "$SRC" || exit 1
+    m4 system/blockMeshDict.m4 > system/blockMeshDict
+    blockMesh > log.blockMesh 2>&1 || exit 1
+    topoSet > log.topoSet 2>&1 || exit 1
+    pimpleFoam > log.pimpleFoam 2>&1 || exit 1
+) || die "the source (see $SRC/log.*)"
+[ -f "$RUN/window-rot/constant/boundaryData/frameRotating" ] || die "no frameRotating in the store"
+
+# ---- 2. the rotating window (the internal face: -mode3InternalFaceBC)
+say "2. resimInit: the rotating window"
+(
+    cd "$RUN/window-rot" || exit 1
+    resimInit -sourceCase "$SRC" -mode3BC -mode3InternalFaceBC -lInf "$LINF" -startTimePoints -overwrite > log.resimInit 2>&1
+) || die "resimInit (see $RUN/window-rot/log.resimInit)"
+grep -q "Rigidly moving window" "$RUN/window-rot/log.resimInit" || die "resimInit did not prepare a rigidly moving window"
+foamDictionary "$RUN/window-rot/system/controlDict" -entry libs -set '("libresimFoam.so")' > /dev/null 2>&1
+foamDictionary "$RUN/window-rot/system/controlDict" -entry application -set pimpleFoamPrecise > /dev/null 2>&1
+
+# ---- 3. the replay: the window mesh turns
+say "3. pimpleFoamPrecise: the rotating window"
+( cd "$RUN/window-rot" && pimpleFoamPrecise > log.pimpleFoamPrecise 2>&1 ) || die "the rotating replay"
+
+# ---- 4. against the source: the window cells are source cells (the same resolution); relative RMS of U
+say "4. the replay against the source"
+T0=$(ls "$RUN/window-rot" | grep -E '^[0-9.]+$' | sort -g | head -1)
+python3 "$COMMON/compareSource.py" "$SRC" "$RUN/window-rot" "$T0" | tee "$RUN/compareSource.txt"
+SWORST=$(sed -n 's/^SRCCMP worst U \([^ ,]*\),.*/\1/p' "$RUN/compareSource.txt")
+[ -n "$SWORST" ] || die "no comparison with the source"
+# measured 2026-11-23 (24 steps): 3.3 %%; the limit guards against a broken replay, it is not a statement of accuracy
+python3 -c "import sys; sys.exit(0 if float('$SWORST') <= 0.06 else 1)" || die "against the source: worst $SWORST (limit 0.06)"
+echo "EXAMPLE rotatingWindow: PASS (worst U difference against the source $SWORST)"

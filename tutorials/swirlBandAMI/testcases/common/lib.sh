@@ -17,8 +17,8 @@ _LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TESTCASES_DIR="$(dirname "$_LIB_DIR")"
 TUT_DIR="$(dirname "$TESTCASES_DIR")"                # tutorials/swirlBandAMI
 
-TSG_SOURCE_CASE="${TSG_SOURCE_CASE:-/run/media/bu/16f51655-c32f-4840-aca9-e0e94b5bf6de/hpc-archive/TSRsetup}"
-TSG_RIG="${TSG_RIG:-/run/media/bu/16f51655-c32f-4840-aca9-e0e94b5bf6de/OpenFoam/openfoam/run/openfoam-spaceTimeWindow/tmp/testcases-tsg}"
+TSG_SOURCE_CASE="${TSG_SOURCE_CASE:?set TSG_SOURCE_CASE to the swirl-generator source case (mesh + developed checkpoint)}"
+TSG_RIG="${TSG_RIG:?set TSG_RIG to a scratch directory for the heavy data}"
 LONGER="${LONGER:-1}"
 
 # Production-heritage extraction time step (fixed; adjustTimeStep no).

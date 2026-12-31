@@ -17,6 +17,17 @@
 #
 # Sizes: default VERBATIM dx=0.001 (3.3M cells, hours);  COARSE=1 ./Allrun
 # selects dx=0.003 (~115k cells, minutes).  Identical dicts except dx.
+#
+# v1.2 -- the rule on the window faces, M3RULE=<rule> ./Allrun:
+#   c        (default) VARIANT C: the v1.1 entries with the velocity's outflow
+#            faces without memory (resimValue outflowMemory false), start
+#            values from the store; stock pimpleFoam
+#   legacy   resimFoam v1.1 exactly: the source extracts as v1.1 (controlDict
+#            resimLegacy true), resimInit -legacy writes the v1.1 entries and
+#            resimLegacy true into the window's controlDict; stock pimpleFoam
+#   internal the source's internal face (resimInit -mode3InternalFaceBC:
+#            resimInternalFace with the store's neighbour tables); replayed
+#            with pimpleFoamPrecise (the face flux of the pressure equation)
 #------------------------------------------------------------------------------
 cd "${0%/*}" || exit 1
 set -euo pipefail
@@ -24,8 +35,16 @@ MODE=sqc-mode3-shell
 TUT=$(cd ../.. && pwd)
 source ../common/testcase-functions.sh
 
-echo "[0/5] environment"
-require_tools blockMesh pimpleFoam resimInit
+M3RULE=${M3RULE:-c}
+case "$M3RULE" in
+    c)        M3OPTS="";                     M3SOLVER=pimpleFoam;        M3TYPE=resimValue ;;
+    legacy)   M3OPTS="-legacy";              M3SOLVER=pimpleFoam;        M3TYPE=resimValue ;;
+    internal) M3OPTS="-mode3InternalFaceBC"; M3SOLVER=pimpleFoamPrecise; M3TYPE=resimInternalFace ;;
+    *) echo "M3RULE=$M3RULE: c, legacy or internal" >&2; exit 1 ;;
+esac
+
+echo "[0/5] environment (mode-3 rule: $M3RULE)"
+require_tools blockMesh pimpleFoam resimInit $M3SOLVER
 select_size "~11 h source + ~1-2 h replay + init  =>  ~13-15 h" \
             "~30-60 GB under this directory"
 
@@ -34,6 +53,12 @@ make_source_case extraction/source
 rm -rf extraction/store
 cp "$TUT/windows/controlDict.Alltest" extraction/source/system/controlDict
 add_probes_functions extraction/source/system/controlDict extraction/probes.dict
+if [ "$M3RULE" = legacy ]
+then
+    # the v1.1 store: scalar normal gradients along the source face normal, no neighbour tables
+    printf '\n// M3RULE=legacy: the resimFoam v1.1 extraction\nresimLegacy     true;\n' \
+        >> extraction/source/system/controlDict
+fi
 (
     cd extraction/source
     cp -r 0.orig 0
@@ -44,7 +69,8 @@ assert_grep extraction/source/log.source '^End$' "source run reached End"
 [ -d extraction/source/0.03 ] || fail "source endpoint dir 0.03 missing"
 NF=$(count_or_zero '^0' <(ls extraction/store/constant/boundaryData/oldInternalFaces/ 2>/dev/null))
 [ "$NF" -gt 90 ] || fail "extraction wrote only $NF rim-face frames (expected ~101)"
-FRAME=$(ls -d extraction/store/constant/boundaryData/oldInternalFaces/0.0*/ 2>/dev/null | head -1)
+# sed, not head: under pipefail a head that exits first can SIGPIPE ls (107 frames, two writes) -> silent exit
+FRAME=$(ls -d extraction/store/constant/boundaryData/oldInternalFaces/0.0*/ 2>/dev/null | sed -n 1p)
 [ -n "$FRAME" ] && [ -e "$FRAME/gradU" ] && [ -e "$FRAME/gradp" ] \
     || fail "gradU/gradp tables missing in the store ($FRAME) - mode-3 needs extractGradients + extractVectorGradients"
 note "extraction: $NF rim-face frames (U p nut gradU gradp)"
@@ -61,15 +87,31 @@ alias_source_times extraction/source 0.02
     # interpolates the store onto the finer faces at runtime (BARYCENTRIC).
     # Default (unset): same-resolution replay, no interpolation.
     run_logged log.resimInit resimInit -sourceCase ../../extraction/source \
-        -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 \
+        -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 $M3OPTS \
         ${REFINE:+-refineLevel "$REFINE"}
 )
 fix_subset_start_face resimulation/subset extraction/source
 # configuration evidence: the production rim BCs actually landed in the ICs
-grep -aq 'resimValue'    resimulation/subset/$T0/U || fail "$T0/U lacks the resimValue rim BC"
-grep -aq 'resimPressure' resimulation/subset/$T0/p || fail "$T0/p lacks the resimPressure rim BC"
-grep -aq 'lInf' resimulation/subset/$T0/U || fail "$T0/U lacks lInf (resimValue refuses to construct without it)"
-note "rim BCs written: U=resimValue (lInf 0.04, gradU refGrad), p=resimPressure (gradp Robin)"
+if [ "$M3RULE" = internal ]
+then
+    grep -aq 'resimInternalFace' resimulation/subset/$T0/U || fail "$T0/U lacks the resimInternalFace rim BC"
+    grep -aq 'resimInternalFace' resimulation/subset/$T0/p || fail "$T0/p lacks the resimInternalFace rim BC"
+    [ -e resimulation/subset/constant/boundaryData/oldInternalFaces/nbrDistance ] \
+        || fail "the store has no neighbour tables (nbrDistance): extractNeighbours off?"
+    note "rim BCs written: U, p = resimInternalFace (the store's neighbour tables)"
+else
+    grep -aq 'resimValue'    resimulation/subset/$T0/U || fail "$T0/U lacks the resimValue rim BC"
+    grep -aq 'resimPressure' resimulation/subset/$T0/p || fail "$T0/p lacks the resimPressure rim BC"
+    grep -aq 'lInf' resimulation/subset/$T0/U || fail "$T0/U lacks lInf (resimValue refuses to construct without it)"
+    if [ "$M3RULE" = legacy ]
+    then
+        grep -aq 'outflowMemory   true' resimulation/subset/$T0/U || fail "$T0/U lacks outflowMemory true (the v1.1 outflow rule)"
+        grep -q '^resimLegacy' resimulation/subset/system/controlDict || fail "the window's controlDict lacks resimLegacy true"
+    else
+        grep -aq 'outflowMemory   false' resimulation/subset/$T0/U || fail "$T0/U lacks outflowMemory false (variant C)"
+    fi
+    note "rim BCs written: U=resimValue (lInf 0.04, gradU refGrad, rule $M3RULE), p=resimPressure (gradp Robin)"
+fi
 # TRAP (measured on this smoke): resimInit seeds the U rim with
 # `value uniform (0 0 0);`.  resimValue's advective outflow arm relaxes FROM
 # THE CURRENT PATCH VALUE on the lInf/U time constant (~0.08 s here), so a
@@ -87,21 +129,36 @@ fi
 note "U rim value seed dropped (BC initializes from patchInternalField)"
 add_probes_functions resimulation/subset/system/controlDict extraction/probes.dict
 
-echo "[3/5] replay $T0 -> $ET (stock pimpleFoam - mode 3 needs no special solver)"
+echo "[3/5] replay $T0 -> $ET ($M3SOLVER; rules c and legacy need no special solver)"
 (
     cd resimulation/subset
-    run_logged log.replay pimpleFoam
+    run_logged log.replay $M3SOLVER
 )
 LOG=resimulation/subset/log.replay
 assert_grep "$LOG" '^End$' "replay reached End"
 [ -d "resimulation/subset/$ET" ] || fail "replay endpoint dir $ET missing"
 
 echo "[4/5] validation: BC activation evidence + probe RMS"
-AMETA=$(count_or_zero 'resim BC on patch oldInternalFaces: validated extraction metadata' "$LOG")
-APRES=$(count_or_zero 'resimPressure: Found .* time directories' "$LOG")
-[ "$AMETA" -gt 0 ] || fail "no 'resim BC ... validated extraction metadata' line in replay log (rim value BC never constructed: vacuous run)"
-[ "$APRES" -gt 0 ] || fail "no 'resimPressure: Found N time directories' line in replay log (Robin p BC never constructed)"
-note "activation: metadata-validated BCs=$AMETA resimPressure-table=$APRES"
+if [ "$M3RULE" = internal ]
+then
+    AINT=$(count_or_zero 'resimInternalFace' "$LOG")
+    [ "$AINT" -gt 0 ] || fail "no resimInternalFace line in replay log (the internal-face rim never constructed: vacuous run)"
+    note "activation: resimInternalFace lines=$AINT"
+else
+    AMETA=$(count_or_zero 'resim BC on patch oldInternalFaces: validated extraction metadata' "$LOG")
+    APRES=$(count_or_zero 'resimPressure: Found .* time directories' "$LOG")
+    [ "$AMETA" -gt 0 ] || fail "no 'resim BC ... validated extraction metadata' line in replay log (rim value BC never constructed: vacuous run)"
+    [ "$APRES" -gt 0 ] || fail "no 'resimPressure: Found N time directories' line in replay log (Robin p BC never constructed)"
+    ARULE=$(count_or_zero 'resimValue U on oldInternalFaces: outflow faces' "$LOG")
+    [ "$ARULE" -gt 0 ] || fail "no 'resimValue U ... outflow faces' line in replay log (the outflow rule was not reported)"
+    if [ "$M3RULE" = legacy ]
+    then
+        assert_grep "$LOG" 'outflow faces with the memory' "the v1.1 outflow rule (M3RULE=legacy)"
+    else
+        assert_grep "$LOG" 'outflow faces without memory (variant C' "variant C active"
+    fi
+    note "activation: metadata-validated BCs=$AMETA resimPressure-table=$APRES outflow-rule lines=$ARULE"
+fi
 
 SRCP=$(ls extraction/source/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
 WINP=$(ls resimulation/subset/postProcessing/windowProbes/*/p 2>/dev/null | head -1 || true)
@@ -115,4 +172,4 @@ probe_gate_meanrel "$SRCU" "$WINU" 3 "$TMIN" "Umag mean-tracking" 0.25
 probe_gate_rmscap  "$WINP" 1 "$TMIN" "p fluctuation" 0.05
 
 echo "[5/5] verdict"
-pass "rim BCs active (resimValue+resimPressure), replay complete, probes track the source"
+pass "rim BCs active ($M3TYPE, rule $M3RULE), replay complete, probes track the source"

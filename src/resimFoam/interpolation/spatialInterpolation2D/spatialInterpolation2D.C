@@ -534,6 +534,18 @@ void Foam::spatialInterpolation2D::buildAreaWeightedInterpolation
     const scalar coincTol = max(scalar(1e-9), scalar(1e-6)*avgSpacing);
     label nExactMatched = 0;
 
+    // The octree searches take the SQUARED radius.  resimFoam v1.1 passed
+    // the radius itself (the refinement work of 2026-11-16 found it: a
+    // coarse face averaged up to 2297 of 2304 source faces, 54 % deviation of
+    // the coarsened replay against 16 % with the squared radius).  The v1.1
+    // behaviour is kept for legacySearchRadius_ (controlDict resimLegacy).
+    // A same-mesh window is not affected: its coincident source point is
+    // found with either bound.
+    auto searchBound = [&](const scalar r) -> scalar
+    {
+        return legacySearchRadius_ ? r : sqr(r);
+    };
+
     sourceIndices_.setSize(tgtPoints.size());
     weights_.setSize(tgtPoints.size());
 
@@ -544,7 +556,7 @@ void Foam::spatialInterpolation2D::buildAreaWeightedInterpolation
         // Exact-match short-circuit (carved-subset case): if the nearest
         // source point is coincident, use it alone with weight 1.0.
         {
-            pointIndexHit near = octreePtr_->findNearest(tgt, searchRadius);
+            pointIndexHit near = octreePtr_->findNearest(tgt, searchBound(searchRadius));
             if (near.hit() && mag(srcPoints[near.index()] - tgt) < coincTol)
             {
                 sourceIndices_[ti].setSize(1);
@@ -561,7 +573,7 @@ void Foam::spatialInterpolation2D::buildAreaWeightedInterpolation
         DynamicList<scalar> foundDists;
 
         // Use sphere search
-        labelList candidates = octreePtr_->findSphere(tgt, searchRadius);
+        labelList candidates = octreePtr_->findSphere(tgt, searchBound(searchRadius));
 
         if (candidates.empty())
         {
@@ -570,7 +582,7 @@ void Foam::spatialInterpolation2D::buildAreaWeightedInterpolation
             while (candidates.empty() && expandedRadius < 10*searchRadius)
             {
                 expandedRadius *= 2.0;
-                candidates = octreePtr_->findSphere(tgt, expandedRadius);
+                candidates = octreePtr_->findSphere(tgt, searchBound(expandedRadius));
             }
         }
 
@@ -617,7 +629,8 @@ Foam::spatialInterpolation2D::spatialInterpolation2D()
     nTgtPoints_(0),
     sourceIndices_(),
     weights_(),
-    octreePtr_(nullptr)
+    octreePtr_(nullptr),
+    legacySearchRadius_(false)
 {}
 
 
@@ -625,7 +638,8 @@ Foam::spatialInterpolation2D::spatialInterpolation2D
 (
     const vectorField& srcPoints,
     const vectorField& tgtPoints,
-    const boundBox& bb
+    const boundBox& bb,
+    const bool legacySearchRadius
 )
 :
     mode_(interpMode::NONE),
@@ -633,7 +647,8 @@ Foam::spatialInterpolation2D::spatialInterpolation2D
     nTgtPoints_(tgtPoints.size()),
     sourceIndices_(),
     weights_(),
-    octreePtr_(nullptr)
+    octreePtr_(nullptr),
+    legacySearchRadius_(legacySearchRadius)
 {
     if (nSrcPoints_ == nTgtPoints_)
     {

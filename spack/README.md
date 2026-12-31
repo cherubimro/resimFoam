@@ -16,6 +16,25 @@ OpenFOAM (**v2606**) + latest PETSc (**3.25.3**). The spack PETSc verified as:
 sequential MUMPS, pthreads OpenBLAS (0.3.33), linked against the external system
 OpenMPI 4.1.6 (same MPI OpenFOAM uses).
 
+**resimFoam 1.2 (2026-12-05).** Verified again on a cluster node (Debian 13,
+gcc 14.2, 48 cores) with the release **Spack 1.2.2** and its package
+repository pinned to the tag **`v2026.10.1`** (commit `3ebd010d`). The
+repository that Spack 1.2.2 fetches by default (2026-06-20) stops at PETSc
+3.25.2, so `petsc@3.25.3` does not concretize with it; pin it first:
+
+```sh
+spack repo update --tag v2026.10.1 builtin
+```
+
+Externals: the system Open MPI 5.0.7 (the MPI of the system OpenFOAM 2606),
+Python 3.13 with its numpy and matplotlib, and the build tools. Spack then
+compiles five packages in 14 minutes: PETSc 3.25.3 (`+mumps ~openmp`), MUMPS
+5.9.1 (`~openmp`), netlib-scalapack 2.2.3 and OpenBLAS 0.3.34
+(`threads=pthreads`). `./Allwmake` with libsodium builds resimFoam against
+them (6 minutes, `resimFoam: build complete`), and `tests/Alltest -full`
+passes 13 of 13 jobs in 14 minutes, the encryption and the 37 codec checks
+included.
+
 Build gotcha on this box: the system **cmake 3.20.4 is too old** — netlib
 ScaLAPACK 2.2.3 needs ≥3.26. If you register cmake as an external it fails; drop
 it (or install a newer system cmake) so spack builds a current cmake (it picked
@@ -72,6 +91,7 @@ resimFoam's code is now deprecation-free and verified against **v2606 + PETSc
 ## Using it
 
 ```sh
+spack repo update --tag v2026.10.1 builtin   # a package repository that has petsc@3.25.3
 spack external find openfoam openmpi   # register system OpenFOAM v2606 + its MPI
 spack env create resimfoam spack.yaml
 spack env activate resimfoam
@@ -100,7 +120,7 @@ checks at a PETSc that is not the one Spack just built.
 it, install `libsodium` + its dev headers and set `FOAM_USE_SODIUM=1` before
 `./Allwmake` (the container recipes do this by default). Spack builds only PETSc,
 so this is set at the `Allwmake` step, not in `spack.yaml`. Without it the
-encryption compiles to no-ops (`tools/validate-crypto.sh` then SKIPs).
+encryption compiles to no-ops (`tests/validate-crypto.sh` then SKIPs).
 
 `bootstrapPetsc.sh` is **not** used on this route; Spack builds PETSc instead.
 The two are alternatives, and they agree on what the build must contain — the

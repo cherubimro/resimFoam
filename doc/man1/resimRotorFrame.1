@@ -1,0 +1,78 @@
+.TH "RESIMROTORFRAME" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.SH "NAME"
+resimRotorFrame \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
+.SH "SYNOPSIS"
+\fBresimRotorFrame\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Turns a resimExtract store (absolute frame, rotating material window)
+into the co-rotating frame, for a replay on a static subset
+(rotatingFrameProperties
++ rotatingFrameForce, Coriolis only).  C++ port of makeRotorFrameStore.py.
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-out\fR \fIdir\fR
+The new, co-rotating store (must not exist)
+.TP
+\fB\-sourceCase\fR \fIdir\fR
+Fallback / cross-check for stores without the frame block in extractionMetadata
+(dynamicMeshDict + controlDict)
+.TP
+\fB\-store\fR \fIdir\fR
+The recorded store (absolute frame); not modified
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://github.com/cherubimro/resimFoam
+.SH COPYRIGHT
+Copyright \(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3.

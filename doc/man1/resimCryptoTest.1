@@ -1,4 +1,4 @@
-.TH "RESIMCRYPTOTEST" 1 "OpenFOAM-v2606" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.TH "RESIMCRYPTOTEST" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
 .SH "NAME"
 resimCryptoTest \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
 .SH "SYNOPSIS"
@@ -12,6 +12,12 @@ store-encryption codec).
 .TP
 \fB\-case\fR \fIdir\fR
 Case directory (instead of current directory)
+.TP
+\fB\-genkey\fR
+Generate a fresh X25519 keypair and print both halves base64: the PUBLIC key
+goes into the resimExtract dict (encrypt/publicKey), the PRIVATE key is what
+resimInit prompts for at replay.  Printed once, never written to disk -- store
+the private key securely.
 .TP
 \fB\-wrongkey\fR
 Confidentiality sub-check: after the round-trip, decrypt with the WRONG

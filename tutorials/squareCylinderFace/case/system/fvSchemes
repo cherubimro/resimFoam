@@ -28,7 +28,10 @@ gradSchemes
 divSchemes
 {
     default         none;
-    div(phi,U)      Gauss linear;
+    // v1.2: the scheme of the article's source simulation.  resimFoam v1.1
+    // shipped this tutorial with "Gauss linear"; the testcases restore it with
+    // SQC_DIVU="Gauss linear" (testcases/common/testcase-functions.sh).
+    div(phi,U)      Gauss limitedLinear 0.95;
     div(phi,k)      Gauss limitedLinear 0.95;
     div(phi,B)      Gauss limitedLinear 1;
     div(phi,nuTilda) Gauss limitedLinear 1;

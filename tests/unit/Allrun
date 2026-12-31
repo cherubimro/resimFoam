@@ -1,0 +1,48 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# tests/unit/Allrun -- builds and runs the unit tests of resimFoam 1.2 (OpenFOAM sourced, ./Allwmake done):
+#   Test-spatialInterpolation2D  the store's face values onto finer / coarser faces
+#   Test-timeInterpolation       the nine copies of the time interpolation between frames
+#   Test-groupCoarsen            coarsening by groups of eight cells (a uniform and a graded block)
+#   Test-corotFrame              theta(t), the rotation tensors and the entrainment flux of the co-rotating frame
+#   Test-storeTables             the frame reader / writer and the numerics of resimQuantize / resimStatic
+#   Test-resimCompare            the field readers and the strict-0 statistics of resimCompare
+# Each prints PASS / FAIL lines and "UNIT <name>: n passed, m failed"; this script ends with
+# "UNITTESTS: ... passed, ... failed" and exits 0 only when every check passed.  Logs in run/.
+cd "${0%/*}" || exit 1
+[ -n "${WM_PROJECT_DIR:-}" ] || { echo "source OpenFOAM first" >&2; exit 2; }
+# the library in the user's directory (./Allwmake) or in OpenFOAM's own (the container image relocates it there)
+[ -e "$FOAM_USER_LIBBIN/libresimFoam.so" ] || [ -e "$FOAM_LIBBIN/libresimFoam.so" ] || { echo "build resimFoam first (./Allwmake at the repository root)" >&2; exit 2; }
+rm -rf run; mkdir -p run
+TESTS="Test-spatialInterpolation2D Test-timeInterpolation Test-groupCoarsen Test-corotFrame Test-storeTables Test-resimCompare"
+built=""
+for t in $TESTS
+do
+    if wmake $t > run/log.wmake.$t 2>&1; then built="$built $t"; else echo "BUILD FAILED: $t (run/log.wmake.$t)"; grep -m5 "error" run/log.wmake.$t; fi
+done
+# the small cases: a 4 x 4 x 4 block and a 6 x 4 x 4 block graded 3:1 in x
+mkcase(){ cp -r case run/$1; sed -i "s/NX/$2/; s/NY/$3/; s/NZ/$4/; s/GX/$5/" run/$1/system/blockMeshDict; (cd run/$1 && blockMesh > log.blockMesh 2>&1) || echo "blockMesh failed in run/$1"; }
+mkcase cube 4 4 4 1
+mkcase graded 6 4 4 3
+runt(){ local log=run/log.$1.$2; shift 2; "$@" > $log 2>&1; grep -a "FAIL:\|^UNIT" $log | sed 's/^/    /'; grep -aq "^UNIT" $log || echo "    NO SUMMARY (crashed?): $(tail -3 $log | tr '\n' ' ' | cut -c1-300)"; }
+for t in $built
+do
+    echo "== $t"
+    case $t in
+        Test-spatialInterpolation2D) runt $t cube $t -case run/cube ;;
+        Test-timeInterpolation)      runt $t cube $t -case run/cube ;;
+        Test-groupCoarsen)           runt $t cube $t -case run/cube -groups 8 -boundaryFaces 24
+                                     runt $t graded $t -case run/graded -groups 12 -boundaryFaces 32 ;;
+        Test-corotFrame)             runt $t cube $t -case run/cube ;;
+        Test-storeTables)            runt $t dir $t -dir "$PWD/run/store" ;;
+        Test-resimCompare)           runt $t dir $t -dir "$PWD/run/compare" ;;
+    esac
+done
+P=$(cat run/log.Test-* 2>/dev/null | grep -a '^UNIT' | awk '{s += $(NF-3)} END{print s+0}')
+F=$(cat run/log.Test-* 2>/dev/null | grep -a '^UNIT' | awk '{s += $(NF-1)} END{print s+0}')
+NB=$(( $(echo $TESTS | wc -w) - $(echo $built | wc -w) ))
+NS=$(( $(ls run/log.Test-* 2>/dev/null | wc -l) - $(cat run/log.Test-* 2>/dev/null | grep -ac '^UNIT') ))
+echo "UNITTESTS: $P passed, $F failed, $NB not built, $NS runs without a summary"
+[ "$F" = 0 ] && [ "$NB" = 0 ] && [ "$NS" = 0 ]

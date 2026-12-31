@@ -115,3 +115,7 @@ volScalarField rAU_stored
 
 #include "createMRF.H"
 #include "createFvOptions.H"
+#include "createRotatingFrame.H"
+
+// stage 54: the source flux on the outer faces of a mode-2 band (active when constant/boundaryData/ghostOuterMap exists)
+resimOuterFlux outerFlux(mesh);

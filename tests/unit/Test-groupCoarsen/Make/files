@@ -1,0 +1,2 @@
+Test-groupCoarsen.C
+EXE = $(FOAM_USER_APPBIN)/Test-groupCoarsen

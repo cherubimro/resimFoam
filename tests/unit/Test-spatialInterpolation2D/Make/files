@@ -1,0 +1,2 @@
+Test-spatialInterpolation2D.C
+EXE = $(FOAM_USER_APPBIN)/Test-spatialInterpolation2D

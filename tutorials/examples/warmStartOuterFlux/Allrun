@@ -1,0 +1,54 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: a warm start and the source's flux on the outer faces of a mode-2 window.
+#   resimWindowPhi  the face flux phi of the window at its start, taken from the source (the replay
+#                   starts with the source's corrected flux instead of the flux of U)
+#   resimOuterMap   the outer faces of the band onto the store's outer-face table (resimExtract
+#                   extractOuterFlux true); pimpleFoamPrecise then imposes the source's flux there
+# The square cylinder (coarse), box window 0.02 -> 0.03 s.  About 7 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init warmStartOuterFlux
+
+# 1. the source and the store, with the flux on the band's outer faces: extractOuterFlux true (the
+#    frames get ghostCells/<time>/outerPhi, the store once outerFaces, outerOwner, outerSf, outerCentres)
+ex_source "extractOuterFlux true;"
+
+# 2. the window with its band (resimInit -ghostCells -nGhostLayers 3: the window cells plus the band
+#    cells, a cellZone ghostCells, the map to the store)
+ex_window_band resimulation/window -ghostCells -nGhostLayers 3 -initialFields "(U p nut)" -overwrite
+
+# 3. the band constraints (../mode2Band/fvOptions): U and p of the band cells follow the store, time-interpolated
+#    (cubic), with a sponge of 1 cm (the weight falls to 0.3 towards the window)
+cp ../mode2Band/fvOptions resimulation/window/system/fvOptions
+
+# 4. the warm start: the source's flux at the start time on every face of the window (written as
+#    <start>/phi); the tool reports the faces found and the continuity of the mapped flux
+( cd resimulation/window && run_logged log.resimWindowPhi resimWindowPhi -sourceCase ../../extraction/source )
+assert_grep resimulation/window/log.resimWindowPhi ' 0 missed; boundary faces .* 0 missed; orientation disagreements 0' "every window face found in the source"
+grep -a 'sum phi| per window cell' resimulation/window/log.resimWindowPhi | sed 's/^/      /'
+
+# 5. the outer flux: the map of the band's outer faces (constant/boundaryData/ghostOuterMap)
+( cd resimulation/window && run_logged log.resimOuterMap resimOuterMap )
+grep -a 'outer faces matched by position\|outer faces mapped' resimulation/window/log.resimOuterMap | sed 's/^/      /'
+[ -f resimulation/window/constant/boundaryData/ghostOuterMap ] || fail "no ghostOuterMap"
+
+# 6. the replay (it reads phi of the start and imposes the outer flux)
+ex_replay resimulation/window pimpleFoamPrecise
+assert_grep resimulation/window/log.replay 'Selecting finite volume options type vectorResimBandConstraint' "the U band constraint active"
+assert_grep resimulation/window/log.replay 'Selecting finite volume options type scalarResimBandConstraint' "the p band constraint active"
+assert_grep resimulation/window/log.replay 'ResimBandConstraint: sponge ENABLED' "the sponge on"
+assert_grep resimulation/window/log.replay 'resimOuterFlux: the source flux' "the outer flux imposed"
+
+# 7. the window against the source at the end, by zone (band, interior), and the probes
+set +e
+resimCompare -source extraction/source -window resimulation/window -time latestTime -fields "(U p nut)" -zones > validation/report.zones.txt 2>&1
+rc=$?
+set -e
+[ "$rc" -le 1 ] || fail "resimCompare (see validation/report.zones.txt)"
+grep -E 'band|interior' validation/report.zones.txt | sed 's/^/      /' | head -12
+ex_compare resimulation/window 0.0201
+pass "warm start and outer flux: window replayed, probes track the source"

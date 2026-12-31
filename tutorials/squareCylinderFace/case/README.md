@@ -24,49 +24,43 @@ J. Fluid Mech. 304, 285-319
 ## Running the Case
 
 ```bash
-# Build the spaceTimeWindow library first (from repository root)
+# Build resimFoam first (from the repository root)
 ./Allwmake
 
 # Then run the case
-cd examples/ufr2-02
+cd tutorials/squareCylinderFace/case
 ./Allrun
 ```
 
 ## Mesh Generation
 
-The mesh is generated using a Perl script that creates a blockMeshDict:
+The mesh is made by `blockMesh` from the parametrized dictionary checked in
+at `system/blockMeshDict` (the parameters are `#eval` expressions at its top;
+no script is needed):
 
-```bash
-./system/blockMeshDict (#eval parametrized) 0.04 0.392 0.4 1.36 0.56 0.001 > constant/polyMesh/blockMeshDict
-```
-
-Parameters:
-- D = 0.04 (cylinder diameter)
+- D = 0.04 (cylinder width)
 - H1 = 0.392 (domain height)
-- L1 = 0.4 (inlet to cylinder center)
+- L1 = 0.4 (inlet to cylinder centre)
 - L2 = 1.36 (total domain length)
 - W = 0.56 (domain width)
-- delta = 0.001 (cell size near cylinder)
+- delta = 0.001 (cell size next to the cylinder)
 
-This generates approximately 400,000 cells with refinement near the cylinder walls.
+## Using the window extraction
 
-## Using spaceTimeWindow Extraction
+This directory is only the source case. The turnkey chains (extraction,
+`resimInit`, replay, checks) for the three modes are in `../testcases/`, and
+the one-command functional test is `../Alltest`. By hand:
 
-To use this case with the spaceTimeWindow library:
-
-1. Uncomment the `extractSubset` function object in `system/controlDict`
-2. Run the simulation with extraction enabled
-3. Initialize the subset case:
-   ```bash
-   cd ../ufr2-02-subset
-   spaceTimeWindowInitCase -sourceCase ../ufr2-02
-   ```
-4. Run the reconstruction:
-   ```bash
-   pimpleFoam
-   ```
+1. add a `resimExtract` function object to `system/controlDict` (the
+   commented block there; `../windows/extraction-box.dict` is the one the
+   test cases use);
+2. run the source with the extraction enabled;
+3. in the store directory: `resimInit -sourceCase <this case> ...` (see
+   `resimInit -help` and `../testcases/README.md` for the mode-specific
+   options);
+4. run the replay (`pimpleFoam`, or `pimpleFoamPrecise` where needed).
 
 ## Turbulence Model
 
-- LES with Smagorinsky subgrid-scale model
-- Cube root volume delta calculation
+- LES with the sigma subgrid-scale model (`constant/turbulenceProperties`)
+- Cube root volume delta

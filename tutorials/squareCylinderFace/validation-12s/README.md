@@ -4,7 +4,7 @@ Copyright (C) 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>. Part of resimFoam
 (GPLv3, see [`../../../COPYING`](../../../COPYING)), built on OpenFOAM.
 
 This is the **statistical** validation the fast property-gate tests are a proxy
-for. The `testcases/mode{1,2,3}` cases and `tools/validate-recipes.sh` prove each
+for. The `testcases/mode{1,2,3}` cases and `tests/validate-recipes.sh` prove each
 tool is *correct* on tiny (~0.03 s) windows; they cannot prove a **winner recipe**
 holds *converged turbulence statistics*, because that is a claim about Reynolds
 stresses over many shedding cycles — order **12 s** of simulated time. This

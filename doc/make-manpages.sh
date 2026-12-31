@@ -19,7 +19,7 @@
 #------------------------------------------------------------------------------
 set -e
 
-tools="pimpleFoamPrecise resimPotential resimStatic resimQuantize resimCompare resimInit resimCryptoTest"
+tools="pimpleFoamPrecise resimPotential resimStatic resimQuantize resimCompare resimInit resimCryptoTest resimCorotCase resimOuterMap resimWindowPhi resimRotorFrame resimCodec3p resimCodec3n resimCodec2a"
 here=$(cd "$(dirname "$0")" && pwd)
 # $1 = output dir (optional).  Default: the repo's doc/man1 (the committed copy).
 # Allwmake passes a MANPATH dir (e.g. $HOME/.local/share/man/man1) to install so

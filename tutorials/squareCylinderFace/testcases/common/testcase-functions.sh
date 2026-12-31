@@ -139,6 +139,16 @@ make_source_case()
     cp -a "$TUT/case" "$1"
     rm -f "$1/system/controlDict"
     apply_size "$1"
+    # v1.2: div(phi,U) of the tutorial source is the article's scheme
+    # (Gauss limitedLinear 0.95).  SQC_DIVU="Gauss linear" restores the scheme
+    # the resimFoam v1.1 tutorial shipped with.
+    if [ -n "${SQC_DIVU:-}" ]
+    then
+        sed -i "s/^    div(phi,U)      .*;/    div(phi,U)      ${SQC_DIVU};/" "$1/system/fvSchemes"
+        grep -q "^    div(phi,U)      ${SQC_DIVU};" "$1/system/fvSchemes" \
+            || fail "div(phi,U) substitution failed in $1/system/fvSchemes"
+        echo "      div(phi,U): ${SQC_DIVU} (SQC_DIVU)"
+    fi
 }
 
 # alias_source_times <caseDir> <t0> [deltaT]

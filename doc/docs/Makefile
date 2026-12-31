@@ -4,7 +4,8 @@
 
 PDF   = user-manual.pdf
 DEPS  = user-manual.tex user-manual.bib concept.tex \
-        implementation-mode1.tex implementation-mode2.tex implementation-mode3.tex
+        implementation-mode1.tex implementation-mode2.tex implementation-mode3.tex \
+        v12-additions.tex
 
 all: $(PDF)
 

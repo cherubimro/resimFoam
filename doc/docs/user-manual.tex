@@ -1,4 +1,4 @@
-%% user-manual.tex - resimFoam User Manual (main-total: box + cylinder windows)
+%% user-manual.tex - resimFoam User Manual (version 1.2; the 1.1 text plus Section v12)
 %%
 %% OPENFOAM(R) is a registered trademark of OpenCFD Limited.
 %%
@@ -274,7 +274,7 @@
 
 \begin{tikzpicture}
     \node[fill=primarylight, rounded corners=4pt, inner sep=8pt, font=\large\sffamily] {
-        \color{primarydark}v1.0 \quad|\quad OpenFOAM v2606 \quad|\quad box + cylinder windows
+        \color{primarydark}v1.2 \quad|\quad OpenFOAM v2606 \quad|\quad fixed, rotating and co-rotating windows
     };
 \end{tikzpicture}
 
@@ -331,9 +331,14 @@ compute~\cite{Anton2011,Anton2011b,Anton2013}. It targets OpenFOAM v2606
 (the \code{openfoam.com} line~\cite{OpenFOAMv2606}) and is free software
 under the GPLv3.
 
-This manual documents the \code{main-total} line of the repository, which
-carries \emph{both} window geometries (box and cylinder) and \emph{both}
-validation campaigns: the ERCOFTAC case-043 square-cylinder LES
+This manual documents version 1.2 (tag \code{v1.2}). Most sections are
+the text of version 1.1 (the \code{main-total} line, box and cylinder
+windows); what 1.2 adds or does differently --- windows given by planes,
+cell zones or cell lists, kept source boundaries, the internal-face rule of
+mode~3, rotating and co-rotating windows, refinement and coarsening, the
+store codecs and the changed defaults --- is in Section~\ref{sec:v12}, and
+where the two differ, that section is the one that holds. The repository
+carries both validation campaigns: the ERCOFTAC case-043 square-cylinder LES
 benchmark~\cite{ERCOFTAC043,Lyn1995,Trias2015} on a box window, and the
 Timi\c{s}oara Swirl Generator (TSG) rotating-machinery
 case~\cite{Petit2011} on a cylindrical window.
@@ -350,19 +355,31 @@ case~\cite{Petit2011} on a cylindrical window.
 \midrule
 \code{resimExtract} & functionObject & per-step extraction: cut-surface values + normal \\
  & & gradients (face mode) and/or a 3-layer cell-layers band \\
- & & incl.\ interface flux (band mode); box or cylinder \\
+ & & incl.\ interface flux (band mode); box or cylinder; \\
+ & & 1.2: planes, cell zone or list, cut patches, neighbour tables \\
 \code{resimValue} & fvPatchField & face-mode BC: table value + gradient arm, \\
  & & Catmull-Rom time interpolation \\
 \code{resimPressure} & fvPatchScalarField & face-mode coupled (Robin) pressure BC \\
+\code{resimInternalFace} & fvPatchFields & 1.2: the window face as the source's internal face \\
+\code{resimUpwindValue} & fvPatchScalarField & 1.2: the value of the upwind source cell (set by hand) \\
+\code{corotWallVelocity} & fvPatchVectorField & 1.2: moving walls of a co-rotating window \\
 \code{resimTable}, \code{resimInletOutlet} & fvPatchFields & plain table / inlet-outlet variants \\
 \code{resimBandConstraint} & fvOption & band mode: distance-based sponge constraint \\
 \code{resimInit} & application & builds the window (subset) case from mesh + store \\
 \code{resimQuantize} & application & block-float quantization of a stored table, in place \\
 \code{resimStatic} & application & replaces a table's frames by their time mean \\
 \code{resimCompare} & application & strict-0 verdicts and statistics comparator \\
-\code{pimpleFoamPrecise} & application & mode-1 strict-0 congruent solver (PETSc + MUMPS) \\
+\code{pimpleFoamPrecise} & application & mode-1 strict-0 congruent solver (PETSc + MUMPS); \\
+ & & replay solver of the mode-2 band, the internal face, \\
+ & & the co-rotating window \\
 \code{resimPotential} & application & mode-2 vector-potential codec (PETSc) \\
 \code{resimCryptoTest} & application & round-trip self-test of the store encryption \\
+\code{resimCorotCase} & application & 1.2: the co-rotating case of a rotating window \\
+\code{resimWindowPhi} & application & 1.2: the source's face flux at the start into a window \\
+\code{resimRotorFrame} & application & 1.2: a rotating store turned to the co-rotating frame \\
+\code{resimOuterMap} & application & 1.2: map of the mode-2 outer faces to the outer flux \\
+\code{resimCodec3p}, \code{3n}, \code{2a} & applications & 1.2: store codecs (mode-3 faces, with neighbours; band) \\
+\code{resimCoarsenMesh}, \dots & applications & 1.2, tests: coarsening, recipe, rim face check \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -396,11 +413,13 @@ the implementations.
 OpenFOAM v2606 (openfoam.com line) with its \code{wmake} toolchain, plus
 \code{gcc}/\code{g++}. PETSc is optional: without it everything builds
 except \code{pimpleFoamPrecise} (needs PETSc + MUMPS) and
-\code{resimPotential} (needs plain PETSc) --- enough for mode 3 and
-for the sponge-only mode-2 configuration on stock solvers. Mode 1 and
-the full mode-2 recipe (its active pressure band needs
-\code{pimpleFoamPrecise}'s constraining \code{pEqn}) need PETSc, as
-does the \code{resimPotential} codec.
+\code{resimPotential} (needs plain PETSc) --- enough for mode 3 with
+variant C or the 1.1 faces and for the sponge-only mode-2 configuration on
+stock solvers. Mode 1, the full mode-2 recipe (its active pressure band
+needs \code{pimpleFoamPrecise}'s constraining \code{pEqn}), the
+internal-face rule of mode 3 and the co-rotating window of version 1.2 need
+\code{pimpleFoamPrecise}, hence PETSc, as does the \code{resimPotential}
+codec. The tests of 1.2 also need python3 with numpy.
 
 \begin{lstlisting}[language=bash]
 # Ubuntu/Debian:
@@ -408,7 +427,7 @@ curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
 sudo apt install openfoam2606-dev
 source /usr/lib/openfoam/openfoam2606/etc/bashrc
 
-git clone --branch main-total https://github.com/cherubimro/resimFoam.git
+git clone --branch v1.2 https://github.com/cherubimro/resimFoam.git   # release 1.2
 cd resimFoam && ./Allwmake
 \end{lstlisting}
 
@@ -473,7 +492,76 @@ no-ops. The container images build with it enabled.
 \section{Quick start}
 \label{sec:quickstart}
 
-\subsection{One-command functional test}
+\subsection{Examples: one feature each}
+\label{sec:examples}
+
+\code{tutorials/examples/} holds one small, ready-configured case per feature
+of resimFoam~1.2 (index: \code{tutorials/README.md}). Each runs with
+\code{./Allrun} in a few minutes on one core, writes out the settings that
+make its feature, and ends with \code{PASS} or \code{FAIL}; \code{./Allclean}
+removes what it wrote. The square-cylinder examples run the case of
+\code{tutorials/squareCylinderFace} at its coarse size (115\,000 cells;
+\code{COARSE=0} runs the full size); the rotating ones run the 2D mixer of
+\code{tutorials/examples/common/mixer2D} (3072 cells). All twelve passed on 2026-11-30.
+
+\begin{lstlisting}[language=bash]
+cd tutorials/examples/mode3InternalFace && ./Allrun
+\end{lstlisting}
+
+\begin{table}[htbp]
+\centering\small
+\caption{The examples of \code{tutorials/examples}.}
+\label{tab:examples}
+\begin{tabular}{@{}lp{9.6cm}@{}}
+\toprule
+\textbf{example} & \textbf{feature (the settings that make it)} \\
+\midrule
+\code{mode3VariantC} & mode 3, variant C, the default rule (\code{resimInit -mode3BC}) \\
+\code{mode3InternalFace} & mode 3, the internal face (\code{-mode3InternalFaceBC}, \code{pimpleFoamPrecise}) \\
+\code{mode3Legacy} & mode 3 of 1.1, bit for bit (\code{resimLegacy true}, \code{-legacy}) \\
+\code{mode2Band} & mode 2, the band (\code{-ghostCells -nGhostLayers 3}, band constraints in \code{fvOptions}) \\
+\code{mode1Strict0} & mode 1, the exact replay (\code{pimpleFoamPrecise} with MUMPS, \code{resimCompare}) \\
+\code{windowResolution} & a refined and a coarsened window (\code{-refineLevel 1}, \code{-coarsenLevel 1}) \\
+\code{planeWindow} & a window bounded by cut planes (\code{planes}, \code{-rebuildMesh}) \\
+\code{rotatingWindow} & a window turning with a rotor (\code{frameAngles true}, \code{-startTimePoints}) \\
+\code{corotatingWindow} & the same window in the rotating frame (\code{resimCorotCase}) \\
+\code{storeCodecs} & \code{resimCodec3p}, \code{resimCodec3n}, the replay from the decoded store \\
+\code{encryptedStore} & an encrypted store (\code{encrypt true; publicKey}; libsodium build) \\
+\code{warmStartOuterFlux} & \code{resimWindowPhi}, \code{resimOuterMap} (\code{extractOuterFlux true}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tests}
+
+\code{tests/} holds the validators (\code{validate-recipes.sh},
+\code{validate-codecs.sh} with the unit tests of the codec core,
+\code{validate-window-tools.sh}, \code{validate-rigid-rotor.sh},
+\code{validate-crypto.sh}) and the test cases \code{corotWindowRefined} and
+\code{multiMotionWindow}; \code{tests/README.md} says what each checks and
+needs. Every check is a property (a round trip, an error bound, an equality
+to the bit, a face-by-face rule), not a golden file.
+
+All of them run with one command from the repository root:
+
+\begin{lstlisting}[language=bash]
+tests/Alltest          # quick level: unit tests, rigid rotor, encryption, the two
+                       # test cases, the mode-1 options (~5 min on 8 cores)
+tests/Alltest -full    # and the four square-cylinder testcases at the coarse size,
+                       # then the validators of the recipes, codecs and window tools
+\end{lstlisting}
+
+Every job runs in its own copy under \code{WORK} (default
+\code{\$TMPDIR/resim-alltest-PID}), so the repository is not written; the
+summary lists each job with PASS, FAIL or SKIP and the exit status is 0 only
+when none failed (2026-12-01: 13 of 13 jobs, 5 minutes on 8 cores; the same in
+the environment of the container recipe, OpenFOAM 2606).
+\code{tests/validate-mode1-options.sh} covers the switches no example sets:
+\code{PIMPLE directFactorReuse false} and \code{directSolverCensus true} (the
+mode-1 replay the same to the bit) and the \code{resimCompare} options and
+refusals.
+
+\subsection{One-command functional test of the square cylinder}
 
 \begin{lstlisting}[language=bash]
 cd tutorials/squareCylinderFace && ./Alltest    # ~10-20 min, serial
@@ -628,7 +716,10 @@ configure.
 
 \begin{itemize}
 \item \textbf{Mode 3} (statistics, stock solver): the BCs are already
-  in place --- run \code{pimpleFoam}. Nothing else.
+  in place --- run \code{pimpleFoam}. Nothing else for variant C (the
+  1.2 default) and the 1.1 faces; the internal-face rule
+  (\code{-mode3InternalFaceBC}) and the co-rotating window replay with
+  \code{pimpleFoamPrecise} (Section~\ref{sec:v12}).
 \item \textbf{Mode 2} (statistics, band + sponge): copy the validated
   \code{fvOptions} block of \cref{sec:m2hook} (shipped as
   \code{tutorials/squareCylinderFace/resim/mode2-band/fvOptions-snippet.txt})
@@ -702,14 +793,18 @@ resimWindow
 \subsection{Window regions}
 
 \textbf{box} takes the two opposite corners; \textbf{cylinder} takes the
-two axis endpoints and the radius. Cell selection for the cylinder is the
+two axis endpoints and the radius. Version 1.2 adds \textbf{cellZone}
+(a zone of the mesh, or a list of cell labels with \code{zoneFile}) and
+\textbf{planes} (one to six or more half-spaces); see
+Section~\ref{sec:v12-edge}. Cell selection for the cylinder is the
 exact axial-projection + radial-distance test --- not a bounding box. A
 cylinder whose radius exceeds the local wall radius (as in the TSG
 draft-tube cone) is clipped by the walls, giving a wall-bounded cylindrical
 slab. The region may meet or overshoot the domain boundary: window
 surfaces that coincide with a physical patch carry the original
-boundary condition over verbatim and store nothing
-(\cref{sec:window}). The chosen region
+boundary condition over and store nothing (\cref{sec:window}); in 1.2
+\code{resimInit} first checks that the condition needs nothing from
+outside the window and refuses it otherwise (Section~\ref{sec:v12-edge}). The chosen region
 and its parameters are recorded in \code{extractionMetadata}
 (\cref{sec:extract:store}) and read back by \code{resimInit} and by
 \code{pimpleFoamPrecise}'s dump machinery.
@@ -723,7 +818,7 @@ The store lives under the output case's \code{constant/boundaryData/}:
 constant/boundaryData/
   oldInternalFaces/            face data (mode 3; also mode-2/1 rim ICs)
     points
-    extractionMetadata         regionType box|cylinder, geometry, dt, fields
+    extractionMetadata         regionType box|cylinder|cellZone|planes, geometry, dt, fields
     <t>/U  <t>/p  <t>/gradU  <t>/gradp  ...
   ghostCells/                  band data (modes 1 and 2)
     cellCentres  sourceGhostCells  ghostCellMap  ...
@@ -804,9 +899,9 @@ resimInit -sourceCase ../source -mode3BC -lInf 0.04 -overwrite
 \code{-nGhostLayers} $N$ & band width (default: from the metadata) \\
 \code{-initialFields} \emph{list} & fields to subset for initial conditions \\
 \code{-mode3BC} & production mode-3 rim BCs: U $\to$ \code{resimValue}
-  (advective, non-reflecting, \code{gradU} reference gradient), $p$ $\to$
-  \code{resimPressure} (Robin); requires \code{-lInf} and stored
-  \code{gradU}/\code{gradp} \\
+  (\code{gradU} reference gradient; in 1.2 variant C on the outflow faces,
+  \code{outflowMemory false}), $p$ $\to$ \code{resimPressure} (Robin);
+  requires \code{-lInf} and stored \code{gradU}/\code{gradp} \\
 \code{-lInf} \emph{scalar} & mode-3 relaxation length; $\sim$1 body
   diameter for bluff-body wakes, $\geq 10$ for strongly swirling flow \\
 \code{-inletOutletBC} & \code{resimInletOutlet} on U, zeroGradient scalars \\
@@ -818,6 +913,34 @@ resimInit -sourceCase ../source -mode3BC -lInf 0.04 -overwrite
   resolution; the resim BCs interpolate the store spatially at runtime \\
 \code{-correctMassFlux} & least-squares mass-flux correction of the stored
   rim velocity \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{new in 1.2}} \\
+\code{-legacy} & reproduce 1.1: the 1.1 entries and behaviour of
+  \code{resimInit}, \code{resimLegacy true} in the window \\
+\code{-mode3LegacyBC} & with \code{-mode3BC}: the 1.1 rim entries exactly
+  (the outflow rule with memory) \\
+\code{-mode3InternalFaceBC} & with \code{-mode3BC}: the internal-face rule
+  (\code{resimInternalFace}); needs the neighbour tables and
+  \code{pimpleFoamPrecise}; \code{-lInf} not used \\
+\code{-mode3AdvectiveBC} & with \code{-mode3BC}: the advective entries of
+  the development line \\
+\code{-cutPatches} \emph{list} & source patches replayed as a cut boundary
+  (stored by \code{resimExtract cutPatches}); needs \code{-lInf} \\
+\code{-allowPatchTypes} \emph{list} & declare unknown condition types of
+  kept patches local \\
+\code{-rebuildMesh} & build the window mesh from the source even when the
+  store holds one \\
+\code{-zoneFile} \emph{file} & the cell list of a \code{cellZone} window
+  (default: the path in the store) \\
+\code{-coarsenGroup} & \code{-coarsenLevel} by groups of eight cells
+  (always for a window that is not a filled box) \\
+\code{-coarsenMinCos} \emph{c} & with the groups, patch faces merge when
+  their normals agree to $c$ (0.9999) \\
+\code{-startTimePoints} & build the window on the source's points of the
+  start time (a moving-mesh source), for a store written on those points;
+  by default not; \code{-noStartTimePoints} never \\
+\code{-rotatingFrameBCs} \emph{dict} & co-rotating windows: per-patch U
+  conditions of the initial fields \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -830,7 +953,7 @@ would --- the PAIR STATE LAW of \code{pimpleFoamPrecise}(1).
 \subsection{Time interpolation of the stored tables}
 
 The resim BCs evaluate the tables at arbitrary replay times through the
-centripetal Catmull--Rom machinery of \cref{sec:time}~\cite{Barry1988}:
+Catmull--Rom machinery of \cref{sec:time}~\cite{Barry1988}:
 cubic through the four bracketing frames, linear fallback at the range
 ends, extrapolation refused. \code{resimInit} sets the window
 \code{startTime}/\code{endTime} so the scheme always has its lookback
@@ -1168,10 +1291,16 @@ land exactly on a stored sample or the run fails FATAL --- the guard
 that keeps a strict-0 replay honest. With
 \code{allowTimeInterpolation true} the tables are evaluated between
 samples using \code{timeInterpolationScheme} \code{linear} or
-\code{cubic} (centripetal Catmull--Rom, \cref{sec:time}); cubic is the
+\code{cubic} (Catmull--Rom, \cref{sec:time}); cubic is the
 production choice for subsampled stores ($N>1$) because it keeps the
 imposed boundary forcing $C^1$ in time
-(\cref{fig:linear-vs-cubic}).
+(\cref{fig:linear-vs-cubic}). On a mode-3 window \code{resimInit
+-mode3BC} writes \code{allowTimeInterpolation true} and \code{cubic} on
+every store table of the window faces, the turbulence fields included
+(since 2026-12-19; before, only on U and p, and a replay at a smaller
+\code{deltaT} than the store's stopped on \code{nut}); at the store's own
+\code{deltaT} every step still reads its own frame. Modes 1 and 2 keep the
+exact-frame entries, and so does \code{-legacy}.
 
 \begin{figure}[htbp]
 \centering
@@ -1314,6 +1443,9 @@ the store is always refused.
 \input{implementation-mode2}
 \clearpage
 \input{implementation-mode3}
+
+% resimFoam 1.2: the window's edge, windows that turn with a rotor, defaults
+\input{v12-additions}
 \clearpage
 
 % ============================================================================
@@ -1359,7 +1491,7 @@ resimPotential -roundtrip -mant 12     # A12: divergence-locked band U
 resimQuantize -case CASE -patch ghostCells -field p -ncomp 1 -mant 8
 \end{lstlisting}
 
-At store cadence $N=50$ this reaches 590\,KB/frame $=$ 24.2$\times$
+At store cadence $N=50$ this reaches 590\,KB/frame $=$ 24$\times$
 interior compression; the band is reconstructed between frames by the
 cubic time interpolation of \cref{sec:time}.
 
@@ -1374,7 +1506,7 @@ BC dictionaries before any sweep.
 
 \subsection{Gates}
 
-\code{tools/validate-recipes.sh} exercises the codec tools on real
+\code{tests/validate-recipes.sh} exercises the codec tools on real
 test-case stores and exits 0 iff every gate passes: the A12
 reconstruction's $\nabla\!\cdot\!\bU$ stays at machine zero (and beats
 direct float32 flux rounding), block-float is a true projection (lossy yet
@@ -1492,7 +1624,7 @@ tampering is detected at decrypt time. Two operational notes:
 \end{itemize}
 
 \code{resimCryptoTest} self-tests the machinery, and
-\code{tools/validate-crypto.sh} gates two properties: the round trip
+\code{tests/validate-crypto.sh} gates two properties: the round trip
 recovers the plaintext byte-for-byte, and a decrypt with the wrong key
 is refused (hard abort). Without a sodium build,
 \code{resimCryptoTest} exits 2 and the validator reports SKIP.
@@ -1896,8 +2028,8 @@ BY-SA 4.0. OPENFOAM\textregistered{} is a registered trademark of OpenCFD
 Limited; this offering is not approved or endorsed by OpenCFD Limited.
 
 This work is based on the PhD thesis \emph{Space-Time Window
-Reconstruction in High-Performance Numeric Simulations: Application
-for CFD}, where the ideas were first demonstrated and
+Reconstruction in Parallel High Performance Numeric Simulations.
+Application for CFD}, where the ideas were first demonstrated and
 explored~\cite{Anton2011}. Life depends on water, and modern life
 depends on moving it --- computational fluid dynamics is the science
 that makes that movement efficient, safe, and possible at scale. Made

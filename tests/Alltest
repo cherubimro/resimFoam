@@ -1,0 +1,130 @@
+#!/bin/bash
+# Copyright (C) 2026 Alin-Adrian Anton <alin.anton@upt.ro>
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#------------------------------------------------------------------------------
+# Alltest -- every test of resimFoam 1.2 with one command.
+#
+#   tests/Alltest           the quick level: the unit tests, the rigid rotor
+#                           and fast BC libraries, the encryption, the test
+#                           cases multiMotionWindow and corotWindowRefined,
+#                           the options of the mode-1 pipeline (with the
+#                           example mode1Strict0), the exact outflow face
+#                           value of the internal-face rim (resimRimFaceCheck)
+#   tests/Alltest -full     and the four square-cylinder testcases at the
+#                           coarse size (mode 2, mode 2 with the outer flux,
+#                           mode 3 rule c, mode 3 internal face), then the
+#                           validators of the recipes, the codecs and the
+#                           window tools on them
+#   -j N                    jobs at once (default: the number of cores, at
+#                           most 8); every job is serial
+#
+# Each job runs in its own copy of tests/, tutorials/ and the sources (the unit
+# tests build against them) under WORK (default
+# ${TMPDIR:-/tmp}/resim-alltest-<pid>), so the repository is not written; its
+# output is WORK/out/<job>.out.  The summary lists every job with PASS, FAIL
+# or SKIP and its time; the exit status is 0 only when no job failed.
+# OpenFOAM sourced, resimFoam built (./Allwmake, with PETSc), python3 with
+# numpy, mpirun.  Times on 8 cores (2026-12-01): the quick level ~5 min, -full
+# ~20 min; on one core about four times as long.
+#------------------------------------------------------------------------------
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+FULL=0; NJ=$(nproc 2>/dev/null || echo 1); [ "$NJ" -gt 8 ] && NJ=8
+while [ $# -gt 0 ]
+do
+    case "$1" in
+        -full) FULL=1 ;;
+        -j) NJ=$2; shift ;;
+        -h|-help|--help) sed -n '5,25p' "$0"; exit 0 ;;
+        *) echo "Alltest: unknown option $1 (see -help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+WORK=${WORK:-${TMPDIR:-/tmp}/resim-alltest-$$}
+O=$WORK/out
+mkdir -p "$O" || exit 2
+: > "$O/jobs.txt"
+
+for t in blockMesh pimpleFoam pimpleFoamPrecise resimInit resimCompare python3
+do
+    command -v $t > /dev/null 2>&1 || { echo "Alltest: $t not on PATH (source OpenFOAM, run ./Allwmake)" >&2; exit 2; }
+done
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+
+# a private copy of the test and tutorial trees (git-tracked files when the
+# repository is a git checkout, so earlier runs in place are not copied)
+tree(){
+    local d=$WORK/$1
+    rm -rf "$d"; mkdir -p "$d"
+    if git -C "$REPO" rev-parse --is-inside-work-tree > /dev/null 2>&1
+    then
+        (cd "$REPO" && git ls-files -z tests tutorials tools src applications | tar --null -T - -cf -) | tar -xf - -C "$d"
+        chmod -R u+w "$d"
+    else
+        cp -a "$REPO/tests" "$REPO/tutorials" "$REPO/src" "$REPO/applications" "$d/"
+        [ -d "$REPO/tools" ] && cp -a "$REPO/tools" "$d/"
+    fi
+    echo "$d"
+}
+
+# job <name> <directory in the copy> <command>: in the background, at most NJ at once
+job(){
+    local n=$1 sub=$2 cmd=$3
+    while [ "$(jobs -rp | wc -l)" -ge "$NJ" ]; do wait -n 2> /dev/null || sleep 2; done
+    local d; d=$(tree "$n")
+    (
+        cd "$d/$sub" || exit 1
+        t0=$(date +%s)
+        J=$d bash -c "$cmd" > "$O/$n.out" 2>&1 < /dev/null; r=$?
+        dt=$(( $(date +%s) - t0 ))
+        if [ $r = 0 ]
+        then
+            if grep -aq 'SKIP' "$O/$n.out" && ! grep -aq 'PASS' "$O/$n.out"; then s=SKIP; else s=PASS; fi
+        else s=FAIL; fi
+        last=$(grep -a -h -E 'PASS|FAIL|SKIP|passed|failed' "$O/$n.out" | tail -1 | tr -s ' \t' ' ' | cut -c1-150)
+        printf '%-12s %-4s %5d s  %s\n' "$n" "$s" "$dt" "$last" >> "$O/jobs.txt"
+    ) &
+    echo "  started $n"
+}
+
+echo "Alltest: $( [ $FULL = 1 ] && echo full || echo quick ) level, $NJ jobs at once, work in $WORK"
+T0=$(date +%s)
+
+# ---- the quick level
+job unit      tests/unit                       './Allrun'
+job rotor     tests                            'WORK=$J/w bash validate-rigid-rotor.sh'
+job crypto    tests                            'bash validate-crypto.sh'
+job multi     tests/multiMotionWindow          './Allrun'
+job corot     tests/corotWindowRefined         './Allrun'
+job mode1opt  tests                            'WORK=$J/w bash validate-mode1-options.sh'
+job rimface   tests                            'WORK=$J/w bash validate-rim-face.sh'
+
+# ---- the full level: the testcases, then the validators on them
+if [ $FULL = 1 ]
+then
+    S=tutorials/squareCylinderFace/testcases
+    job tc-m2   $S/mode2-band   'COARSE=1 ./Allrun'
+    job tc-m2o  $S/mode2-band   "sed -i 's/^\( *\)extractGhostCells true;/&\n\1extractOuterFlux true;/' ../../windows/controlDict.Alltest && grep -q extractOuterFlux ../../windows/controlDict.Alltest && COARSE=1 ./Allrun"
+    job tc-m3c  $S/mode3-shell  'COARSE=1 ./Allrun'
+    job tc-m3i  $S/mode3-shell  'COARSE=1 M3RULE=internal ./Allrun'
+    wait
+    M2=$WORK/tc-m2/$S/mode2-band; M2O=$WORK/tc-m2o/$S/mode2-band
+    M3C=$WORK/tc-m3c/$S/mode3-shell; M3I=$WORK/tc-m3i/$S/mode3-shell
+    if awk '$1 ~ /^tc-/ && $2 == "FAIL" {f = 1} END {exit !f}' "$O/jobs.txt"
+    then
+        echo "  a testcase failed: the validators that read it report it missing"
+    fi
+    job recipes   tests "POTCASE=$M2/resimulation/subset BANDSTORE=$M2/extraction/store/constant/boundaryData/ghostCells RIMSTORE=$M3C/extraction/store/constant/boundaryData/oldInternalFaces TMPDIR=\$J bash validate-recipes.sh"
+    job codecs    tests "M2=$M2 M3C=$M3C M3I=$M3I WORK=\$J/w bash validate-codecs.sh"
+    # the window tools write one case (resimulation/io) into the rule-c testcase: their own copy of it,
+    # next to the testcases of the job's tree (the testcase scripts source ../common)
+    job wtools    tests "cp -a $M3C \$J/$S/m3c && M2=$M2O M3C=\$J/$S/m3c M3I=$M3I WORK=\$J/w bash validate-window-tools.sh"
+fi
+wait
+
+echo
+echo "Alltest: $(( ($(date +%s) - T0) / 60 )) min"
+sort "$O/jobs.txt"
+nf=$(awk '$2 == "FAIL"' "$O/jobs.txt" | wc -l); np=$(awk '$2 == "PASS"' "$O/jobs.txt" | wc -l); ns=$(awk '$2 == "SKIP"' "$O/jobs.txt" | wc -l)
+echo "ALLTEST: $np passed, $nf failed, $ns skipped (outputs in $O)"
+[ "$nf" = 0 ]

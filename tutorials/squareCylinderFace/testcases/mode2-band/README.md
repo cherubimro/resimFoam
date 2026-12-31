@@ -142,7 +142,7 @@ Own keys:
 | `dataDir` | fileName | REQUIRED | store root containing `ghostCells/ghostCellMap` + `ghostCells/<time>/<field>` | `"constant/boundaryData"` (case-local store) |
 | `fields` | wordList | REQUIRED | field(s) whose equation rows get pinned | `(U)` / `(p)`; transported-turbulence models add `(k)`, `(omega)` entries the same way |
 | `allowTimeInterpolation` | bool | **false** | false: missing exact-time frame is FATAL; true: bracketing time dirs interpolated | true whenever replay deltaT differs from / subsamples the store |
-| `timeInterpolationScheme` | word | linear | `linear` or `cubic` (centripetal Catmull-Rom, needs 4 knots, falls back to linear) | `cubic` — the production snippet value |
+| `timeInterpolationScheme` | word | linear | `linear` or `cubic` (Catmull-Rom, needs 4 knots, falls back to linear) | `cubic` — the production snippet value |
 | `sponge` | bool | **false** | off = hard Dirichlet rows (w=1, bit-exact legacy); on = distance-graded blend | **true** for mode 2 |
 | `spongeThickness` | scalar (m) | 0.010 | blend range cap: `effRange = min(bandDepth, thickness)` | a few cell sizes |
 | `spongeProfile` | word | **cubicHermite** | ramp vs normalized distance: `linear` (1-x), `cubicHermite` (1-3x²+2x³), `sinSq` (cos²(πx/2)) | snippet spells out `linear` — the CODE default differs, do not omit |
@@ -206,5 +206,5 @@ within a few percent at all three stations on the smoke window.
 ## 6. Storage note
 
 The validated compressed-store recipe for mode 2 is **A12 + p8**
-(vector-potential 12-bit + band-p 8-bit, 24.2x at N=50) — offline tools and
+(vector-potential 12-bit + band-p 8-bit, 24x at N=50) — offline tools and
 recipes in `tools/README.md` at the repo root.

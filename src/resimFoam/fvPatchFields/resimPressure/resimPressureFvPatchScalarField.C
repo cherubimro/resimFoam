@@ -30,6 +30,10 @@ License
 #include "fvPatchFieldMapper.H"
 #include "volFields.H"
 #include "surfaceFields.H"
+#include "fvcMeshPhi.H"
+#include "resimLegacy.H"
+#include "Switch.H"
+#include "PstreamReduceOps.H"
 #include "IFstream.H"
 #include "Time.H"
 #include <iostream>
@@ -161,6 +165,86 @@ Foam::resimPressureFvPatchScalarField::readPressureData
 }
 
 
+namespace
+{
+    // stage 44: a FoamFile scalar / label list (ascii or binary), or the plain list
+    Foam::scalarField readResimList(const Foam::fileName& f)
+    {
+        using namespace Foam;
+        IFstream is(f);
+        if (!is.good()) FatalErrorInFunction << "Cannot open file " << f << nl << exit(FatalError);
+        token t(is);
+        if (t.isWord() && t.wordToken() == "FoamFile")
+        {
+            dictionary headerDict;
+            headerDict.read(is, false);
+            if (headerDict.getOrDefault<word>("format", "ascii") == "binary") is.format(IOstreamOption::BINARY);
+        }
+        else
+        {
+            is.putBack(t);
+        }
+        return scalarField(is);
+    }
+}
+
+
+bool Foam::resimPressureFvPatchScalarField::useCompactGradient() const
+{
+    if (compactState_ >= 0) return compactState_ == 1;
+    if (inflowMode_ != "blend" && inflowMode_ != "fluxConsistent")
+    {
+        FatalErrorInFunction << "inflowPressure " << inflowMode_ << " (blend, fluxConsistent)" << exit(FatalError);
+    }
+    if (gradientMode_ != "auto" && gradientMode_ != "compact" && gradientMode_ != "table")
+    {
+        FatalErrorInFunction << "gradientMode " << gradientMode_ << " (auto, compact, table)" << exit(FatalError);
+    }
+    const fileName pd = dataDir_/patch().name();
+    const fileName mf = pd/"upwindCell", df = pd/"bandDistance";
+    const bool haveBand = isFile(mf) && isFile(df) && isDir(dataDir_/"ghostCells");
+    if (gradientMode_ == "compact" && !haveBand)
+    {
+        FatalErrorInFunction << "gradientMode compact needs " << mf << ", " << df
+            << " (a map that no tool of this repository writes) and the band frames " << dataDir_/"ghostCells" << exit(FatalError);
+    }
+    compactState_ = ((gradientMode_ == "compact") || (gradientMode_ == "auto" && haveBand)) ? 1 : 0;
+    if (compactState_ == 1)
+    {
+        const scalarField m(readResimList(mf));
+        bandMap_.setSize(m.size());
+        forAll(m, i) bandMap_[i] = label(m[i] + 0.5);
+        bandDist_ = readResimList(df);
+        if (bandDist_.size() != bandMap_.size() || min(bandDist_) <= 0)
+        {
+            FatalErrorInFunction << "band map / distance sizes " << bandMap_.size() << " / " << bandDist_.size()
+                << " or a non-positive band distance" << exit(FatalError);
+        }
+        Info<< "resimPressure " << patch().name() << ": the rim normal gradient compact (band cell - face)/dN from "
+            << dataDir_/"ghostCells" << " (" << bandMap_.size() << " faces)" << endl;
+    }
+    else
+    {
+        bool oriented = false;
+        const fileName md = pd/"extractionMetadata";
+        if (isFile(md))
+        {
+            IFstream is(md);
+            const dictionary meta(is);
+            oriented = meta.getOrDefault<word>("normalGradientOrientation", "source") == "outward";
+        }
+        if (!oriented)
+        {
+            WarningInFunction << "resimPressure " << patch().name() << ": the stored " << gradientFieldName_
+                << " is along the source face normal (a store before the oriented extraction); the faces whose source"
+                   " normal points into the window get the wrong sign. Use gradpOutward true (an axis-aligned box) or"
+                   " re-extract." << endl;
+        }
+    }
+    return compactState_ == 1;
+}
+
+
 Foam::scalarField
 Foam::resimPressureFvPatchScalarField::readGradientData
 (
@@ -168,6 +252,29 @@ Foam::resimPressureFvPatchScalarField::readGradientData
 ) const
 {
     fileName dataPath = dataDir_ / patch().name() / timeDir.name();
+
+    if (useCompactGradient())
+    {
+        // stage 44: the compact source gradient, outward by construction
+        const scalarField pf(readPressureData(timeDir));
+        const scalarField pb(readResimList(dataDir_/"ghostCells"/timeDir.name()/pressureFieldName_));
+        if (pf.size() != bandMap_.size())
+        {
+            FatalErrorInFunction << "the p table has " << pf.size() << " faces, the band map " << bandMap_.size() << exit(FatalError);
+        }
+        scalarField g(pf.size());
+        forAll(g, i)
+        {
+            const label c = bandMap_[i];
+            if (c < 0 || c >= pb.size())
+            {
+                FatalErrorInFunction << "band cell " << c << " of face " << i << " outside the frame " << timeDir.name()
+                    << " (" << pb.size() << " cells)" << exit(FatalError);
+            }
+            g[i] = (pb[c] - pf[i])/bandDist_[i];
+        }
+        return g;
+    }
 
     // Standard OpenFOAM format (FoamFile ascii/binary)
     fileName filePath = dataPath / gradientFieldName_;
@@ -237,18 +344,29 @@ void Foam::resimPressureFvPatchScalarField::checkTable()
         }
     }
 
-    // Handle exact matches at boundaries
+    // The ends of the table.  v1.2 (2026-12-08): the half-step tolerance of
+    // resimInternalFace in every mode (v1.1: SMALL, so the accumulated time a
+    // few ulp past the last frame stopped the run on its final step, as the
+    // 12 s square-cylinder replays to 34.0401 did).  The end reads the first
+    // or the last interval of the table, and updateCoeffs clamps the time to
+    // the table, so the weight is exactly 0 or 1 there: the end frame's values
+    // bit for bit, on the linear and on the cubic path (v1.1's one-frame
+    // bracket gave the same values on the linear path; on the cubic one it
+    // divided by a zero interval).  A one-frame table keeps (0, 0).  Inside
+    // the table nothing changes.
     if (newIndex1 < 0)
     {
-        if (mag(t - sampleTimes_.first().value()) < SMALL)
+        const label N = sampleTimes_.size();
+        const scalar tol = max(0.5*this->db().time().deltaTValue(), SMALL);
+        if (t <= sampleTimes_.first().value() && sampleTimes_.first().value() - t <= tol)
         {
             newIndex1 = 0;
-            newIndex2 = 0;
+            newIndex2 = min(label(1), N - 1);
         }
-        else if (mag(t - sampleTimes_.last().value()) < SMALL)
+        else if (t >= sampleTimes_.last().value() && t - sampleTimes_.last().value() <= tol)
         {
-            newIndex1 = sampleTimes_.size() - 1;
-            newIndex2 = sampleTimes_.size() - 1;
+            newIndex1 = max(N - 2, label(0));
+            newIndex2 = N - 1;
         }
         else
         {
@@ -413,6 +531,24 @@ void Foam::resimPressureFvPatchScalarField::initSpatialInterpolation() const
             // Get target face centers
             const vectorField& targetPoints = patch().Cf();
 
+            // v1.2: a window that rotates or co-rotates (or
+            // spatialRecipe surface): the surface recipe on the store's
+            // points turned to the window position (resimFaceRecipe.H)
+            // (several processes: asked on every process, the recipe has
+            //  collective parts)
+            if
+            (
+                (
+                    sourcePoints.size() != targetPoints.size()
+                 || (Pstream::parRun() && !resimLegacy::on(this->db().time()))
+                )
+             && faceRecipe_.init(patch(), dataDir_/patch().name(), "resimPressure")
+            )
+            {
+                spatialInterpInitialized_ = true;
+                return;
+            }
+
             // Check if spatial interpolation is needed
             if (sourcePoints.size() != targetPoints.size())
             {
@@ -423,7 +559,13 @@ void Foam::resimPressureFvPatchScalarField::initSpatialInterpolation() const
                 // Initialize spatial interpolation
                 spatialInterpPtr_.reset
                 (
-                    new spatialInterpolation2D(sourcePoints, targetPoints, bb)
+                    new spatialInterpolation2D
+                    (
+                        sourcePoints,
+                        targetPoints,
+                        bb,
+                        resimLegacy::on(this->db().time())   // the v1.1 search radius
+                    )
                 );
 
                 Info<< "resimPressure: Spatial interpolation enabled" << nl
@@ -437,6 +579,302 @@ void Foam::resimPressureFvPatchScalarField::initSpatialInterpolation() const
 }
 
 
+const Foam::scalarField&
+Foam::resimPressureFvPatchScalarField::gradSign() const
+{
+    if (gradSignState_ >= 0)
+    {
+        return gradSign_;
+    }
+    gradSignState_ = 0;
+    gradSign_.clear();
+
+    const fileName pd = dataDir_/patch().name();
+    word orient("source");
+    {
+        const fileName md = pd/"extractionMetadata";
+        if (isFile(md))
+        {
+            IFstream is(md);
+            const dictionary meta(is);
+            orient = meta.getOrDefault<word>("normalGradientOrientation", "source");
+        }
+    }
+    if (orient == "outward")
+    {
+        if (opt_.gradpOutward == 1)
+        {
+            WarningInFunction << "resimPressure " << patch().name() << ": gradpOutward ignored, the store's "
+                << gradientFieldName_ << " is already along the window's outward normal" << endl;
+        }
+        return gradSign_;
+    }
+
+    const fileName sf = pd/"gradpSign";
+    const bool haveFile = isFile(sf);
+    if (opt_.gradpOutward == 2)
+    {
+        // auto: only with the store's own signs, and not as resimFoam v1.1
+        if (resimLegacy::on(this->db().time()))
+        {
+            return gradSign_;
+        }
+        if (!haveFile)
+        {
+            Info<< "resimPressure " << patch().name() << ": the stored " << gradientFieldName_
+                << " is along the source face normal and the store has no sign file " << sf
+                << ": used as stored (gradpOutward true turns it by the axis-aligned box rule)" << endl;
+            return gradSign_;
+        }
+    }
+    gradSign_.setSize(patch().size());
+    gradSign_ = scalar(1);
+    label nNeg = 0, nOff = 0;
+    if (haveFile)
+    {
+        // +1 where the window cell is the source owner of the face, -1 where it is the neighbour
+        scalarField sg(readResimList(sf));
+        if (sg.size() != patch().size())
+        {
+            initSpatialInterpolation();
+            if (faceRecipe_.use())
+            {
+                sg = faceRecipe_.fromParent(sg);
+            }
+            else if (spatialInterpPtr_.valid())
+            {
+                sg = spatialInterpPtr_->interpolate(sg);
+            }
+            else
+            {
+                FatalErrorInFunction << "gradpOutward: " << sf << " has " << sg.size() << " entries, the patch "
+                    << patch().size() << " faces, and no spatial interpolation" << exit(FatalError);
+            }
+        }
+        forAll(sg, i)
+        {
+            if (sg[i] < 0) { gradSign_[i] = scalar(-1); ++nNeg; }
+        }
+    }
+    else
+    {
+        // no sign file (a store of resimFoam v1.1): the rule of an axis-aligned box cut out of a mesh whose face
+        // normals (owner -> neighbour) point along +x, +y, +z: outward on the max faces, inward on the min faces
+        const vectorField nf(patch().nf());
+        forAll(nf, i)
+        {
+            int a = 0;
+            for (int k = 1; k < 3; ++k) if (mag(nf[i][k]) > mag(nf[i][a])) a = k;
+            if (mag(nf[i][a]) < 1 - 1e-6) ++nOff;
+            if (nf[i][a] < 0) { gradSign_[i] = scalar(-1); ++nNeg; }
+        }
+    }
+    label nAll = patch().size();
+    reduce(nNeg, sumOp<label>());
+    reduce(nOff, sumOp<label>());
+    reduce(nAll, sumOp<label>());
+    if (nOff > 0)
+    {
+        FatalErrorInFunction << "resimPressure " << patch().name() << ": gradpOutward without the store's sign file "
+            << sf << " works only on an axis-aligned box; " << nOff << " of the " << nAll
+            << " faces are not axis-aligned. Re-extract (v1.2 writes gradp outward and the sign file) or use"
+               " gradientMode compact." << exit(FatalError);
+    }
+    gradSignState_ = 1;
+    Info<< "resimPressure " << patch().name() << ": gradpOutward -- the stored " << gradientFieldName_
+        << " (source face orientation) turned to the outward normal on " << nNeg << " of " << nAll << " faces ("
+        << (haveFile ? "the store's gradpSign" : "the axis-aligned box rule") << ")" << endl;
+    return gradSign_;
+}
+
+
+bool Foam::resimPressureFvPatchScalarField::readRimScalars
+(
+    const instant& timeDir,
+    const word& name,
+    scalarField& out
+) const
+{
+    const fileName f = dataDir_/patch().name()/timeDir.name()/name;
+    if (!isFile(f))
+    {
+        return false;
+    }
+    out = readResimList(f);
+    return true;
+}
+
+
+const Foam::scalarField&
+Foam::resimPressureFvPatchScalarField::sourceFluxTable()
+{
+    fluxTab_.clear();
+    findSampleTimes();
+    const label N = sampleTimes_.size();
+    if (N == 0)
+    {
+        return fluxTab_;
+    }
+    const scalar t = this->db().time().value();
+
+    // the frames around t (the ends: the nearest frame)
+    label i1 = -1, i2 = -1;
+    for (label i = 0; i < N - 1; ++i)
+    {
+        if (t >= sampleTimes_[i].value() && t <= sampleTimes_[i + 1].value())
+        {
+            i1 = i; i2 = i + 1;
+            break;
+        }
+    }
+    if (i1 < 0)
+    {
+        i1 = i2 = (t <= sampleTimes_.first().value()) ? 0 : N - 1;
+    }
+    const bool cubic = (timeInterpolationScheme_ == timeInterpScheme::CUBIC && N >= 4 && i1 != i2);
+    const label i0 = max(label(0), i1 - 1), i3 = min(N - 1, i2 + 1);
+
+    if (fluxFrames_.empty())
+    {
+        fluxFrames_.setSize(4);
+        fluxFrameIdx_.setSize(4);
+        fluxFrameIdx_ = -1;
+    }
+    // a frame of the table by its index (four kept); nullptr when the frame has no phi file
+    bool missing = false;
+    auto frame = [&](const label idx) -> const scalarField*
+    {
+        forAll(fluxFrameIdx_, k)
+        {
+            if (fluxFrameIdx_[k] == idx) return &fluxFrames_[k];
+        }
+        // the slot that holds none of the frames wanted now
+        label slot = -1;
+        for (label n = 0; n < 4; ++n)
+        {
+            const label k = (fluxFrameNext_ + n) % 4;
+            const label have = fluxFrameIdx_[k];
+            if (have != i0 && have != i1 && have != i2 && have != i3) { slot = k; break; }
+        }
+        if (slot < 0) slot = fluxFrameNext_ % 4;
+        fluxFrameNext_ = (slot + 1) % 4;
+        fluxFrameIdx_[slot] = -1;
+        if (!readRimScalars(sampleTimes_[idx], "phi", fluxFrames_[slot]))
+        {
+            missing = true;
+            return nullptr;
+        }
+        fluxFrameIdx_[slot] = idx;
+        return &fluxFrames_[slot];
+    };
+
+    const scalarField* f1 = frame(i1);
+    const scalarField* f2 = (i2 != i1) ? frame(i2) : f1;
+    const scalarField* f0 = cubic ? frame(i0) : nullptr;
+    const scalarField* f3 = cubic ? frame(i3) : nullptr;
+    if (missing || !f1 || !f2 || (cubic && (!f0 || !f3)))
+    {
+        if (fluxMiss_++ < 3)
+        {
+            Info<< "resimPressure " << patch().name() << ": fluxTarget source -- no rim flux table "
+                << dataDir_/patch().name()/"<time>"/"phi" << " around t = " << t
+                << " (resimExtract extractRimFlux true writes it): the velocity target for this step" << endl;
+        }
+        return fluxTab_;
+    }
+
+    const scalar t1 = sampleTimes_[i1].value(), t2 = sampleTimes_[i2].value();
+    scalarField tab(f1->size());
+    if (cubic)
+    {
+        const scalar t0 = sampleTimes_[i0].value(), t3 = sampleTimes_[i3].value();
+        forAll(tab, k)
+        {
+            tab[k] = catmullRomCentripetal((*f0)[k], (*f1)[k], (*f2)[k], (*f3)[k], t0, t1, t2, t3, t);
+        }
+    }
+    else
+    {
+        scalar alpha = 0;
+        if (mag(t2 - t1) > SMALL) alpha = (t - t1)/(t2 - t1);
+        tab = (1 - alpha)*(*f1) + alpha*(*f2);
+    }
+
+    // onto the patch faces.  A face flux is a quantity per face: it can be taken over only face by face (the same
+    // mesh; several processes: every face of the process from its own source face), never interpolated or averaged
+    label nDiff = (tab.size() != patch().size()) ? 1 : 0;
+    reduce(nDiff, sumOp<label>());
+    if (nDiff > 0)
+    {
+        initSpatialInterpolation();
+        bool subset = false;
+        if (faceRecipe_.use())
+        {
+            subset = (faceRecipe_.recipe().mode == "subset");
+        }
+        else if (spatialInterpPtr_.valid())
+        {
+            subset = true;
+            const List<scalarList>& ww = spatialInterpPtr_->weights();
+            forAll(ww, k)
+            {
+                if (ww[k].size() != 1 || ww[k][0] != scalar(1)) { subset = false; break; }
+            }
+        }
+        else if (tab.size() == patch().size())
+        {
+            subset = true;      // this process holds the whole patch
+        }
+        reduce(subset, andOp<bool>());
+        if (!subset)
+        {
+            FatalErrorInFunction << "resimPressure " << patch().name() << ": fluxTarget source on a window whose faces"
+                " are not the source's faces (refined or coarsened): the rim flux table is a flux per source face and"
+                " cannot be interpolated. Use fluxTarget velocity." << exit(FatalError);
+        }
+        if (tab.size() != patch().size())
+        {
+            if (faceRecipe_.use())
+            {
+                tab = faceRecipe_.fromParent(tab);
+            }
+            else
+            {
+                tab = spatialInterpPtr_->interpolate(tab);
+            }
+        }
+    }
+    fluxTab_.transfer(tab);
+    return fluxTab_;
+}
+
+
+Foam::scalar Foam::resimPressureFvPatchScalarField::levelOffset() const
+{
+    const scalarField pc(this->patchInternalField());
+    const scalarField& rv = this->refValue();
+    scalar s = 0;
+    label n = pc.size();
+    forAll(pc, i)
+    {
+        s += pc[i] - rv[i];
+    }
+    reduce(s, sumOp<scalar>());
+    reduce(n, sumOp<label>());
+    return (n > 0) ? s/scalar(n) : scalar(0);
+}
+
+
+void Foam::resimPressureFvPatchScalarField::reportLevel(const scalar off)
+{
+    if (levelReport_++ < 3 || levelReport_ % 400 == 0)
+    {
+        Info<< "resimPressure " << patch().name() << ": levelPin -- p shifted by " << -off
+            << " (rim owner cells against the table)" << endl;
+    }
+}
+
+
 Foam::tmp<Foam::scalarField>
 Foam::resimPressureFvPatchScalarField::computeBlendingWeights() const
 {
@@ -444,8 +882,13 @@ Foam::resimPressureFvPatchScalarField::computeBlendingWeights() const
     const surfaceScalarField& phi =
         this->db().lookupObject<surfaceScalarField>(phiName_);
 
-    // Get patch flux
-    const scalarField& phip = phi.boundaryField()[patch().index()];
+    // Get patch flux (stage 42: + the mesh flux with blendFlux absolute on a moving patch)
+    scalarField phip(phi.boundaryField()[patch().index()]);
+    if (blendAbsolute_ && patch().boundaryMesh().mesh().moving())
+    {
+        const volVectorField& U = this->db().lookupObject<volVectorField>("U");
+        phip += fvc::meshPhi(U)().boundaryField()[patch().index()];
+    }
 
     // Compute blending weight for each face
     auto tweights = tmp<scalarField>::New(patch().size());
@@ -570,6 +1013,14 @@ resimPressureFvPatchScalarField
     pressureFieldName_("p"),
     gradientFieldName_("gradp"),
     phiName_("phi"),
+    blendAbsolute_(false),
+    inflowMode_("blend"),
+    fluxGrad_(),
+    fluxGradSet_(false),
+    gradientMode_("table"),
+    compactState_(-1),
+    bandMap_(),
+    bandDist_(),
     dirichletWeight_(0.8),
     neumannWeight_(0.8),
     transitionWidth_(0.1),
@@ -627,6 +1078,14 @@ resimPressureFvPatchScalarField
     pressureFieldName_(dict.getOrDefault<word>("pressureField", "p")),
     gradientFieldName_(dict.getOrDefault<word>("gradientField", "gradp")),
     phiName_(dict.getOrDefault<word>("phi", "phi")),
+    blendAbsolute_(dict.getOrDefault<word>("blendFlux", "relative") == "absolute"),
+    inflowMode_(dict.getOrDefault<word>("inflowPressure", "blend")),
+    fluxGrad_(),
+    fluxGradSet_(false),
+    gradientMode_(dict.getOrDefault<word>("gradientMode", "table")),
+    compactState_(-1),
+    bandMap_(),
+    bandDist_(),
     dirichletWeight_(dict.getOrDefault<scalar>("dirichletWeight", 0.8)),
     neumannWeight_(dict.getOrDefault<scalar>("neumannWeight", 0.8)),
     transitionWidth_(dict.getOrDefault<scalar>("transitionWidth", 0.1)),
@@ -655,8 +1114,61 @@ resimPressureFvPatchScalarField
     metadataValidated_(false),
     spatialInterpPtr_(),
     boundingBox_(),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(dict, false)
 {
+    // v1.2: options off by default (see the header)
+    {
+        // auto (default) | true | false
+        const word go(dict.getOrDefault<word>("gradpOutward", "auto"));
+        opt_.gradpOutward = (go == "auto") ? 2 : (Switch(go) ? 1 : 0);
+    }
+    {
+        const word ft(dict.getOrDefault<word>("fluxTarget", "velocity"));
+        if (ft != "velocity" && ft != "source")
+        {
+            FatalIOErrorInFunction(dict) << "fluxTarget " << ft << " (velocity, source)" << exit(FatalIOError);
+        }
+        opt_.fluxSource = (ft == "source");
+    }
+    opt_.fluxAll = dict.getOrDefault<Switch>("fluxAllFaces", false);
+    opt_.levelPin = dict.getOrDefault<Switch>("levelPin", false);
+    {
+        // v1.2: with fluxAllFaces the gradient of the flux faces is the store's by default
+        // (table); the gradient derived from the flux (flux: the earlier form, which diverged on
+        // the turbine windows) stays under this key and under resimLegacy
+        const word fg
+        (
+            dict.getOrDefault<word>
+            (
+                "fluxPressureGradient",
+                (opt_.fluxAll && !resimLegacy::on(this->db().time())) ? "table" : "flux"
+            )
+        );
+        if (fg != "flux" && fg != "table")
+        {
+            FatalIOErrorInFunction(dict) << "fluxPressureGradient " << fg << " (flux, table)" << exit(FatalIOError);
+        }
+        opt_.fluxGradTable = (fg == "table");
+        if (opt_.fluxGradTable && !opt_.fluxAll)
+        {
+            FatalIOErrorInFunction(dict) << "fluxPressureGradient table needs fluxAllFaces" << exit(FatalIOError);
+        }
+    }
+    if (opt_.fluxSource && inflowMode_ != "fluxConsistent")
+    {
+        FatalIOErrorInFunction(dict) << "fluxTarget source needs inflowPressure fluxConsistent" << exit(FatalIOError);
+    }
+    if (opt_.fluxAll && !opt_.fluxSource)
+    {
+        FatalIOErrorInFunction(dict) << "fluxAllFaces needs inflowPressure fluxConsistent and fluxTarget source"
+            << exit(FatalIOError);
+    }
+    if (opt_.levelPin && !opt_.fluxAll)
+    {
+        FatalIOErrorInFunction(dict) << "levelPin needs fluxAllFaces" << exit(FatalIOError);
+    }
+
     // Read blending mode
     const word modeStr = dict.getOrDefault<word>("blendingMode", "fluxMagnitude");
     if (modeStr == "flowDirection")
@@ -735,6 +1247,14 @@ resimPressureFvPatchScalarField
     pressureFieldName_(ptf.pressureFieldName_),
     gradientFieldName_(ptf.gradientFieldName_),
     phiName_(ptf.phiName_),
+    blendAbsolute_(ptf.blendAbsolute_),
+    inflowMode_(ptf.inflowMode_),
+    fluxGrad_(),
+    fluxGradSet_(false),
+    gradientMode_(ptf.gradientMode_),
+    compactState_(-1),
+    bandMap_(),
+    bandDist_(),
     dirichletWeight_(ptf.dirichletWeight_),
     neumannWeight_(ptf.neumannWeight_),
     transitionWidth_(ptf.transitionWidth_),
@@ -763,7 +1283,9 @@ resimPressureFvPatchScalarField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(false)
+    spatialInterpInitialized_(false),
+    faceRecipe_(ptf.faceRecipe_),
+    opt_(ptf.opt_)
 {}
 
 
@@ -779,6 +1301,14 @@ resimPressureFvPatchScalarField
     pressureFieldName_(ptf.pressureFieldName_),
     gradientFieldName_(ptf.gradientFieldName_),
     phiName_(ptf.phiName_),
+    blendAbsolute_(ptf.blendAbsolute_),
+    inflowMode_(ptf.inflowMode_),
+    fluxGrad_(),
+    fluxGradSet_(false),
+    gradientMode_(ptf.gradientMode_),
+    compactState_(-1),
+    bandMap_(),
+    bandDist_(),
     dirichletWeight_(ptf.dirichletWeight_),
     neumannWeight_(ptf.neumannWeight_),
     transitionWidth_(ptf.transitionWidth_),
@@ -807,7 +1337,9 @@ resimPressureFvPatchScalarField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(ptf.spatialInterpInitialized_)
+    spatialInterpInitialized_(ptf.spatialInterpInitialized_),
+    faceRecipe_(ptf.faceRecipe_),
+    opt_(ptf.opt_)
 {}
 
 
@@ -823,6 +1355,14 @@ resimPressureFvPatchScalarField
     pressureFieldName_(ptf.pressureFieldName_),
     gradientFieldName_(ptf.gradientFieldName_),
     phiName_(ptf.phiName_),
+    blendAbsolute_(ptf.blendAbsolute_),
+    inflowMode_(ptf.inflowMode_),
+    fluxGrad_(),
+    fluxGradSet_(false),
+    gradientMode_(ptf.gradientMode_),
+    compactState_(-1),
+    bandMap_(),
+    bandDist_(),
     dirichletWeight_(ptf.dirichletWeight_),
     neumannWeight_(ptf.neumannWeight_),
     transitionWidth_(ptf.transitionWidth_),
@@ -851,7 +1391,9 @@ resimPressureFvPatchScalarField
     metadataValidated_(ptf.metadataValidated_),
     spatialInterpPtr_(),
     boundingBox_(ptf.boundingBox_),
-    spatialInterpInitialized_(ptf.spatialInterpInitialized_)
+    spatialInterpInitialized_(ptf.spatialInterpInitialized_),
+    faceRecipe_(ptf.faceRecipe_),
+    opt_(ptf.opt_)
 {}
 
 
@@ -927,7 +1469,31 @@ void Foam::resimPressureFvPatchScalarField::updateCoeffs()
     checkTable();
     if(false)std::cerr << "DIAG-A3 patch=" << this->patch().name() << " after checkTable" << std::endl;
 
-    const scalar t = this->db().time().value();
+    // v1.2: a copy of this patch field carries the "initialized" flag
+    // but not the interpolation; tables of another size than the patch then
+    // need it built again (not with resimLegacy: resimFoam v1.1 as it was)
+    if
+    (
+        sampledPressure1_.size() != patch().size()
+     && !spatialInterpPtr_.valid()
+     && !faceRecipe_.use()
+     && !resimLegacy::on(this->db().time())
+    )
+    {
+        spatialInterpInitialized_ = false;
+        initSpatialInterpolation();
+    }
+
+    // v1.2 (2026-12-08): the time clamped to the table (checkTable admits
+    // half a replay step outside it): the end frame read exactly, as the
+    // other table conditions and resimInternalFace do.  Inside the table t
+    // is unchanged.
+    const scalar t =
+        min
+        (
+            max(this->db().time().value(), sampleTimes_.first().value()),
+            sampleTimes_.last().value()
+        );
 
     if(false)std::cerr << "DIAG-B patch=" << this->patch().name()
               << " t=" << t
@@ -953,7 +1519,8 @@ void Foam::resimPressureFvPatchScalarField::updateCoeffs()
     // correctly. Without spatial interp, we still need patch().size() because
     // the assumption is one-to-one source/target correspondence.
     const label tempSize =
-        spatialInterpPtr_.valid() ? sampledPressure1_.size() : patch().size();
+        (spatialInterpPtr_.valid() || faceRecipe_.use())
+      ? sampledPressure1_.size() : patch().size();
     scalarField interpolatedPressure(tempSize);
     scalarField interpolatedGradient(tempSize);
 
@@ -1039,10 +1606,27 @@ void Foam::resimPressureFvPatchScalarField::updateCoeffs()
     if(false)std::cerr << std::endl;
 
     // Apply spatial interpolation if needed
-    if (spatialInterpPtr_.valid())
+    if (faceRecipe_.use())
+    {
+        // v1.2: the surface recipe (a rotating or co-rotating window)
+        interpolatedPressure = faceRecipe_.interpolate(interpolatedPressure);
+        interpolatedGradient = faceRecipe_.interpolate(interpolatedGradient);
+    }
+    else if (spatialInterpPtr_.valid())
     {
         interpolatedPressure = spatialInterpPtr_->interpolate(interpolatedPressure);
         interpolatedGradient = spatialInterpPtr_->interpolate(interpolatedGradient);
+    }
+
+    // v1.2 (gradpOutward, off by default): a store whose gradient is
+    // along the source face normal, turned to the window's outward normal
+    if (opt_.gradpOutward != 0 && !useCompactGradient())
+    {
+        const scalarField& sg = gradSign();
+        if (sg.size() == interpolatedGradient.size())
+        {
+            interpolatedGradient *= sg;
+        }
     }
 
     // Compute blending weights based on flux direction
@@ -1057,6 +1641,111 @@ void Foam::resimPressureFvPatchScalarField::updateCoeffs()
     this->refValue() = interpolatedPressure;
     this->refGrad() = interpolatedGradient;
     this->valueFraction() = weights;
+
+    // Stage 45: flux-consistent inflow. On the faces where the rim U is
+    // Dirichlet (the relative flux <= 0, the criterion of resimValue) the
+    // pressure is Neumann with the gradient that makes the face flux equal
+    // to U_b & Sf (fixedFluxPressure); set per assembly by pEqn.H through
+    // setFluxGradient. The outflow faces keep the blend.
+    if (inflowMode_ == "fluxConsistent" && (!fluxGradSet_ || fluxGrad_.size() != patch().size()))
+    {
+        // an evaluation outside the pressure assembly (no gradient yet): the blend
+        WarningInFunction
+            << "inflowPressure fluxConsistent on " << patch().name()
+            << ": no flux gradient from the solver at t = " << this->db().time().value()
+            << " (the blend is used for this evaluation)" << endl;
+    }
+    else if (inflowMode_ == "fluxConsistent" && opt_.fluxAll && !fluxGradFromSource_)
+    {
+        // stage 47: a step without the source's flux table: the blend on every face
+    }
+    else if (inflowMode_ == "fluxConsistent")
+    {
+        const surfaceScalarField& phi =
+            this->db().lookupObject<surfaceScalarField>(phiName_);
+        const scalarField& phip = phi.boundaryField()[patch().index()];
+        const scalarField& magSf = patch().magSf();
+        // stage 47 (fluxAllFaces): the source flux on EVERY face; without
+        // levelPin one reference face keeps the pressure table (Dirichlet):
+        // the strongest outflow face of the first step that has the table
+        const bool allFaces = opt_.fluxAll && fluxGradFromSource_;
+        if (allFaces && !opt_.levelPin && refFace_ == -1 && fluxTab_.size() == patch().size())
+        {
+            scalar mx = -GREAT;
+            label im = -1;
+            forAll(fluxTab_, facei)
+            {
+                if (fluxTab_[facei] > mx) { mx = fluxTab_[facei]; im = facei; }
+            }
+            const scalar gmx = returnReduce(mx, maxOp<scalar>());
+            label owner = (im >= 0 && mx == gmx) ? label(Pstream::myProcNo()) : labelMax;
+            reduce(owner, minOp<label>());
+            refFace_ = (owner == label(Pstream::myProcNo())) ? im : -2;
+            Info<< "resimPressure " << patch().name() << ": fluxAllFaces reference face (table flux "
+                << gmx << ") on process " << owner << endl;
+        }
+        // v1.2: without fluxAllFaces at least one face must keep the
+        // blend, or the pressure of the window has no level (every rim face
+        // Neumann: a singular matrix; the pressure solver diverged in the
+        // first step of a window whose start-time rim flux is zero, as on a
+        // refined window, where every face counted as inflow).  An evaluation
+        // at which every face would be an inflow face keeps the blend on
+        // every face.  Not with resimLegacy.
+        bool everyFaceInflow = false;
+        if (!allFaces && !resimLegacy::on(this->db().time()))
+        {
+            label nWould = 0;
+            forAll(phip, facei)
+            {
+                if (phip[facei]/magSf[facei] <= SMALL) ++nWould;
+            }
+            const label gWould = returnReduce(nWould, sumOp<label>());
+            const label gSize = returnReduce(patch().size(), sumOp<label>());
+            everyFaceInflow = (gSize > 0 && gWould == gSize);
+            if (everyFaceInflow)
+            {
+                static label lastTold = -1;
+                if (lastTold != this->db().time().timeIndex())
+                {
+                    lastTold = this->db().time().timeIndex();
+                    Info<< "resimPressure " << patch().name()
+                        << ": inflowPressure fluxConsistent: every face is an inflow face at t = "
+                        << this->db().time().value()
+                        << " (no flux through the faces yet); the blend is kept for this evaluation,"
+                        << " so that the pressure keeps its level" << endl;
+                }
+            }
+        }
+        label nIn = 0;
+        forAll(phip, facei)
+        {
+            if (everyFaceInflow) break;
+            if (allFaces)
+            {
+                if (!opt_.levelPin && facei == refFace_)
+                {
+                    this->valueFraction()[facei] = 1.0;
+                    continue;
+                }
+                // fluxPressureGradient table: the store's gradient stays (set above)
+                if (!opt_.fluxGradTable) this->refGrad()[facei] = fluxGrad_[facei];
+                this->valueFraction()[facei] = 0.0;
+                ++nIn;
+                continue;
+            }
+            if (phip[facei]/magSf[facei] <= SMALL)
+            {
+                this->refGrad()[facei] = fluxGrad_[facei];
+                this->valueFraction()[facei] = 0.0;
+                ++nIn;
+            }
+        }
+        if (debug)
+        {
+            Info<< "resimPressure " << patch().name() << ": flux-consistent inflow faces "
+                << nIn << " of " << patch().size() << endl;
+        }
+    }
 
     // DIAG 2026-06-10: print per-rank min/max safely (avoid gMin on empty patches).
     if (patch().size() > 0)
@@ -1098,6 +1787,15 @@ void Foam::resimPressureFvPatchScalarField::write
     os.writeEntry("pressureField", pressureFieldName_);
     os.writeEntry("gradientField", gradientFieldName_);
     os.writeEntry("phi", phiName_);
+    if (blendAbsolute_) os.writeEntry("blendFlux", word("absolute"));
+    os.writeEntryIfDifferent<word>("gradientMode", "table", gradientMode_);
+    os.writeEntryIfDifferent<word>("inflowPressure", "blend", inflowMode_);
+    faceRecipe_.write(os);
+    if (opt_.gradpOutward != 2) os.writeEntry("gradpOutward", Switch(opt_.gradpOutward == 1));
+    if (opt_.fluxSource) os.writeEntry("fluxTarget", word("source"));
+    if (opt_.fluxAll) os.writeEntry("fluxAllFaces", Switch(true));
+    if (opt_.levelPin) os.writeEntry("levelPin", Switch(true));
+    if (opt_.fluxAll) os.writeEntry("fluxPressureGradient", word(opt_.fluxGradTable ? "table" : "flux"));
 
     // Write blending mode
     word modeStr;

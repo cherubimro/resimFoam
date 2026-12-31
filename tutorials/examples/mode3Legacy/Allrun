@@ -1,0 +1,29 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: mode 3 of resimFoam 1.1 (-legacy): the published rule on the window faces, bit for bit.
+# The square cylinder (coarse, 115 000 cells): the source records a box window 0.02 -> 0.03 s,
+# resimInit builds the window with the face conditions, pimpleFoam replays it.  About 5 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init mode3Legacy
+
+# 1. the source and the store as 1.1 wrote them: resimLegacy true in the source's controlDict (the
+#    scalar normal gradients along the face normal, no neighbour tables)
+ex_source "" "resimLegacy     true;"
+
+# 2. the window: -legacy writes the 1.1 entries (outflowMemory true: an outflow face keeps a memory
+#    of the store) and resimLegacy true into the window's controlDict
+ex_window_face resimulation/window -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 -legacy
+grep -aq 'outflowMemory   true' resimulation/window/$T0/U || fail "U lacks outflowMemory true"
+grep -q '^resimLegacy' resimulation/window/system/controlDict || fail "the window's controlDict lacks resimLegacy true"
+
+# 3. the replay with the stock solver
+ex_replay resimulation/window pimpleFoam
+assert_grep resimulation/window/log.replay 'outflow faces with the memory' "the 1.1 outflow rule active"
+
+# 4. the probes against the source
+ex_compare resimulation/window
+pass "mode 3 of 1.1: window replayed, probes track the source"

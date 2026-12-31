@@ -1,0 +1,107 @@
+.TH "RESIMCOROTCASE" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.SH "NAME"
+resimCorotCase \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
+.SH "SYNOPSIS"
+\fBresimCorotCase\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+The co-rotating replay case of a rotating window (corotFrame, variant A):
+  resimCorotCase -from <rotating window case> -to <new case>
+the static mesh at the start position, the store's vector tables turned
+into the start-time basis, corotWallVelocity walls, corotFrameProperties.
+  resimCorotCase -toAbsolute   (in a co-rotating case, after the replay)
+the velocity of every time back in the fixed basis, as the field Uabs.
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-constant\fR
+Include 'constant/' dir in the times list
+.TP
+\fB\-copyTables\fR
+Copy the store's tables instead of hard links
+.TP
+\fB\-from\fR \fIdir\fR
+The rotating window case (built by resimInit); it is not changed
+.TP
+\fB\-keepLimiter\fR
+Leave grad(U) cellLimited as it is (default: corotCellLimited)
+.TP
+\fB\-latestTime\fR
+Select the latest time
+.TP
+\fB\-motionZone\fR \fIname\fR
+The cellZone of the rotatingMotion entry to use (several entries)
+.TP
+\fB\-noZero\fR
+Exclude '0/' dir from the times list
+.TP
+\fB\-overwrite\fR
+Remove an existing -to directory first
+.TP
+\fB\-time\fR \fIranges\fR
+List of ranges. Eg, ':10,20 40:70 1000:', 'none', etc
+.TP
+\fB\-to\fR \fIdir\fR
+The co-rotating case to create
+.TP
+\fB\-toAbsolute\fR
+Write Uabs = R(theta - thetaRef) U for the selected times of this co-rotating
+case
+.TP
+\fB\-zero\fR
+The omega = 0 control: the frame active, nothing rotated
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-compat\fR
+Display compatibility options and exit
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SS "COMPATIBILITY OPTIONS"
+.TP
+\fB\-noFunctionObjects\fR
+This option is ignored
+.SH "SEE ALSO"
+Online documentation https://github.com/cherubimro/resimFoam
+.SH COPYRIGHT
+Copyright \(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3.

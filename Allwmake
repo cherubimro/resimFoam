@@ -21,16 +21,43 @@ done
     exit 1
 }
 
-# resimFoam 4D window: library + init utility + (optional) strict-0 solver
+# resimFoam 4D window: library + init utility + (optional) strict-0 solver.
+# Nothing below needs more than OpenFOAM and, for pimpleFoamPrecise, PETSc with MUMPS.
 wmake libso src/resimFoam || exit 1
+
+# Optional parts: a failure here is reported and does not stop the build of
+# the window tools (the two opt-in libraries copy internals of one OpenFOAM
+# version; the test utilities are needed only by the refinement tests).
+optionalBuild()   # optionalBuild <what it is> <wmake arguments...>
+{
+    _what=$1; shift
+    wmake "$@" || echo "resimFoam: NOTE -- optional part not built: $_what (wmake $*)" 1>&2
+}
+optionalBuild "libresimRigidRotor: cheaper mesh.update() of rotor/stator sources" libso src/resimRigidRotor
+optionalBuild "libresimFastBC: movingWallVelocityFast" libso src/resimFastBC
+
 wmake applications/resimInit/src || exit 1
+wmake applications/resimWindowPhi || exit 1  # the source's face flux and wall fields of a window case (rotating windows)
+wmake applications/resimRotorFrame || exit 1 # a store of a rotating window into the relative co-rotating frame (the 'frame' block of the store)
+optionalBuild "resimCorotCase: the co-rotating replay case of a rotating window (corotFrame, variant A); -toAbsolute" applications/resimCorotCase
+optionalBuild "resimOuterMap: the map of a mode-2 window's outer faces onto the store's outer-flux table" applications/resimOuterMap
 wmake applications/resimCompare/src || exit 1
 wmake applications/resimQuantize/src || exit 1
 wmake applications/resimStatic/src || exit 1
+# store codecs (plain C++, no PETSc): mode 3 face tables, mode 2 band, mode 3 with the neighbour tables
+wmake applications/resimCodec/resimCodec3p || exit 1
+wmake applications/resimCodec/resimCodec2a || exit 1
+wmake applications/resimCodec/resimCodec3n || exit 1
+# test utilities of the window refinement / coarsening
+optionalBuild "resimCoarsenMesh: the group coarsening of resimInit on any mesh" applications/resimCoarsenMesh
+optionalBuild "resimRimFaceCheck: the exact outflow face value of the rim against the library scheme" applications/resimRimFaceCheck
+optionalBuild "resimRecipeTest: the spatial recipe on a window case or on synthetic rims (-synthetic)" applications/resimRecipeTest
 wmake applications/resimCryptoTest || exit 1  # sodiumCrypto self-test (no-op build unless FOAM_USE_SODIUM=1)
 
 # pimpleFoamPrecise (mode-1 strict-0 congruent solver) needs PETSc+MUMPS.
-# Modes 1-functional/2/3 need only the library + resimInit built above.
+# Modes 1-functional and 3 (variant C, 1.1 faces) need only the library +
+# resimInit built above, with stock pimpleFoam; the mode-2 band replay, the
+# internal-face mode 3 and the co-rotating window need pimpleFoamPrecise.
 #
 # Known-good PETSc configuration for this solver.  Only the MPI path is
 # site-specific; everything else is downloaded, so this ports across distros:
@@ -209,8 +236,11 @@ else
     echo "resimFoam: PETSC_DIR not configured -- these need PETSc and are skipped:"
     echo "             pimpleFoamPrecise  (mode-1 strict-0 bit-exact solver)"
     echo "             resimPotential     (mode-2 ghost-band vector-potential codec)"
-    echo "           The library, resimInit, resimCompare, resimQuantize and"
-    echo "           resimStatic built above are enough for modes 1-functional/2/3."
+    echo "           The library, resimInit, resimCompare, resimQuantize, resimStatic"
+    echo "           and the codecs built above are enough for modes 1-functional/2/3"
+    echo "           with stock pimpleFoam; the co-rotating window, the internal-face"
+    echo "           mode 3 (its face flux) and the mode-2 band replay need"
+    echo "           pimpleFoamPrecise."
     echo "           For mode-1 strict-0, set PETSC_DIR/PETSC_ARCH to a PETSc built"
     echo "           with MUMPS, and make sure PETSc and OpenFOAM use the same MPI"
     echo "           library -- OpenFOAM here uses ${WM_MPLIB:-(unset)}${MPI_ARCH_PATH:+ at $MPI_ARCH_PATH},"

@@ -100,6 +100,7 @@ SourceFiles
 #include "fixedValueFvPatchFields.H"
 #include "instantList.H"
 #include "spatialInterpolation2D.H"
+#include "resimFaceRecipe.H"
 #include "boundBox.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -275,6 +276,13 @@ private:
 
         //- Whether spatial interpolation has been initialized
         mutable bool spatialInterpInitialized_;
+
+        //- v1.2: the surface recipe and the rotation of the store's
+        //  points for a refined, coarsened or decomposed window that rotates
+        //  or co-rotates (boundary entry spatialRecipe auto | box | surface,
+        //  spatialRecipeLimiter; see resimFaceRecipe.H).  A fixed window and
+        //  controlDict resimLegacy keep spatialInterpolation2D (v1.1)
+        mutable resimFaceRecipe faceRecipe_;
 
 
     // Private Member Functions

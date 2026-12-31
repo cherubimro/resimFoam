@@ -1,0 +1,122 @@
+.TH "RESIMCODEC2A" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.SH "NAME"
+resimCodec2a \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
+.SH "SYNOPSIS"
+\fBresimCodec2a\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Mode-2 band codec: A (v1.1 minimum-norm gauge) on layers 1-2, hierarchical, A13
+on the outlet, 8-bit log scales, rANS.
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-a13Group\fR \fIk\fR
+the box face group that gets A13 (0 xlo 1 ylo 2 zlo 3 xhi 4 yhi 5 zhi; default
+3 = the sqc outlet; Francis: the outlet is the low-z end -> 2)
+.TP
+\fB\-a13Patch\fR \fIname\fR
+A13 (13 bits) on the edges of the band faces lying on this patch instead of the
+box outlet group (Francis: no box); 'none' = A12 everywhere
+.TP
+\fB\-aBits\fR \fIbits\fR
+A mantissa bits (default 12; the A13 edges get aBits + 1; codec-search
+2026-10-24)
+.TP
+\fB\-boxHi\fR \fIvector\fR
+window box high corner (default (0.38 0.3 0.12))
+.TP
+\fB\-boxLo\fR \fIvector\fR
+window box low corner (default (0.06 -0.3 0.04))
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-decode\fR
+decode into -out
+.TP
+\fB\-deltaT\fR \fIdt\fR
+solver time step (default: the deltaT of the store's extractionMetadata; 0.0008
+when it has none)
+.TP
+\fB\-encode\fR
+encode (needs the lossless A sidecars of the knot frames)
+.TP
+\fB\-keepLayers\fR \fIn\fR
+the band layers whose edges are kept (default 2: layers 1-2 + the outer layer's
+time mean); 9 = every edge, no time mean (rotating windows)
+.TP
+\fB\-knot\fR \fIn\fR
+knot spacing in steps (default 50)
+.TP
+\fB\-maxStep\fR \fIn\fR
+last step used (default 15000)
+.TP
+\fB\-meanStore\fR \fIdir\fR
+store whose frames give the outer-layer time mean (default: the case store)
+.TP
+\fB\-meanStride\fR \fIn\fR
+frame stride in steps for the outer-layer mean (default 5)
+.TP
+\fB\-node\fR \fIn\fR
+node spacing in steps (default 150)
+.TP
+\fB\-out\fR \fIdir\fR
+output store directory for -decode
+.TP
+\fB\-pBits\fR \fIbits\fR
+band p block-float bits (default 8)
+.TP
+\fB\-pBits1\fR \fIbits\fR
+band p bits on layer 1 (the band cells in contact with the window interior;
+default pBits)
+.TP
+\fB\-zone\fR \fIname\fR
+band cellZone (default ghostCells)
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-noFunctionObjects\fR
+Do not execute function objects
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SH "SEE ALSO"
+Online documentation https://github.com/cherubimro/resimFoam
+.SH COPYRIGHT
+Copyright \(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3.

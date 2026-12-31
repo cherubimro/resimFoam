@@ -1,0 +1,76 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+#------------------------------------------------------------------------------
+# francis99BEP/Allfetch -- download the public Francis-99 transient case (mesh,
+# set-up and the guide-vane boundary condition) that this tutorial runs.
+#
+#   Replication Data for: OpenFOAM(R) for Francis turbine transients
+#   Harvard Dataverse, https://doi.org/10.7910/DVN/31JGOM, version 1.0
+#   (2021-11-17), licence CC0 1.0 (public domain dedication).
+#
+# Nothing of that dataset is stored in the resimFoam repository: the mesh has
+# 16 million cells (archive 743 MB, about 2 GB unpacked).  The files are
+# checked against the MD5 sums of the Dataverse record.
+#
+#   ./Allfetch <directory>        # e.g. ./Allfetch /scratch/francis99
+#
+# Result: <directory>/CaseCodes_ID26.tar.bz2, <directory>/README.txt and the
+# unpacked <directory>/case and <directory>/code.  Needs curl, md5sum, tar.
+#------------------------------------------------------------------------------
+set -euo pipefail
+
+DEST=${1:-}
+[ -n "$DEST" ] || { echo "usage: ./Allfetch <directory>   (about 3 GB of free space)" >&2; exit 1; }
+mkdir -p "$DEST"
+cd "$DEST"
+
+# the two files of the dataset record (read 2026-11-22): the Dataverse file id, the MD5 sum
+API=https://dataverse.harvard.edu/api/access/datafile
+DOI=doi:10.7910/DVN/31JGOM
+ARCHIVE=CaseCodes_ID26.tar.bz2
+ARCHIVE_ID=5378725
+ARCHIVE_MD5=b98f6f749b364c2a6ed8f88104c9e192
+ARCHIVE_BYTES=743155589
+README_ID=5371815
+README_MD5=c18e16197c5f508e187cb025b6501da8
+
+check()   # check <file> <md5>
+{
+    local got
+    got=$(md5sum "$1" | cut -d' ' -f1)
+    [ "$got" = "$2" ] || { echo "MD5 of $1 is $got, expected $2" >&2; return 1; }
+    echo "    $1: MD5 ok"
+}
+
+fetch()   # fetch <file name> <Dataverse file id> <md5>
+{
+    if [ -f "$1" ] && check "$1" "$3" 2>/dev/null
+    then
+        return 0
+    fi
+    echo "    downloading $1 (file $2 of $DOI) ..."
+    curl -L --fail --retry 3 -o "$1" "$API/$2"
+    check "$1" "$3"
+}
+
+echo "[1/3] the dataset $DOI (CC0 1.0)"
+fetch README.txt "$README_ID" "$README_MD5"
+fetch "$ARCHIVE" "$ARCHIVE_ID" "$ARCHIVE_MD5"
+[ "$(stat -c %s "$ARCHIVE")" = "$ARCHIVE_BYTES" ] || { echo "$ARCHIVE: unexpected size" >&2; exit 1; }
+
+echo "[2/3] unpacking (about 2 GB)"
+if [ -f case/constant/polyMesh/faces ] && [ -d code/F99GVRotatingBC ]
+then
+    echo "    already unpacked"
+else
+    tar -xjf "$ARCHIVE"
+fi
+[ -f case/constant/polyMesh/faces ] || { echo "the archive did not give case/constant/polyMesh/faces" >&2; exit 1; }
+
+echo "[3/3] done"
+echo "    case : $DEST/case   (the published set-up: load rejection from the best efficiency point)"
+echo "    code : $DEST/code/F99GVRotatingBC   (the guide-vane point condition: remove the stale Make/linux* there, then wmake,"
+echo "           with the OpenFOAM environment loaded; it builds libmyRotatingBC.so)"
+echo "    next : bep/applyBEP.sh $DEST/case <new case directory>"

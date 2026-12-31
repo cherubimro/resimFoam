@@ -1,4 +1,4 @@
-.TH "RESIMINIT" 1 "OpenFOAM-v2606" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.TH "RESIMINIT" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
 .SH "NAME"
 resimInit \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
 .SH "SYNOPSIS"
@@ -9,12 +9,13 @@ Initialize a resimFoam reconstruction (window / subset) case from a
 resimExtract store.  Creates the subset mesh and writes the boundary
 conditions on the window edge (the oldInternalFaces patch) that replay
 the stored source fields, so pimpleFoamPrecise can re-solve the window
-against the full-domain source.  The window region (box or cylinder)
-is read back from the store's extraction metadata.
+against the full-domain source.  The window region (box, cylinder,
+planes, cellZone or zoneFile) is read back from the store's metadata.
 
 Boundary-condition mode (pick one):
-  -mode3BC        U -> resimValue (advective non-reflecting, gradU
-                  reference gradient), p -> resimPressure (Robin);
+  -mode3BC        U -> resimValue (outflow rule: variant C by default,
+                  the 1.1 rule under -legacy; -mode3InternalFaceBC for
+                  the internal-face rule), p -> resimPressure (Robin);
                   requires -lInf
   -inletOutletBC  U -> resimInletOutlet (flux-based), scalars zeroGradient
   -preciseBC      HbyA-based U BC + resimPressure for p
@@ -27,22 +28,44 @@ mode-1/2/3 cases.
 .fi
 .SH "OPTIONS"
 .TP
+\fB\-allowPatchTypes\fR \fIwordList\fR
+v1.2 safeguards of the physical patches kept in the window: boundary-condition
+types that resimInit does not know and that the user declares LOCAL (they need
+only the cell beside the face), e.g. "(myInlet)". Without it an unknown or
+coded type is refused.
+.TP
 \fB\-case\fR \fIdir\fR
 Case directory (instead of current directory)
+.TP
+\fB\-coarsenGroup\fR
+-coarsenLevel by groups of eight cells around interior points
+(resimGroupCoarsen) also for a box window; a window that is not a filled box
+always takes this path
 .TP
 \fB\-coarsenLevel\fR \fIN\fR
 Coarsen mesh N times after creating subset mesh. The resim BC handles spatial
 interpolation of boundaryData at runtime.
 .TP
+\fB\-coarsenMinCos\fR \fIscalar\fR
+-coarsenLevel by groups: boundary faces of one patch merge when their normals
+agree to this cosine (0.9999)
+.TP
 \fB\-correctMassFlux\fR
 Apply least-squares mass flux correction to boundaryData velocity
+.TP
+\fB\-cutPatches\fR \fIwordList\fR
+v1.2: physical patches of the source treated as a CUT boundary of the window
+(for conditions that cannot be kept: mapped, non-local, with memory ...). The
+source's values on the patch, stored per frame by resimExtract cutPatches
+(...), are replayed like the window faces (U resimValue, p resimPressure, other
+stored fields as tables). Requires -lInf.
 .TP
 \fB\-extractDir\fR \fIdir\fR
 Directory containing extracted data (default: current dir)
 .TP
 \fB\-ghostCells\fR
-Include band cells outside extraction boundary. Band cells are overwritten
-from extracted data each timestep, preserving the internal FVM stencil at the
+Include band cells outside extraction boundary. Band cells are overwritten from
+extracted data each timestep, preserving the internal FVM stencil at the
 original boundary.
 .TP
 \fB\-initialFields\fR \fIwordList\fR
@@ -59,15 +82,53 @@ Relaxation length scale for the mode-3 resimValue U BC (REQUIRED with -mode3BC,
 no default). ~1 body diameter for bluff-body wakes; large (>= 10) for swirling
 flows.
 .TP
+\fB\-legacy\fR
+Reproduce resimFoam v1.1 exactly: with -mode3BC the same as -mode3LegacyBC; the
+source's start directory matched by name only (no defect-11 fix); zeroGradient
+on the walls of a mode-2 window (no defect-10 fix); -coarsenLevel with the v1.1
+grouping by cell label and the default write precision; and controlDict
+resimLegacy true in the window case (the window conditions and
+pimpleFoamPrecise then behave as v1.1). Extraction: controlDict resimLegacy
+true in the source case.
+.TP
+\fB\-mode3AdvectiveBC\fR
+With -mode3BC: the advective entries of the development line: as the default,
+but the velocity's outflow faces WITH memory (outflowMemory true, the v1.1
+rule), k / omega resimValue (the swirlBandAMI template) and nut calculated for
+k-omega stores. Requires -lInf and the gradU / gradp tables.
+.TP
 \fB\-mode3BC\fR
-Write the production mode-3 rim BCs directly on oldInternalFaces: U ->
-resimValue (advective non-reflecting, gradU reference gradient), p ->
-resimPressure (Robin, fluxMagnitude blending with gradp). Requires -lInf. The
-store must contain gradU and gradp tables.
+Write the mode-3 rim BCs directly on oldInternalFaces. v1.2 default, VARIANT C:
+the resimFoam v1.1 entries (U resimValue with the gradU reference gradient and
+lInf, p resimPressure with the fluxMagnitude blend and gradp, the other fields
+as v1.1) with the velocity's outflow faces WITHOUT memory (outflowMemory false)
+and the patch values from the store frame at (or first after) the start time.
+Requires -lInf and the gradU / gradp tables. -mode3InternalFaceBC: the source's
+internal face (needs the neighbour tables). -mode3AdvectiveBC: the development
+line's advective entries. -mode3LegacyBC / -legacy: the resimFoam v1.1 entries
+exactly.
+.TP
+\fB\-mode3InternalFaceBC\fR
+With -mode3BC: the source's INTERNAL face for U (resimInternalFace,
+second-order convection), p (resimInternalFace) and k / omega
+(resimInternalFace), nut calculated for k-omega stores, the patch values from
+the store frame at (or first after) the start time; the neighbour data from the
+store's nbr tables (resimExtract extractNeighbours) or the band frames through
+oldInternalFaces/upwindCell + bandDistance (maps that no tool of this
+repository writes). -lInf is not used.
+.TP
+\fB\-mode3LegacyBC\fR
+With -mode3BC: the resimFoam v1.1 rim entries exactly (k / omega 'resim' tables
+with value uniform 0, nut as v1.1, placeholder patch values U (0 0 0) / p 0,
+the v1.1 outflow rule with memory)
 .TP
 \fB\-nGhostLayers\fR \fIN\fR
-Number of band cell layers (default: from extraction metadata, or 1). Use 2
-for correct turbulence stress gradients at band cells.
+Number of band cell layers (default: from extraction metadata, or 1). Use 2 for
+correct turbulence stress gradients at band cells.
+.TP
+\fB\-noStartTimePoints\fR
+Never apply the source's start-time points (the points0 + theta_sel path: the
+zero-time points turned by the angle at the start)
 .TP
 \fB\-outletDirection\fR \fIvector\fR
 Normal direction for outlet patch (e.g., "(1 0 0)" for +x)
@@ -82,12 +143,34 @@ Overwrite existing files
 Use HbyA-based velocity BC and resimPressure for p. Requires pimpleFoamPrecise
 extraction with fields (HbyA p) and extractGradients.
 .TP
+\fB\-rebuildMesh\fR
+v1.2: build the window mesh from the source also when the store holds one (a
+serial extraction): resimInit then has the face map of the kept patches and
+copies their non-uniform values face by face
+.TP
 \fB\-refineLevel\fR \fIN\fR
 Refine mesh N times after creating subset mesh. The resim BC handles spatial
 interpolation of boundaryData at runtime.
 .TP
+\fB\-rotatingFrameBCs\fR \fIdictFile\fR
+Co-rotating windows: optional dictionary of per-patch U boundary conditions for
+the native initial fields, layout rotatingFrameBCs { <patch> { <entries> } };
+overrides the source-derived defaults. Without this option,
+system/rotatingFrameBCs of the store case is used when present.
+.TP
 \fB\-sourceCase\fR \fIdir\fR
 Source case directory (where extraction ran)
+.TP
+\fB\-startTimePoints\fR
+Rebuild the subset on the source's points of the window START TIME
+(<start>/polyMesh/points), for a store written on those points (a moving-mesh
+source may hold a deformed stator there, e.g. the Francis-99 guide vanes); by
+default the subset stands on constant/polyMesh/points
+.TP
+\fB\-zoneFile\fR \fIfile\fR
+A cellZone window whose zone is not in the source mesh: the list of cell labels
+of the undecomposed source mesh, one per line (resimExtract zoneFile; default:
+the path written in the store)
 .TP
 \fB\-doc\fR
 Display documentation in browser

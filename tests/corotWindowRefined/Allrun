@@ -1,0 +1,200 @@
+#!/bin/sh
+#
+# A SMOKE TEST of the rotating-window tools, not the rotor tutorial (that is tutorials/francis99BEP).
+#
+# corotWindowRefined -- a co-rotating window, refined once, replayed with
+# mode 3 variant C (the default rule of resimInit -mode3BC), next to the same
+# window replayed as a rotating mesh.  A small case: the 2D mixer mesh of
+# tests/multiMotionWindow (3072 cells, a rotating zone r < 0.06 behind an
+# AMI), 30 source steps.
+#
+# Steps (every one with resimFoam 1.2 alone):
+#   1. the source (pimpleFoam, solidBody rotatingMotion) records the window
+#      ringWin (a ring inside the rotating zone): U, p, gradp, gradU, the
+#      rotating motion (frameAngles);
+#   2. resimInit -mode3BC -refineLevel 1: the ROTATING window case, refined
+#      once, variant C;
+#   3. resimCorotCase: the CO-ROTATING case of that window (static mesh, the
+#      store's vector tables in the start-time basis, corotWallVelocity);
+#   4. pimpleFoamPrecise on both;
+#   5. resimCorotCase -toAbsolute, then compare.py: the co-rotating result
+#      back in the fixed basis against the rotating one.
+#
+# Needs: pimpleFoamPrecise (PETSc with MUMPS; see ../../Allwmake).
+# Knobs: REFINE (default 1; 0: no refinement), COARSEN (default 0; 1: one
+#        coarsening instead), LINF (default 0.02), NSTEPS (default 30),
+#        TSTART (default 0.002: the source starts from rest; TSTART=0.402
+#        NSTEPS=460 records a source that has turned 2.2 times first),
+#        SRCFLUX (default 0; 1: the source's own flux on the window faces,
+#        same resolution and variant C only; see README.md).
+#
+cd "${0%/*}" || exit
+. "${WM_PROJECT_DIR:?}/bin/tools/RunFunctions"
+
+REFINE=${REFINE:-1}
+COARSEN=${COARSEN:-0}
+LINF=${LINF:-0.02}
+NSTEPS=${NSTEPS:-30}
+NZ=${NZ:-1}            # layers of the source mesh along the axis (1: the 2-D mesh; coarsening needs an even number >= 2)
+RIN=${RIN:-0.03}       # inner and outer radius of the window ring (RIN below 0.02 takes in the hub wall, a kept patch
+ROUT=${ROUT:-0.055}    # with non-uniform values)
+RULE=${RULE:-c}        # the rule on the window faces: c (variant C) or internal (the source's internal face)
+TSTART=${TSTART:-0.002}   # the source time at which the recording starts
+SRCFLUX=${SRCFLUX:-0}     # 1: the store also holds the source's flux through the window faces (resimExtract
+                          # extractRimFlux) and the pressure condition of both windows imposes it on every
+                          # face (inflowPressure fluxConsistent, fluxTarget source, fluxAllFaces)
+if [ "$SRCFLUX" -gt 0 ] && { [ "$REFINE" -gt 0 ] || [ "$COARSEN" -gt 0 ] || [ "$RULE" != c ]; }
+then
+    echo "SRCFLUX=1 needs REFINE=0 COARSEN=0 RULE=c (the flux table is a flux per source face)" >&2
+    exit 1
+fi
+# Coarsening joins groups of eight cells (2 x 2 x 2): the 2-D mesh (NZ=1, one layer) has none.
+if [ "$COARSEN" -gt 0 ] && [ "$NZ" -lt 2 ]
+then
+    echo "COARSEN=$COARSEN needs a mesh with an even number of layers: run with NZ=2 or NZ=4 (the 2-D mesh has no groups of eight cells)" >&2
+    exit 1
+fi
+case "$RULE" in c) RULEOPT="";; internal) RULEOPT="-mode3InternalFaceBC";; *) echo "RULE=$RULE: c or internal" >&2; exit 1;; esac
+ROOT=$(pwd)
+RUN=$ROOT/run
+BASE=$ROOT/../../tutorials/examples/common/mixer2D   # the 2D mixer, shared with the examples
+rm -rf "$RUN"; mkdir -p "$RUN"
+
+say() { echo "== $*"; }
+die() { echo "TESTCASE corotWindowRefined: FAIL ($*)"; exit 1; }
+
+# ---- 1. the source
+say "1. source: mesh, the window zone, $NSTEPS steps with the recording"
+SRC=$RUN/source
+cp -r "$BASE" "$SRC"
+rm -rf "$SRC/0" "$SRC"/log.* "$SRC/constant/polyMesh"
+cp -r "$SRC/0.orig" "$SRC/0"
+cp "$SRC/constant/dynamicMeshDict.legacy" "$SRC/constant/dynamicMeshDict"
+cp "$ROOT/topoSetDict.window" "$SRC/system/topoSetDict"
+sed -i "s/radius 0.055;/radius $ROUT;/; s/radius 0.03;/radius $RIN;/" "$SRC/system/topoSetDict"
+if [ "$NZ" -gt 1 ]
+then
+    # a 3-D source: NZ layers, the two axial ends are symmetry planes instead of empty patches
+    sed -i "s/^define(Nz, 1)/define(Nz, $NZ)/; s/type  *empty;/type            symmetry;/" "$SRC/system/blockMeshDict.m4"
+    sed -i "s/type  *empty;/type            symmetry;/" "$SRC"/0/*
+    grep -q "define(Nz, $NZ)" "$SRC/system/blockMeshDict.m4" || die "NZ was not set in blockMeshDict.m4"
+fi
+DT=${DT:-1e-3}         # time step of the source and of the replays
+END=$(python3 -c "print('%g' % ($NSTEPS*$DT))")
+sed -i "s/^endTime .*/endTime         $END;/; s/^deltaT .*/deltaT          $DT;/" "$SRC/system/controlDict"
+cat > "$SRC/system/extract.dict" <<EOD
+extract
+{
+    type            resimExtract;
+    libs            ("libresimFoam.so");
+    cellZone        ringWin;
+    outputDir       "$RUN/window-rot";
+    fields          (U p);
+    extractGradients true;
+    gradientFields  (p);
+    extractVectorGradients true;
+    vectorGradientFields (U);
+    frameAngles     true;
+    writeFormat     ascii;
+    writeControl    timeStep;
+    writeInterval   1;
+    timeStart       $TSTART;
+    extractRimFlux  $([ "$SRCFLUX" -gt 0 ] && echo true || echo false);
+}
+EOD
+(
+    cd "$SRC" || exit 1
+    m4 system/blockMeshDict.m4 > system/blockMeshDict
+    blockMesh > log.blockMesh 2>&1 || exit 1
+    topoSet > log.topoSet 2>&1 || exit 1
+    pimpleFoam > log.pimpleFoam 2>&1 || exit 1
+) || die "the source (see $SRC/log.*)"
+[ -f "$RUN/window-rot/constant/boundaryData/frameRotating" ] || die "no frameRotating in the store"
+
+# ---- 2. the rotating window, refined, variant C
+say "2. resimInit: the rotating window (variant C), refineLevel $REFINE, coarsenLevel $COARSEN"
+RESOL=""
+[ "$REFINE" -gt 0 ] && RESOL="-refineLevel $REFINE"
+[ "$COARSEN" -gt 0 ] && RESOL="-coarsenLevel $COARSEN"
+(
+    cd "$RUN/window-rot" || exit 1
+    resimInit -sourceCase "$SRC" -mode3BC $RULEOPT -lInf "$LINF" -startTimePoints $RESOL -overwrite > log.resimInit 2>&1
+) || die "resimInit (see $RUN/window-rot/log.resimInit)"
+[ "$RULE" != c ] || grep -q "outflowMemory *false" "$RUN"/window-rot/0.*/U || die "the window is not variant C (no outflowMemory false in U)"
+grep -q "Rigidly moving window" "$RUN/window-rot/log.resimInit" || die "resimInit did not prepare a rigidly moving window"
+foamDictionary "$RUN/window-rot/system/controlDict" -entry libs -set '("libresimFoam.so")' > /dev/null 2>&1
+foamDictionary "$RUN/window-rot/system/controlDict" -entry application -set pimpleFoamPrecise > /dev/null 2>&1
+
+# ---- 3. the co-rotating case
+say "3. resimCorotCase: the co-rotating case"
+resimCorotCase -from "$RUN/window-rot" -to "$RUN/window-corot" > "$RUN/log.resimCorotCase" 2>&1 \
+    || die "resimCorotCase (see $RUN/log.resimCorotCase)"
+grep -q "COROTCASE_OK" "$RUN/log.resimCorotCase" || die "resimCorotCase did not finish"
+grep "store:\|walls:\|thetaRef" "$RUN/log.resimCorotCase" | sed 's/^/    /'
+
+# SRCFLUX=1: the source's flux on every window face, in the pressure entry of both windows
+if [ "$SRCFLUX" -gt 0 ]
+then
+    for c in "$RUN/window-rot" "$RUN/window-corot"
+    do
+        sed -i "s/blendingMode    fluxMagnitude;/blendingMode    fluxMagnitude; inflowPressure fluxConsistent; fluxTarget source; fluxAllFaces true;/" "$c"/[0-9]*/p
+        grep -q "fluxAllFaces" "$c"/[0-9]*/p || die "SRCFLUX: the pressure entry of $c was not changed"
+    done
+fi
+
+# HOOK (for tests of solver keys): a script run with the two window cases as arguments before the replays
+[ -z "${HOOK:-}" ] || sh "$HOOK" "$RUN/window-rot" "$RUN/window-corot" || die "HOOK $HOOK"
+
+# ---- 4. the two replays
+say "4. pimpleFoamPrecise: the rotating window, then the co-rotating one"
+( cd "$RUN/window-rot" && pimpleFoamPrecise > log.pimpleFoamPrecise 2>&1 ) || die "the rotating replay"
+( cd "$RUN/window-corot" && pimpleFoamPrecise > log.pimpleFoamPrecise 2>&1 ) || die "the co-rotating replay"
+grep -q "corotFrame ACTIVE" "$RUN/window-corot/log.pimpleFoamPrecise" || die "the co-rotating frame was not active"
+if [ "$REFINE" -gt 0 ] || [ "$COARSEN" -gt 0 ]
+then
+    grep -q "the tables go through the surface recipe\|spatial recipe surface" "$RUN/window-rot/log.pimpleFoamPrecise" \
+        || die "the rotating window did not use the surface recipe"
+    grep -q "co-rotating window (corotFrameProperties" "$RUN/window-corot/log.pimpleFoamPrecise" \
+        || die "the co-rotating window did not turn the store's points"
+fi
+
+# ---- 5. back to the fixed basis and the comparison
+say "5. the co-rotating velocity back in the fixed basis; rotating against co-rotating"
+( cd "$RUN/window-corot" && resimCorotCase -toAbsolute > log.toAbsolute 2>&1 ) || die "resimCorotCase -toAbsolute"
+python3 "$ROOT/compare.py" "$RUN/window-rot" "$RUN/window-corot" | tee "$RUN/compare.txt"
+grep -q "^COMPARE" "$RUN/compare.txt" || die "no comparison"
+
+# Pass thresholds (relative RMS of the velocity, rotating against co-rotating; set from the runs of 2026-11-23).
+# The two replays integrate the same flow in two frames.  Since 2026-11-23 the rotating replay skips the
+# flux correction after the mesh motion (PIMPLE replayCorrectPhi false, the default on a rigidly moving mode-3
+# window): that correction, which the co-rotating twin does not have, was what separated the two (2.2 % on the same
+# mesh, 4.5 % on a refined window, 8.8 % and more with the internal-face rule).  Measured now (first step / last):
+# same resolution 1e-6 (variant C), 0.3 % / 0.02 % (internal face); one refinement 1e-6 (variant C),
+# 0.4 % / 0.08 % (internal face; 0.3 % / 0.05 % with the hub wall in the window); one coarsening (NZ=4) 1e-6
+# (variant C), 1.5 % / 0.2 % (internal face).
+WORST=$(sed -n 's/^COMPARE worst U difference \([^ ]*\) .*/\1/p' "$RUN/compare.txt")
+LAST=$(sed -n 's/^LAST \(.*\)/\1/p' "$RUN/compare.txt")
+if [ "$COARSEN" -gt 0 ]; then WMAX=0.03; LMAX=0.006; elif [ "$REFINE" -gt 0 ]; then WMAX=0.01; LMAX=0.003; else WMAX=0.01; LMAX=0.002; fi
+echo
+echo "corotWindowRefined: worst difference $WORST (limit $WMAX), at the last time $LAST (limit $LMAX)"
+python3 -c "import sys; sys.exit(0 if float('$WORST') <= $WMAX and float('$LAST') <= $LMAX else 1)" \
+    || die "rotating against co-rotating: worst $WORST (limit $WMAX), last $LAST (limit $LMAX)"
+
+# Against the SOURCE (same resolution only: the window cells are then source cells).  The rotating replay, relative
+# RMS of the velocity over the window cells, worst over the run.  Measured 2026-11-23 (24 steps): the
+# internal face 3.3 % (4.8 % after 54 steps); variant C 6.8 %, GROWING (14.5 % after 54 steps): the flux through the
+# window faces drifts away from the source's (README.md).  With SRCFLUX=1 (the source's flux on every face) variant C
+# stays at 1-3.2 % (limit 5 %; 0.8 % on a developed source).  The limits (6 % and 9 %) guard against regressions; they are not a statement of accuracy.
+if [ "$REFINE" -eq 0 ] && [ "$COARSEN" -eq 0 ]
+then
+    T0=$(ls "$RUN/window-rot" | grep -E '^[0-9.]+$' | sort -g | head -1)
+    python3 "$ROOT/compareSource.py" "$SRC" "$RUN/window-rot" "$T0" | tee "$RUN/compareSource.txt"
+    SWORST=$(sed -n 's/^SRCCMP worst U \([^ ,]*\),.*/\1/p' "$RUN/compareSource.txt")
+    [ -n "$SWORST" ] || die "no comparison with the source"
+    if [ "$RULE" = internal ]; then SMAX=0.06; else SMAX=0.09; fi
+    [ "$SRCFLUX" -gt 0 ] && SMAX=0.05
+    echo "corotWindowRefined: rotating replay against the source, worst U difference $SWORST (limit $SMAX)"
+    python3 -c "import sys; sys.exit(0 if float('$SWORST') <= $SMAX else 1)" \
+        || die "rotating replay against the source: worst $SWORST (limit $SMAX)"
+fi
+echo "TESTCASE corotWindowRefined: PASS (worst $WORST, last $LAST)"

@@ -109,6 +109,13 @@ private:
         //- Octree for source point lookup (coarsening mode)
         autoPtr<indexedOctree<treeDataPoint>> octreePtr_;
 
+        //- resimFoam v1.1 compatibility (default false): the search radius
+        //  of the coarsening recipe handed UNSQUARED to findNearest /
+        //  findSphere, which take the squared radius (v1.1: a coarse face
+        //  then averaged almost every source face).  Set by the window
+        //  conditions from controlDict resimLegacy.
+        bool legacySearchRadius_;
+
 
     // Private Member Functions
 
@@ -170,12 +177,15 @@ public:
         spatialInterpolation2D();
 
         //- Construct from source and target points
-        //  Automatically determines mode (none/barycentric/area-weighted)
+        //  Automatically determines mode (none/barycentric/area-weighted).
+        //  legacySearchRadius: the v1.1 search radius of the coarsening
+        //  recipe (see legacySearchRadius_)
         spatialInterpolation2D
         (
             const vectorField& srcPoints,
             const vectorField& tgtPoints,
-            const boundBox& bb
+            const boundBox& bb,
+            const bool legacySearchRadius = false
         );
 
 
@@ -198,6 +208,12 @@ public:
 
         //- Return number of target points
         label nTgtPoints() const { return nTgtPoints_; }
+
+        //- The recipe: source indices and weights per target point (empty
+        //  lists when mode() is NONE); read by resimWindowRecipe for the
+        //  replay of a refined / coarsened window
+        const labelListList& sourceIndices() const noexcept { return sourceIndices_; }
+        const List<scalarList>& weights() const noexcept { return weights_; }
 
         //- Interpolate scalar field
         tmp<scalarField> interpolate(const scalarField& srcField) const;

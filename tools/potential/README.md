@@ -1,7 +1,7 @@
 # Discrete vector-potential (A) pipeline — mode-2 band compression
 
 The A12 encoder/reconstructor of the validated mode-2 recipe (A 12-bit +
-band-p 8-bit = 24.2x interior at N=50) is the C++ utility **resimPotential**
+band-p 8-bit = 24x interior at N=50) is the C++ utility **resimPotential**
 (`applications/resimPotential`, built by `wmake` with PETSc; man page:
 `man/man1/resimPotential.1`). It replaces the retired numpy campaign scripts
 (stage2_batch_phigen / stage2_encode / stage2_recon_U_batch /

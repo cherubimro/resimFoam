@@ -154,8 +154,9 @@ def main():
                     ax.plot(dns['vp'][m], dns['y'][m], '--', color=C_DNS, lw=2.5, alpha=0.8)
             if exp is not None:
                 # Lyn et al. 1995 JFM 304 p.291: +-0.05 Uref on U/u'/v';
-                # 15-25% on u'v' (20% used, the midpoint)
-                err = (np.abs(exp[key]) * 0.20 if key == 'uv'
+                # 15-25% of the profile maximum on u'v' (20% used, the midpoint)
+                err = (np.full_like(exp[key], 0.20 * np.max(np.abs(exp[key])))
+                       if key == 'uv'
                        else np.full_like(exp[key], 0.05))
                 ax.errorbar(exp[key], exp['y'], xerr=err, fmt='o', ms=4,
                             mfc='none', mec=C_EXP, ecolor=C_EXP,

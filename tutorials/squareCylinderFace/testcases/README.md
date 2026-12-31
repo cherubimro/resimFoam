@@ -74,8 +74,8 @@ their own gates (run from the repo root):
 
 | script | validates |
 |---|---|
-| `tools/validate-recipes.sh` | the codec winner recipes (A12 div-lock, p8/U6/p3 idempotent, static→mean) on the mode-2/3 stores |
-| `tools/validate-crypto.sh` | the sodiumCrypto sealed-box round-trip (needs a `FOAM_USE_SODIUM=1` build) |
+| `tests/validate-recipes.sh` | the codec winner recipes (A12 div-lock, p8/U6/p3 idempotent, static→mean) on the mode-2/3 stores |
+| `tests/validate-crypto.sh` | the sodiumCrypto sealed-box round-trip (needs a `FOAM_USE_SODIUM=1` build) |
 | `../validation-12s/` | **tier-2**: the winner recipe reproduces converged Reynolds stresses over a 12 s window (HPC; not CI) |
 
 ## Runtime (measured coarse, estimated verbatim)

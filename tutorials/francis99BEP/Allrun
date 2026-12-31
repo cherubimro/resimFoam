@@ -1,0 +1,270 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+#------------------------------------------------------------------------------
+# francis99BEP/Allrun -- the whole tutorial in one script, stage by stage, with
+# the gates (PASS / FAIL) at the end.
+#
+#   ./Allrun [stage ...]                  default: fetch case state record windows replay check
+#
+#   fetch    ./Allfetch, the guide-vane condition (wmake), the mesh in binary
+#   case     the BEP case (bep/applyBEP.sh), the cell list of the runner window
+#   develop  ONLY WHEN ASKED: the source from rest to T0 (15 250 steps of 2e-5 s;
+#            about 250 hours on 32 ranks); instead, give a developed state:
+#   state    STATE=<dir> holding processor*/<T0> of a developed BEP run
+#            (with <T0>/uniform/time and <T0>/polyMesh/points) is copied in
+#   record   the source from T0 for NREC steps, recording the two windows at
+#            every step and U, p of the whole domain every 10 steps (the
+#            reference of the replays); NREC 1000: about 17 hours on 32 ranks
+#   windows  resimInit / resimCorotCase: the seven window cases (below)
+#   replay   all window replays side by side (pimpleFoamPrecise)
+#   check    every replay against the source (bin/compare.py) and the gates
+#
+# Settings (environment):
+#   F99_RUN  work directory (default ./run; about 200 GB with NREC 1000)
+#   NP       ranks of the source (default: nproc; a STATE fixes it)
+#   NPW      ranks of each cone replay (default 6); the runner windows run serial
+#   STATE    the developed state (stage state)
+#   T0       start time of the recording (default 0.305)
+#   NREC     recorded steps (default 1000)
+#
+# The window cases (store, rule; the gate is the largest deviation from step 50
+# on: velocity, pressure next to the window faces; measured on 2026-11-25/28,
+# 1000 steps, in brackets):
+#   ch-i   runner channel, rotating mesh, mode 3 internal face   5.5 %, 1.0 %  (4.9, 0.63)
+#   co-i   the same, co-rotating frame on a fixed mesh           5.5 %, 1.0 %  (4.9, 0.63)
+#   ch-c   runner channel, rotating, mode 3 variant C            5.5 %, 3.0 %  (4.9, 2.2)
+#   co-c   the same, co-rotating                                 5.5 %, 3.0 %  (4.9, 2.2)
+#   dt-i   draft-tube cone, mode 3 internal face                 2.0 %, 7.0 %  (1.4, 5.4)
+#   dt-m2  cone, mode 2 (band), replayDdtCorrSteps 1000000       2.0 %, 2.5 %  (1.5, 1.5)
+#   dt-c   cone, mode 3 variant C: reported, no gate (it does not hold on the
+#          cone: pressure next to the faces up to 250 %)
+#
+# Needs: the OpenFOAM environment (v2512 or v2606) with resimFoam built
+# (./Allwmake: pimpleFoamPrecise, resimInit, resimCorotCase, libresimFoam.so),
+# mpirun, python3 with numpy, curl.  Memory: about 45 GB for the source on 32
+# ranks; reconstructPar of one state peaks at 17-20 GB.
+#------------------------------------------------------------------------------
+cd "${0%/*}" || exit 1
+TUT=$PWD
+set -u
+export OMP_NUM_THREADS=1 LC_ALL=C
+
+W=${F99_RUN:-$TUT/run}
+NPW=${NPW:-6}
+T0=${T0:-0.305}
+NREC=${NREC:-1000}
+STAGES="${*:-fetch case state record windows replay check}"
+PUB=$W/pub
+B=$W/bep
+O=$W/windows
+DT=2e-05
+mkdir -p "$W"
+LOG=$W/Allrun.log
+
+say()  { echo "[$(date +%T)] $*" | tee -a "$LOG"; }
+fail() { say "ALLRUN FAIL: $*"; exit 1; }
+tadd() { awk -v a="$1" -v n="$2" -v d="$DT" 'BEGIN { printf "%.10g", a + n*d }'; }   # time after n steps
+fat()  { grep -a -B2 -A12 "FOAM FATAL" "$1" | grep -a -v '^ *$' | head -20; }
+mpi()  { local n=$1; shift; mpirun --allow-run-as-root --oversubscribe --bind-to none -x PATH -x LD_LIBRARY_PATH -x FOAM_USER_LIBBIN -np "$n" "$@"; }
+TW=$(tadd "$T0" 10)        # start of the mode-3 windows: the first source state inside the store (10 steps in)
+T1=$(tadd "$T0" "$NREC")   # end of the recording
+
+for c in pimpleFoam pimpleFoamPrecise resimInit resimCorotCase foamDictionary decomposePar reconstructPar mpirun python3; do
+    command -v $c > /dev/null || fail "$c is not in PATH (source the OpenFOAM environment; ./Allwmake at the top of resimFoam)"
+done
+[ -e "$FOAM_USER_LIBBIN/libresimFoam.so" ] || fail "libresimFoam.so is not in FOAM_USER_LIBBIN"
+python3 -c 'import numpy' 2> /dev/null || fail "python3 has no numpy"
+say "francis99BEP Allrun: stages: $STAGES | work $W | T0 $T0, mode-3 start $TW, end $T1 ($NREC steps)"
+
+for stage in $STAGES; do
+case $stage in
+
+fetch)
+    say "fetch: the public case (743 MB) and the guide-vane condition"
+    bash "$TUT/Allfetch" "$PUB" > "$W/log.Allfetch" 2>&1 || { tail -5 "$W/log.Allfetch"; fail "Allfetch"; }
+    ( cd "$PUB/code/F99GVRotatingBC" && find Make -maxdepth 1 -name 'linux*' -exec rm -r {} + ; wmake > "$W/log.F99GVRotatingBC" 2>&1 )
+    [ -e "$FOAM_USER_LIBBIN/libmyRotatingBC.so" ] || fail "libmyRotatingBC.so not built (log: $W/log.F99GVRotatingBC)"
+    if ! head -c 600 "$PUB/case/constant/polyMesh/owner" | grep -q binary; then
+        ( cd "$PUB/case" && sed -i 's/"myRotatingBC.so"/"libmyRotatingBC.so"/' system/controlDict \
+          && foamFormatConvert -constant -noFunctionObjects > "$W/log.foamFormatConvert" 2>&1 ) || fail "foamFormatConvert -constant"
+    fi
+    say "fetch done: $(du -sh "$PUB/case/constant/polyMesh" | cut -f1) mesh in binary" ;;
+
+case)
+    [ -d "$B" ] || bash "$TUT/bep/applyBEP.sh" "$PUB/case" "$B" > "$W/log.applyBEP" 2>&1 || fail "applyBEP.sh (log: $W/log.applyBEP)"
+    cp "$TUT/windows/ru_channel4.txt" "$B/constant/ru_channel4.txt"
+    say "case: the BEP case $B" ;;
+
+develop)
+    # The published case starts from rest; the development to T0 is long (15 250 steps of 2e-5 s).
+    NP=${NP:-$(nproc)}
+    cd "$B" || fail "no BEP case (stage case)"
+    [ -d 0 ] || { [ -d 0.orig ] && cp -r 0.orig 0; } || fail "the published case has neither 0 nor 0.orig"
+    foamDictionary system/decomposeParDict -entry numberOfSubdomains -set "$NP" > /dev/null 2>&1
+    foamDictionary system/controlDict -entry endTime -set "$T0" > /dev/null 2>&1
+    [ -d processor0 ] || decomposePar -force > log.decomposePar 2>&1 || fail "decomposePar"
+    say "develop: pimpleFoam on $NP ranks to $T0 (this takes days; log $B/log.develop)"
+    mpi "$NP" pimpleFoam -parallel > log.develop 2>&1 || { fat log.develop; fail "the development run"; }
+    cd "$TUT" ;;
+
+state)
+    if [ -n "${STATE:-}" ]; then
+        [ -d "$STATE/processor0/$T0" ] || fail "STATE=$STATE has no processor0/$T0"
+        n=0
+        for p in "$STATE"/processor[0-9]*; do
+            q=$B/$(basename "$p"); mkdir -p "$q"
+            [ -d "$q/constant" ] || cp -a "$p/constant" "$q/"
+            [ -d "$q/$T0" ] || cp -a "$p/$T0" "$q/"
+            n=$((n+1))
+        done
+        foamDictionary "$B/system/decomposeParDict" -entry numberOfSubdomains -set "$n" > /dev/null 2>&1
+        say "state: $n processor directories of $T0 from $STATE"
+    fi
+    n=$(ls -d "$B"/processor[0-9]* 2> /dev/null | wc -l)
+    [ "$n" -gt 0 ] || fail "no decomposed state (give STATE=<dir>, or run the stage develop)"
+    for p in "$B"/processor[0-9]*; do
+        [ -f "$p/$T0/U" ] && [ -f "$p/$T0/uniform/time" ] && [ -f "$p/$T0/polyMesh/points" ] || fail "$p/$T0 is incomplete (U, uniform/time, polyMesh/points)"
+    done
+    idx=$(awk '/^index/ { gsub(";", ""); print $2 }' "$B/processor0/$T0/uniform/time")
+    [ $((idx % 10)) = 0 ] || fail "the time index of $T0 is $idx, not a multiple of 10 (the reference is written every 10 steps)"
+    later=$(ls "$B/processor0" | awk -v t="$T0" '$1 + 0 > t + 1e-12 && $1 ~ /^[0-9.]+$/' | head -3 | tr '\n' ' ')
+    [ -z "$later" ] || fail "processor0 has times after $T0 ($later): the recording must start at $T0"
+    if [ ! -f "$B/$T0/U" ]; then
+        ( cd "$B" && reconstructPar -time "$T0" -fields '(U p k omega nut)' > "log.reconstructPar.$T0" 2>&1 ) || fail "reconstructPar -time $T0"
+    fi
+    [ -f "$B/$T0/polyMesh/points" ] || python3 -I "$TUT/bin/recpts.py" "$B" "$T0" | tee -a "$LOG" || fail "recpts.py $T0"
+    say "state: $n ranks, time index $idx at $T0; undecomposed $T0 (start of mode 2) ready" ;;
+
+record)
+    cd "$B" || fail "no BEP case"
+    NP=$(ls -d processor[0-9]* | wc -l)
+    [ -f RECORD_DONE ] && { say "record: done before (remove $B/RECORD_DONE to record again)"; cd "$TUT"; continue; }
+    # controlDict: states every 10 steps until the mode-3 start TW, then every 250 (timeActivatedFileUpdate);
+    # the passive function objects of the published case (they do not act on the flow) are left out
+    sed -i -e "s/^endTime .*/endTime         $T1;/" -e 's/^writeControl .*/writeControl    timeStep;/' \
+           -e 's/^writeInterval .*/writeInterval   10;/' -e 's/^purgeWrite .*/purgeWrite      0;/' \
+           -e 's/^runTimeModifiable .*/runTimeModifiable true;/' \
+           -e '/#includeFunc Q/d' -e '/#includeFunc scalarTransport/d' -e '/#include "funcObjFieldAverage"/d' \
+           -e '/#include "funcObjFields"/d' -e '/#include "funcObjSurfaces"/d' system/controlDict
+    sed -e 's/enabled         false;/enabled         true;/' -e "s/timeStart       0.305;/timeStart       $T0;/" \
+        -e "s/timeEnd         0.405;/timeEnd         $T1;/" "$TUT/bep/FOresimExtract" > system/FOresimExtract
+    cat >> system/FOresimExtract <<EOF
+
+refUp       // U and p of the whole domain every 10 steps: the reference of the window replays
+{
+    type            writeObjects;
+    libs            ( utilityFunctionObjects );
+    objects         ( U p );
+    writeControl    timeStep;
+    writeInterval   10;
+    writeOption     anyWrite;
+}
+
+statesAfterStart    // full states every 10 steps until $TW (the start of the mode-3 windows), then every 250
+{
+    type            timeActivatedFileUpdate;
+    libs            ( utilityFunctionObjects );
+    writeControl    timeStep;
+    writeInterval   1;
+    fileToUpdate    "<system>/controlDict";
+    timeVsFile
+    (
+        ( -1 "<system>/controlDict.w10" )
+        ( $(tadd "$TW" 0.5) "<system>/controlDict.w250" )
+    );
+}
+EOF
+    cp system/controlDict system/controlDict.w10
+    sed 's/^writeInterval .*/writeInterval   250;/' system/controlDict > system/controlDict.w250
+    [ "$(grep -c 'enabled         true' system/FOresimExtract)" = 2 ] && [ "$(grep -c 'extractRimFlux  true' system/FOresimExtract)" = 2 ] \
+        || fail "system/FOresimExtract is not as wanted"
+    say "record: pimpleFoam on $NP ranks, $T0 -> $T1 ($NREC steps; about 67 s per step on 32 ranks, writes included); log $B/log.record"
+    t0=$(date +%s)
+    mpi "$NP" pimpleFoam -parallel > log.record 2>&1 && grep -q '^End' log.record || { fat log.record; fail "the source run (log $B/log.record)"; }
+    say "record: done in $(( $(date +%s) - t0 )) s; frames dtCone $(ls store-dtCone/constant/boundaryData/oldInternalFaces | wc -l), runnerChannel $(ls store-runnerChannel/constant/boundaryData/oldInternalFaces | wc -l)"
+    [ -f "processor0/$TW/U" ] && [ -f "processor0/$TW/polyMesh/points" ] || fail "no source state at $TW"
+    ( reconstructPar -time "$TW" -fields '(U p k omega nut)' > "log.reconstructPar.$TW" 2>&1 ) || fail "reconstructPar -time $TW"
+    [ -f "$TW/polyMesh/points" ] || python3 -I "$TUT/bin/recpts.py" "$B" "$TW" | tee -a "$LOG" || fail "recpts.py $TW"
+    touch RECORD_DONE
+    cd "$TUT" ;;
+
+windows)
+    [ -f "$B/RECORD_DONE" ] || fail "no recording (stage record)"
+    mkdir -p "$O"
+    mk() {  # mk <case> <store> <resimInit options ...>
+        local c=$1 st=$2; shift 2
+        rm -rf "${O:?}/$c"; cp -a "$B/$st" "$O/$c"
+        cp "$B/constant/BC.csv" "$O/$c/constant/BC.csv"   # the inlet table of the source is named relative to the working directory
+        local li="-lInf 10"; case " $* " in *" -ghostCells "*) li="";; esac
+        ( cd "$O/$c" && resimInit -sourceCase "$B" $li -initialFields "(U p k omega nut)" -overwrite "$@" > log.resimInit 2>&1 ) \
+            || { fat "$O/$c/log.resimInit"; fail "resimInit $c"; }
+        for e in "application pimpleFoamPrecise" "writeInterval 10" "writeFormat binary" "runTimeModifiable false"; do
+            foamDictionary "$O/$c/system/controlDict" -entry ${e% *} -set ${e#* } > /dev/null 2>&1 || fail "controlDict of $c: ${e% *}"
+        done
+        say "windows: $c from $st: $(grep -a -m1 'Usable startTime\|startTime:' "$O/$c/log.resimInit" | tr -s ' ' | cut -c1-80) | endTime $(foamDictionary "$O/$c/system/controlDict" -entry endTime -value)"
+    }
+    ZF=$B/constant/ru_channel4.txt
+    mk ch-c  store-runnerChannel -mode3BC -startTimePoints -zoneFile "$ZF" &
+    mk ch-i  store-runnerChannel -mode3BC -mode3InternalFaceBC -startTimePoints -zoneFile "$ZF" &
+    mk dt-c  store-dtCone -mode3BC &
+    wait
+    mk dt-i  store-dtCone -mode3BC -mode3InternalFaceBC &
+    mk dt-m2 store-dtCone -ghostCells -nGhostLayers 3 &
+    wait
+    for c in ch-c ch-i dt-c dt-i dt-m2; do [ -f "$O/$c/system/controlDict" ] || fail "window case $c not built"; done
+    # mode 2 on the cone holds only with the time coupling of the flux in the band replay
+    foamDictionary "$O/dt-m2/system/fvSolution" -entry PIMPLE/replayDdtCorrSteps -add 1000000 > /dev/null 2>&1 || fail "replayDdtCorrSteps"
+    for r in c i; do
+        resimCorotCase -from "$O/ch-$r" -to "$O/co-$r" -overwrite > "$O/log.resimCorotCase.$r" 2>&1 \
+            && grep -q COROTCASE_OK "$O/log.resimCorotCase.$r" || { tail -5 "$O/log.resimCorotCase.$r"; fail "resimCorotCase co-$r"; }
+    done
+    for c in dt-c dt-i dt-m2; do
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %d;\nmethod scotch;\n' "$NPW" > "$O/$c/system/decomposeParDict"
+        ( cd "$O/$c" && decomposePar -force > log.decomposePar 2>&1 ) || fail "decomposePar $c"
+    done
+    say "windows: seven cases in $O" ;;
+
+replay)
+    CASES="ch-c ch-i co-c co-i dt-c dt-i dt-m2"
+    say "replay: $CASES side by side (the runner windows serial, the cone windows on $NPW ranks each)"
+    for c in $CASES; do
+        [ -d "$O/$c/system" ] || fail "no window case $c (stage windows)"
+        ( cd "$O/$c" || exit 1; t0=$(date +%s)
+          if [ -d processor0 ]; then mpi "$NPW" pimpleFoamPrecise -parallel > log.replay 2>&1; else pimpleFoamPrecise > log.replay 2>&1; fi
+          echo "rc $? $(( $(date +%s) - t0 )) s" > RC ) &
+    done
+    wait
+    bad=0
+    for c in $CASES; do
+        L=$O/$c/log.replay
+        if grep -q '^End' "$L"; then say "replay $c: $(cat "$O/$c/RC"), $(grep -a -c '^ExecutionTime' "$L") steps"
+        else say "replay $c FAILED: $(cat "$O/$c/RC")"; fat "$L"; bad=1; fi
+    done
+    for r in c i; do ( cd "$O/co-$r" && resimCorotCase -toAbsolute > log.toAbsolute 2>&1 ) || say "co-$r: resimCorotCase -toAbsolute failed"; done
+    for c in dt-c dt-i dt-m2; do ( cd "$O/$c" && reconstructPar -fields '(U p phi)' > log.reconstructReplay 2>&1 ) & done; wait
+    [ $bad = 0 ] || fail "a replay did not reach its end" ;;
+
+check)
+    A=$W/check; mkdir -p "$A"; rm -f "$A"/GATES
+    cmp1() {  # cmp1 <case> <gate or -> [compare.py options]
+        local c=$1 g=$2; shift 2; local ga=""; [ "$g" = - ] || ga="--gate $g"
+        python3 -I "$TUT/bin/compare.py" "$B" "$O/$c" "$c" "$A" $ga "$@" > "$A/$c.txt" 2>&1
+        grep -a '^COMPARE .*times\|^GATE\|Error\|Traceback\|^COMPARE .*no ' "$A/$c.txt" | tee -a "$LOG" | grep '^GATE' >> "$A/GATES"
+        [ "$g" = - ] || grep -q "^GATE $c" "$A/$c.txt" || echo "GATE $c FAIL: compare.py stopped ($A/$c.txt)" | tee -a "$LOG" >> "$A/GATES"
+    }
+    cmp1 ch-i 5.5,1.0
+    cmp1 ch-c 5.5,3.0
+    cmp1 dt-i 2.0,7.0
+    cmp1 dt-c -
+    cmp1 co-i 5.5,1.0 --U Uabs --map-from "$O/ch-i"
+    cmp1 co-c 5.5,3.0 --U Uabs --map-from "$O/ch-c"
+    cmp1 dt-m2 2.0,2.5 --ref "$O/dt-i"
+    n=$(grep -c ' PASS' "$A/GATES"); f=$(grep -c ' FAIL' "$A/GATES")
+    if [ "$f" = 0 ] && [ "$n" = 6 ]; then say "ALLRUN PASS: all 6 gates (details in $A)"
+    else say "ALLRUN FAIL: $n of 6 gates passed"; grep ' FAIL' "$A/GATES" | tee -a "$LOG"; exit 2; fi ;;
+
+*) fail "unknown stage $stage (fetch case develop state record windows replay check)" ;;
+esac
+done

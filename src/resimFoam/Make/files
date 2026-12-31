@@ -4,7 +4,13 @@ fvPatchFields/resimTable/resimTableFvPatchFields.C
 fvPatchFields/resimValue/resimValueFvPatchFields.C
 fvPatchFields/resimInletOutlet/resimInletOutletFvPatchFields.C
 fvPatchFields/resimPressure/resimPressureFvPatchScalarField.C
+fvPatchFields/resimUpwindValue/resimUpwindValueFvPatchScalarField.C
+fvPatchFields/resimInternalFace/resimInternalFaceFvPatchScalarField.C
+fvPatchFields/resimInternalFace/resimInternalFaceFvPatchVectorField.C
 extraction/resimExtract/resimExtract.C
 fvOptions/resimBandConstraint/resimBandConstraints.C
+corot/corotFrame.C
+fvPatchFields/corotWallVelocity/corotWallVelocityFvPatchVectorField.C
+finiteVolume/gradSchemes/corotCellLimitedGrad/corotCellLimitedGrads.C
 
 LIB = $(FOAM_USER_LIBBIN)/libresimFoam

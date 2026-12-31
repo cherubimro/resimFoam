@@ -1,0 +1,30 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: mode 3, the internal face -- the window face as the source's internal face (resimInternalFace).
+# The square cylinder (coarse, 115 000 cells): the source records a box window 0.02 -> 0.03 s,
+# resimInit builds the window with the face conditions, pimpleFoamPrecise replays it.  About 6 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init mode3InternalFace
+
+# 1. the source and the store; the store also holds the neighbour tables (nbrU, nbrp, nbrnut,
+#    nbrDistance, nbrPoints: the cell of the source outside every window face), written by
+#    resimExtract 1.2 by default
+ex_source
+
+# 2. the window: -mode3InternalFaceBC writes resimInternalFace on the faces of U and p: the face is
+#    computed as the source's internal face from the window cell and the stored neighbour cell
+ex_window_face resimulation/window -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 -mode3InternalFaceBC
+grep -aq 'resimInternalFace' resimulation/window/$T0/U || fail "U lacks resimInternalFace"
+grep -aq 'resimInternalFace' resimulation/window/$T0/p || fail "p lacks resimInternalFace"
+
+# 3. the replay: pimpleFoamPrecise (it gives the face flux of the pressure equation to the condition)
+ex_replay resimulation/window pimpleFoamPrecise
+assert_grep resimulation/window/log.replay 'resimInternalFace' "the internal-face condition constructed"
+
+# 4. the probes against the source
+ex_compare resimulation/window
+pass "mode 3 internal face: window replayed, probes track the source"

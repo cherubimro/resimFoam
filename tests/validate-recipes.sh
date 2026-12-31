@@ -21,7 +21,7 @@
 # and the mode-2 / mode-3 testcase stores present (run those testcases first):
 #   ( cd tutorials/squareCylinderFace/testcases/mode2-band && COARSE=1 ./Allrun )
 #   ( cd tutorials/squareCylinderFace/testcases/mode3-shell && COARSE=1 ./Allrun )
-#   sh tools/validate-recipes.sh
+#   sh tests/validate-recipes.sh
 #------------------------------------------------------------------------------
 set -u
 

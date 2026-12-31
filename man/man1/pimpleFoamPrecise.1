@@ -1,6 +1,6 @@
 .\" Man page for pimpleFoamPrecise (resimFoam 4D window toolkit)
 .\" Render locally:  man -l man/man1/pimpleFoamPrecise.1
-.TH PIMPLEFOAMPRECISE 1 "July 2026" "resimFoam" "resimFoam Manual"
+.TH PIMPLEFOAMPRECISE 1 "December 2026" "resimFoam" "resimFoam Manual"
 .SH NAME
 pimpleFoamPrecise \- pimpleFoam variant for strict\-0 (bit\-exact) window
 re\-simulation
@@ -25,10 +25,12 @@ implements the G3 cell\-layers\-band dump/replay machinery that makes a window
 re\-simulation reproduce the source trajectory to max |diff| = 0.0 in
 double precision.
 .PP
-Building requires PETSc with MUMPS (set PETSC_DIR/PETSC_ARCH; see
-applications/pimpleFoamPrecise/Make/options for the defaults). The
+Building requires PETSc with MUMPS (set PETSC_DIR and PETSC_ARCH; there is
+no default path; bootstrapPetsc.sh builds a suitable PETSc). The
 top\-level ./Allwmake skips this solver when PETSC_DIR is not set.
-Modes 2 and 3 do not need it.
+It is also the replay solver of the mode\-2 band and, in 1.2, of the
+internal\-face mode 3 and of the co\-rotating window (see WINDOW REPLAY
+KEYS). Mode 3 with variant C or the 1.1 faces runs with stock pimpleFoam.
 .SH OPTIONS
 .TP
 .BI \-case " dir"
@@ -134,6 +136,100 @@ krylovGhostExtract, krylovGhostInject, krylovDIC, krylovDILU,
 krylovGAMG, canonicalAssembly, g3SourceReduced, g3ProbeCell,
 g3ProbeGhost, bitExactGhostOverwrite (default true). The shipped
 strict\-0 recipe sets the krylov*/canonicalAssembly flags to false.
+.SH WINDOW REPLAY KEYS (1.2)
+Keys of a window replay, in the PIMPLE subdictionary of
+.B system/fvSolution
+unless marked controlDict. With
+.B resimLegacy true
+in
+.B system/controlDict
+every key keeps the behaviour of resimFoam 1.1.
+.TP
+.BI bandFlux " legacy|interface|full"
+Mode 2: the flux of the faces of the band cells. Default
+.BR full :
+the pressure part of the flux restored on every face of a band cell;
+.B legacy
+is the 1.1 flux (the default under resimLegacy);
+.B interface
+the milder repair.
+.B fullFlux true
+is the same as
+.BR "bandFlux full" .
+.TP
+.BI bandRAUBound " bool"
+Mode 2: 1/A of the band cells kept within (0, deltaT]. Default true; not
+applied with bandFlux legacy or under resimLegacy.
+.TP
+.BI bandRepinU " bool"
+Mode 2: the band velocity pinned again to the store after the pressure
+correction. Default false.
+.TP
+.BI bandSoftPressure " lambda"
+Mode 2: the band pressure held by a penalty of strength lambda instead of
+the hard pin (rows removed). Default 0, the hard pin of 1.1.
+.TP
+.BI replayDdtCorr " bool"
+Mode 3: ddtCorr in the replay. Default true with the internal\-face rule
+and on a moving (rotating or co\-rotating) window, false for the 1.1 faces
+and variant C on a fixed window; false under resimLegacy.
+.TP
+.BI replayRimDdtCorr " bool"
+Mode 3, with replayDdtCorr: the coupling on the window faces themselves.
+Default true with the internal\-face rule for U, false otherwise.
+.TP
+.BI replayDdtCorrSteps " n"
+Mode 2: ddtCorr in the band replay for the first n steps. Default 0.
+.TP
+.BI replayCorrectPhi " bool"
+The flux correction after the mesh motion. Default false on a rigidly
+moving mode\-3 window; true in mode 2, on a window that holds a sliding
+interface and under resimLegacy.
+.TP
+.BI replayStartNut " IC|validate|auto"
+The turbulent viscosity of the first step. Default auto (validate on an
+internal\-face window with a spatial recipe, IC otherwise); IC under
+resimLegacy.
+.TP
+.BI ddtCorrForm " phi|Uf"
+The form of ddtCorr. Default Uf on a co\-rotating window, phi otherwise.
+.TP
+.BI rimOutflowCorrection " exact|scheme|full"
+Internal\-face rule: the outflow face value. Default exact (the source's
+convection scheme); scheme and full are the earlier approximations.
+.TP
+.BI courantReport " threshold"
+Print the cell with the largest Courant number and its faces whenever the
+threshold is exceeded. Default 0 (off).
+.TP
+.BI "resimTimeSnap " "on|off (controlDict)"
+The time snapped to the written decimal at every write, so that a restart
+equals the continuous run. Default on for the replays of modes 2 and 3,
+off in mode 1 and under resimLegacy.
+.TP
+.BI "resimEndTol " "fraction (controlDict)"
+Tolerance of the table search inside the table, as a fraction of a replay
+step. Default 0.5; 0 under resimLegacy. Past the ends of the table half a
+replay step holds in every mode.
+.TP
+.B resimWindowResolution (controlDict)
+Written by resimInit \-refineLevel / \-coarsenLevel: the window conditions
+accept tables with another number of faces than the patch and map them in
+space. Without it such tables stop the run.
+.TP
+.B constant/corotFrameProperties
+The co\-rotating window (written by resimCorotCase): active, origin, axis,
+omega (a Function1), thetaRef (default: the angle at the start time),
+movingTwin.
+.TP
+.B constant/rotatingFrameProperties
+The relative rotating\-frame path (resimInit \-rotatingFrameBCs): active,
+origin, axis, omega, frameTransformed (default off).
+.TP
+.B constant/boundaryData/ghostOuterMap
+Mode 2: the map of the window's outer faces onto the store's outer\-flux
+table (written by resimOuterMap; the store needs resimExtract
+extractOuterFlux true). The source's flux is then imposed on those faces.
 .SH FACTOR REUSE AND FAILURE HANDLING
 Within one PIMPLE outer iteration the second pressure corrector's
 matrix is bit\-identical to the first (rAU is untouched between the
@@ -269,6 +365,9 @@ The full recipe with the pRefPoint/pRefValue and startTime traps is
 tutorials/squareCylinderFace/resim/mode1\-ghost/strict0\-recipe.md.
 .SH SEE ALSO
 .BR resimInit (1),
-tutorials/squareCylinderFace/Alltest, the repository README.md.
+.BR resimCorotCase (1),
+.BR resimOuterMap (1),
+tutorials/squareCylinderFace/Alltest, tests/Alltest, the repository
+README.md and CHANGELOG.md.
 .SH NOTES
-Built against OpenFOAM v2512; the binary lands in $FOAM_USER_APPBIN.
+Built against OpenFOAM v2606 and v2512; the binary lands in $FOAM_USER_APPBIN.

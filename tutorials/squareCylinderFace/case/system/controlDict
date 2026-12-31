@@ -75,14 +75,17 @@ functions
         );
     }
 
-    // Uncomment below to enable spaceTimeWindow extraction
+    // Uncomment below to enable the resimFoam window extraction (the test
+    // cases use ../windows/extraction-box.dict)
     /*
     extractSubset
     {
-        type            spaceTimeWindowExtract;
-        libs            (spaceTimeWindow);
+        type            resimExtract;
+        libs            (resimFoam);
 
-        // Bounding box for subset region (must be fully internal to domain)
+        // Bounding box of the window.  The window may touch walls (they are
+        // kept as walls of the window); the faces of a cyclic patch it cuts
+        // on one side only are stored as a cut boundary (cutCoupledFaces)
         box             ((0.05 -0.25 0.01) (0.90 0.25 0.38));
 
         outputDir       "../ufr2-02-subset";  // Output case directory

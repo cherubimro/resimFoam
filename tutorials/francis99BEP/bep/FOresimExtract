@@ -1,0 +1,85 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  francis99BEP: the window extraction of the BEP run (included by
+  bep/controlDict.bep).  Two windows are recorded from one source run:
+
+    dtCone         a FIXED window: the box below the runner, clipped by the
+                   draft-tube cone wall (the cone spans z = -0.657 ... -0.128 m,
+                   wall radius 0.177 -> 0.202 m);
+    runnerChannel  a window that ROTATES with the runner: the cellZone
+                   RU_CHANNEL4 (one blade channel).  It is replayed twice: on
+                   the rotating mesh, and on a fixed mesh in the co-rotating
+                   frame (constant/corotFrameProperties).
+
+  Recording: set enabled true in both, timeStart / timeEnd to the recorded
+  interval, purgeWrite 0 and a write interval in controlDict that gives the
+  windows a source state to start from (the run of 2026-11-23: 0.30 -> 0.305,
+  a state every 50 steps), and restart from the developed state.
+
+  The cellZone RU_CHANNEL4 is not part of the published mesh: the extractor
+  adds it from the list of cell labels windows/ru_channel4.txt, copied to
+  constant/ru_channel4.txt of the case (zoneFile).
+  The extractor records a frame at EVERY time step (2e-5 s, about 300 frames
+  per blade passage; 3.4 MB per frame and window): the writeInterval entries
+  below do not thin the frames.
+\*---------------------------------------------------------------------------*/
+
+dtCone
+{
+    type            resimExtract;
+    libs            ( resimFoam );
+    enabled         false;
+
+    box             ( ( -0.21 -0.21 -0.66 ) ( 0.21 0.21 -0.205 ) );
+
+    fields          ( U p k omega );
+    // no initialFields: in a parallel run on a mesh with AMI patches the extractor must not build
+    // the window mesh itself; resimInit takes the start fields from the source state
+    extractGhostCells true;             // the band of mode 2 (3 cell layers)
+    nGhostLayers    3;
+    extractGradients true;              // the v1.1 faces / variant C: gradp ...
+    gradientFields  ( p k omega );
+    extractVectorGradients true;        // ... and gradU
+    vectorGradientFields ( U );
+    // extractNeighbours true;          // default: the neighbour tables of the internal-face mode 3
+    extractRimFlux  true;               // the source's flux on the window faces (resimPressure fluxTarget source)
+
+    outputDir       "store-dtCone";
+    writeFormat     binary;
+    writeControl    timeStep;
+    writeInterval   5;
+
+    timeStart       0.305;
+    timeEnd         0.405;
+}
+
+runnerChannel
+{
+    type            resimExtract;
+    libs            ( resimFoam );
+    enabled         false;
+
+    cellZone        RU_CHANNEL4;
+    zoneFile        "constant/ru_channel4.txt";   // the cells of the zone (labels of the undecomposed mesh)
+    frameAngles     true;               // the rotation angle of every frame (the co-rotating replay)
+
+    fields          ( U p k omega );
+    // no initialFields: in a parallel run on a mesh with AMI patches the extractor must not build
+    // the window mesh itself; resimInit takes the start fields from the source state
+    extractGhostCells true;
+    nGhostLayers    3;
+    extractGradients true;
+    gradientFields  ( p k omega );
+    extractVectorGradients true;
+    vectorGradientFields ( U );
+    extractRimFlux  true;
+
+    outputDir       "store-runnerChannel";
+    writeFormat     binary;
+    writeControl    timeStep;
+    writeInterval   5;
+
+    timeStart       0.305;
+    timeEnd         0.405;
+}
+
+// ************************************************************************* //

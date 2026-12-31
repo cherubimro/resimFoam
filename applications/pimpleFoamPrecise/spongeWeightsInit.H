@@ -72,7 +72,8 @@ if (useGhostCells && pimple.dict().getOrDefault<bool>("ghostSponge", false))
             << exit(FatalError);
     }
     const polyPatch& oifPatch = mesh.boundaryMesh()[oifPatchID];
-    const vectorField& localOifFaceCentres = oifPatch.faceCentres();
+    // (a copy: polyPatch::faceCentres() returns a sub-field by value; a reference to it dangles)
+    const vectorField localOifFaceCentres(oifPatch.faceCentres());
 
     // Parallel: gather all OIF face centres globally so each rank can
     // compute the true minimum distance, not just to its local OIF subset.

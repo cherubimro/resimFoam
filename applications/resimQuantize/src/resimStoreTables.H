@@ -43,8 +43,9 @@ Description
       located by the first occurrence of the byte pattern
       '\n<digits>\n(' (the OpenFOAM list-count line); the <count>*ncomp*8
       bytes that follow the '(' are reinterpreted as little-endian IEEE-754
-      doubles.  This handles binary FoamFile frames, headerless raw bodies,
-      and (blindly, exactly like the Python tools) ascii frames.  Every
+      doubles.  This handles binary FoamFile frames and headerless raw
+      bodies; a frame whose header declares format ascii is refused (since
+      1.2; 1.1 and the Python tools transformed it blindly).  Every
       byte before the payload window and after it is preserved verbatim.
 
     - Safety guards (per file, checked in the reference order): the file
@@ -317,6 +318,32 @@ inline frameFile readFrame(const fileName& file, const label ncomp)
                 << exit(FatalError);
         }
         f.bytes = buf.str();
+    }
+
+    // v1.2: a frame whose FoamFile header declares "format ascii" is refused.  Its text would be read
+    // as raw doubles and the table rewritten as garbage, in silence (the Python reference tools did the
+    // same; the codecs refuse such a store since 1.2 too).  Binary frames and raw headerless bodies are
+    // read exactly as before.
+    {
+        const size_t ff = f.bytes.find("FoamFile");
+        const size_t he = (ff == std::string::npos) ? std::string::npos : f.bytes.find('}', ff);
+        if (he != std::string::npos)
+        {
+            const std::string hdr(f.bytes, ff, he - ff);
+            const size_t fm = hdr.find("format");
+            if (fm != std::string::npos)
+            {
+                const size_t sc = hdr.find(';', fm);
+                const size_t as = hdr.find("ascii", fm);
+                if (as != std::string::npos && as < sc)
+                {
+                    FatalErrorInFunction
+                        << "ABORT: '" << file << "' is an ASCII table (FoamFile format ascii)" << nl
+                        << "The tools rewrite the raw doubles of a binary store; run them on a"
+                        << " store written with writeFormat binary." << exit(FatalError);
+                }
+            }
+        }
     }
 
     const char* p = f.bytes.data();

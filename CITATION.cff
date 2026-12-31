@@ -17,8 +17,8 @@ authors:
     affiliation: "Politehnica University of Timișoara, Romania"
 repository-code: "https://github.com/cherubimro/resimFoam"
 license: GPL-3.0-or-later
-version: "1.0"
-date-released: "2026-08-10"
+version: "1.2"
+date-released: "2026-12-03"   # 1.2 is unreleased: set the date at publication
 keywords:
   - OpenFOAM
   - computational fluid dynamics
@@ -33,7 +33,7 @@ references:
     authors:
       - family-names: "Anton"
         given-names: "Alin-Adrian"
-    title: "Space-Time Window Reconstruction in High-Performance Numeric Simulations: Application for CFD"
+    title: "Space-Time Window Reconstruction in Parallel High Performance Numeric Simulations. Application for CFD"
     institution:
       name: "Universitatea Politehnica Timișoara"
     year: 2011

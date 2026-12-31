@@ -1,0 +1,42 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: an encrypted store.  The source encrypts every table it records with a public key
+# (libsodium sealed box); only the holder of the private key can build the window from it.
+# Needs resimFoam built with libsodium:  export FOAM_USE_SODIUM=1 && ./Allwmake  (libsodium-dev).
+# The square cylinder (coarse), box window 0.02 -> 0.03 s, mode 3 variant C.  About 5 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init encryptedStore
+require_tools resimCryptoTest
+if ! resimCryptoTest > /dev/null 2>&1
+then
+    echo "This example needs resimFoam built with libsodium (export FOAM_USE_SODIUM=1 && ./Allwmake)." >&2
+    exit 2
+fi
+
+# 1. a keypair: the public key goes to the source, the private key stays with the person who replays
+#    (resimCryptoTest -genkey prints both once and writes nothing)
+resimCryptoTest -genkey > log.genkey 2>&1
+PUB=$(sed -n 's/^Public key: *//p' log.genkey); PRIV=$(sed -n 's/^Private key: *//p' log.genkey)
+[ -n "$PUB" ] && [ -n "$PRIV" ] || fail "no keypair (see log.genkey)"
+rm -f log.genkey; echo "$PRIV" > private.key; chmod 600 private.key   # the example keeps it here; keep yours elsewhere
+note "keypair generated (private key in ./private.key, mode 600)"
+
+# 2. the source encrypts: encrypt true and the public key in the resimExtract dictionary
+ex_source "encrypt         true; publicKey \"$PUB\";"
+ENC=$(find extraction/store/constant/boundaryData -name '*.enc' | wc -l)
+[ "$ENC" -gt 0 ] || fail "the store holds no encrypted tables"
+note "store: $ENC encrypted tables (*.enc); $(find extraction/store/constant/boundaryData/oldInternalFaces -maxdepth 2 -name U | wc -l) plain U tables"
+
+# 3. the window: resimInit finds the encrypted store and reads the private key from its input
+#    (it prompts on a terminal); the tables of the window case are written decrypted
+ex_window_face resimulation/window -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 < private.key
+assert_grep resimulation/window/log.resimInit 'ENCRYPTED' "resimInit saw the encrypted store"
+
+# 4. the replay and the probes against the source
+ex_replay resimulation/window pimpleFoam
+ex_compare resimulation/window
+pass "encrypted store: window built with the private key, replayed, probes track the source"

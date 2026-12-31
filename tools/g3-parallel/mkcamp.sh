@@ -8,7 +8,7 @@
 # with OMP width parameterized via $T (default 1).
 # The original rig is read-only input; never mutated.
 set -e
-RIG=/run/media/bu/16f51655-c32f-4840-aca9-e0e94b5bf6de/OpenFoam/openfoam/run/openfoam-spaceTimeWindow-precise/evrika-g3-3L
+RIG=${RIG:?set RIG to the directory of the G3 campaign rig (read-only input)}
 DEST=${1:?usage: mkcamp.sh <dest-dir>}
 mkdir -p "$DEST"
 

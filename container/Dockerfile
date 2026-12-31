@@ -84,9 +84,20 @@ RUN set -e; \
 ENV PETSC_DIR=/opt/petsc \
     PETSC_ARCH=arch-linux-c-opt \
     OMP_NUM_THREADS=1 \
-    OPENBLAS_NUM_THREADS=1
+    OPENBLAS_NUM_THREADS=1 \
+    OMPI_ALLOW_RUN_AS_ROOT=1 \
+    OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
+# The two OMPI_ variables: the image runs as root by default, and Open MPI's
+# mpirun refuses root without them (every parallel run of the tests and the
+# tutorials then stops at once).  Under rootless Podman, root in the container
+# is the calling user; with `docker run --user ...` they are simply unused.
 
-# Source the OpenFOAM environment for every command, then run it.
+# Source the OpenFOAM environment for every command, then run it.  As in the
+# .def's %runscript: OpenFOAM's etc/bashrc PARSES the positional parameters it
+# is sourced with, and here those are the user's command -- sourced with them,
+# the bashrc runs the command once itself and `exec` runs it again.  So stash
+# the arguments, source with an empty "$@", then restore them.  `|| true`: the
+# bashrc is not safe under a caller's set -e.
 ENTRYPOINT ["/bin/bash", "-c", \
-    ". /usr/lib/openfoam/openfoam2606/etc/bashrc; exec \"$@\"", "bash"]
+    "resim_argv=(\"$@\"); set --; . /usr/lib/openfoam/openfoam2606/etc/bashrc || true; exec \"${resim_argv[@]}\"", "bash"]
 CMD ["pimpleFoamPrecise", "-help"]

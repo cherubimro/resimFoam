@@ -13,34 +13,95 @@ compute. Companion paper: *"Minimal boundary-data extraction for re-simulation o
 
 ## Status
 
-**v1.0** — box AND cylinder windows, both reconstruction modes, compile-verified.
-Runtime regression (R1: square-cylinder reference results; R2: swirl-generator
-showcase with a cylindrical window) is scheduled and pending cluster availability;
-until R1 passes, treat this tree as code-complete but not yet certified.
-The rotating-machinery showcase lives in the companion package resimFoamSwirl.
+**1.2** (tag `v1.2`) is the CPU code: 1.1 plus rotating and
+co-rotating windows, the internal-face rule of mode 3, window refinement and
+coarsening, windows bounded by planes or cell lists, three store codecs and
+the repairs listed in `CHANGELOG.md`. Checked from 2026-11-23 to
+2026-12-01):
+
+- it builds on OpenFOAM v2606 and v2512 (17 tools, 3 libraries);
+- under `resimLegacy true` / `resimInit -legacy` it reproduces 1.1 bit for bit;
+- the twelve examples of `tutorials/examples` (one feature each, minutes
+  each; index in `tutorials/README.md`) pass;
+- the tests pass: the testcases of `tutorials/squareCylinderFace/testcases`,
+  the validators of `tests/` (recipes, codecs with the unit tests of the codec
+  core, window tools, the opt-in libraries, encryption) and the test cases
+  `tests/corotWindowRefined` and `tests/multiMotionWindow`; together they reach
+  51.4 % of the lines and 51.2 % of the functions (gcov; measured once with an external setup; the method is not yet part of the repository);
+- the rotor tutorial `francis99BEP` runs end to end with its `Allrun` and passes
+  its six gates;
+- the three tests of `swirlBandAMI` pass on the swirl generator, from the
+  validated case's state (its long campaign with the LDV comparison has not
+  been run with 1.2);
+- 1.1 reads a store written by 1.2; in mode 3 the replay is the 1.1 result
+  only for a store extracted with `resimLegacy true` (`CHANGELOG.md`).
+
+Known limits: the end of `CHANGELOG.md`.
+
+**1.1** is the published version (DOI above).
 
 ## Components
 
 | piece | type | purpose |
 |---|---|---|
-| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-cell-layer band incl. interface flux (band mode); box or cylinder region |
+| `resimExtract` | functionObject | per-step extraction: window cut-surface values + normal gradients (face mode) and/or a 3-cell-layer band incl. interface flux (band mode); region: box, cylinder, cellZone or a list of cells (`zoneFile`), planes (1.2); 1.2 also: kept source patches stored as cut boundaries (`cutPatches`), the neighbour tables of the internal face, optional flux tables |
 | `resimValue` | fvPatchField (all types) | face-mode BC: table value + gradient arm, Catmull-Rom time interpolation, static-field support |
 | `resimPressure` | fvPatchScalarField | face-mode coupled pressure BC |
+| `resimInternalFace` | fvPatchFields (scalar, vector) | 1.2: mode-3 window face acting as the source's internal face (the source's convection scheme on the outflow faces); needs the neighbour tables and `pimpleFoamPrecise` |
+| `resimUpwindValue` | fvPatchScalarField | 1.2: the value of the upwind source cell (meant for k, omega); set by hand, its map `upwindCell` is not written by any tool here |
+| `corotWallVelocity` | fvPatchVectorField | 1.2: moving walls of a co-rotating window (written by `resimCorotCase`) |
 | `resimTable`, `resimInletOutlet` | fvPatchFields | plain table / inlet-outlet variants (used by `resimInit`-generated cases) |
 | `resimBandConstraint` | fvOption (scalar+vector) | band mode: distance-based sponge constraint over the band-cell zone |
 | `resimInit` | application | builds the window (subset) case from the source mesh + store |
 | `resimQuantize` | application | block-float quantization of a stored extraction table, in place |
 | `resimStatic` | application | replace a stored table's frames by their time mean, in place |
 | `resimCompare` | application | strict-0 verdict and statistics comparator for G3 chains |
-| `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver (needs PETSc with MUMPS) |
+| `pimpleFoamPrecise` | application | mode-1 strict-0 congruent solver; also the replay solver of the mode-2 band and, in 1.2, of the internal-face mode 3 and the co-rotating window (needs PETSc; MUMPS for mode 1) |
 | `resimPotential` | application | mode-2 cell-layers-band vector-potential codec (needs PETSc) |
+| `resimCorotCase` | application | 1.2: the co-rotating replay case of a rotating window (static mesh at the start position, the store's vector tables in the start-time basis, `corotWallVelocity`, `corotFrameProperties`); `-toAbsolute` brings the result back to the fixed basis |
+| `resimWindowPhi` | application | 1.2: the source's face flux at the start time into a window case, so that the replay starts with the corrected flux |
+| `resimRotorFrame` | application | 1.2: a store of a rotating window turned into the co-rotating frame |
+| `resimCodec3p`, `resimCodec3n`, `resimCodec2a` | applications | 1.2: store codecs: the mode-3 face table, the mode-3 table with the neighbour-cell tables, and the mode-2 band (on top of the `resimPotential` vector potential) |
+| `resimCoarsenMesh`, `resimRecipeTest`, `resimRimFaceCheck` | applications | 1.2, tests: the group coarsening of `resimInit` on any mesh; the spatial recipe of a refined or coarsened window; the exact outflow face value of the rim against the library scheme |
+| `libresimRigidRotor`, `libresimFastBC` | libraries (optional) | 1.2: a cheaper mesh update for rotor/stator sources; `movingWallVelocityFast` (see their README files) |
+| `resimOuterMap` | application | 1.2 (optional): the map of a mode-2 window's outer faces onto the store's outer-flux table (`resimExtract extractOuterFlux true`) |
 | `resimCryptoTest` | application | round-trip self-test for the optional sodiumCrypto store encryption, and `-genkey` keypair generation (built only with `FOAM_USE_SODIUM=1`) |
-| `tools/` | shell + recipes | g3-parallel helpers, the validated quantization / vector-potential recipes, and the validators `validate-recipes.sh` (codec winners) + `validate-crypto.sh` (encryption) |
+| `tools/` | shell + recipes | g3-parallel helpers and the validated quantization / vector-potential recipes |
+| `tests/` | tests | the validators `validate-recipes.sh` (codec winners), `validate-codecs.sh` (the 1.2 codecs and their unit tests), `validate-window-tools.sh` (resimWindowPhi, resimOuterMap, resimInletOutlet, resimUpwindValue), `validate-rigid-rotor.sh` (libresimRigidRotor, libresimFastBC), `validate-crypto.sh` (encryption); the test cases `corotWindowRefined` (rotating-window tools) and `multiMotionWindow` (rotation detection) |
+| `tutorials/examples/` | examples | one small ready-configured example per feature (see `tutorials/README.md`) |
 
 `resimQuantize` and `resimStatic` are bit-exact replacements for the retired
 Python reference scripts; see `tools/README.md`. The numerical/store pipeline is
-C++/shell (no Python); plotting may use matplotlib or xmgrace (see
+C++/shell; the tests and validators of 1.2 need python3 with numpy, and
+plotting may use matplotlib or xmgrace (see
 `tutorials/squareCylinderFace/validation-12s/`).
+
+### The window's edge (1.2)
+
+A window is bounded by cut surfaces (stored) and, where its edge is a boundary
+of the source, by the source's own patches (kept, nothing stored). One cut
+plane behind a body, a slab between two planes, a box with six cut sides are
+the same thing. `resimInit` classifies every kept patch by its condition and
+takes it over only when the condition needs nothing from outside the window
+(cyclic: both halves inside; mapped, non-local, unknown: refused; with memory:
+only with its state from the source); a refused patch can be stored as a cut
+boundary (`cutPatches`). See `CHANGELOG.md`, "The window's edge", and
+`tutorials/squareCylinderFace/testcases/plane-windows`.
+
+### Windows that turn with a rotor (1.2)
+
+A window inside a rotating zone can be replayed on a mesh that rotates
+(`resimInit` prepares it) or, without mesh motion, in the basis that turns
+with the window (`resimCorotCase -from <rotating window case> -to <new
+case>`, then `pimpleFoamPrecise`). Both work with the mode-3 rule that is the
+default of 1.2 (variant C on the 1.1 window faces) and with a window refined
+or coarsened by `resimInit -refineLevel / -coarsenLevel`: the conditions map
+the store through a surface recipe after turning the store's points to the
+window position (`spatialRecipe auto | box | surface`). A fixed window keeps
+the 1.1 mapping. Smoke test of these tools on a 3072-cell mesh:
+`tests/corotWindowRefined` (a test case, not a tutorial: the rotor tutorial
+is `tutorials/francis99BEP`). All keys and the
+defaults that changed against 1.1: `CHANGELOG.md`.
 
 ## Build
 
@@ -55,7 +116,10 @@ preconditions first — compilers, the OpenFOAM environment, and, when
 reports what is missing instead of letting the compiler fail obscurely later.
 
 Without `PETSC_DIR` it builds everything except `pimpleFoamPrecise` and
-`resimPotential`, and says so. That is enough for modes 1-functional/2/3.
+`resimPotential`, and says so. That is enough for mode 1-functional and for
+mode 3 with variant C or the 1.1 faces, replayed with stock `pimpleFoam`. The
+mode-2 band replay, the internal-face mode 3 and the co-rotating window need
+`pimpleFoamPrecise`, hence PETSc.
 
 Solver linkage (recommended): add `-lresimFoam` (+ `-L$(FOAM_USER_LIBBIN)`) to your
 solver's `Make/options` and rebuild — this loads the library on every MPI rank at
@@ -94,9 +158,9 @@ are the re-simulation initial conditions and the interior ground truth.
 ## Provenance and robustness
 
 This tree is a clean import of the *validated* subset of a research codebase
-(space-time window studies on a square-cylinder LES at Re=22000, validated against
+(space-time window studies on a square-cylinder LES at Re=21400, validated against
 Lyn 1995 LDV and Trias 2015 DNS; face mode to 22.2×/142× interior compression,
-band mode to 24.2×/48.4×). Hard-won parallel/AMI robustness rules are baked in —
+band mode to 24×/48×). Hard-won parallel/AMI robustness rules are baked in —
 notably: initial-field extraction never constructs a live submesh as a side effect
 (on AMI-bearing meshes that corrupts cyclicAMI state and crashes later boundary
 evaluations); master-gathers use `globalIndex`; processor-cyclic patches are
@@ -117,17 +181,24 @@ curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
 sudo apt install openfoam2606-dev            # -dev = wmake toolchain included
 source /usr/lib/openfoam/openfoam2606/etc/bashrc
 
-# 2) clone + build (no PETSc needed unless you want mode-1 strict-0)
-git clone --branch main-total https://github.com/cherubimro/resimFoam.git
+# 2) clone + build (PETSc only for pimpleFoamPrecise: see "Build" above)
+git clone --branch v1.2 https://github.com/cherubimro/resimFoam.git   # release 1.2
 cd resimFoam && ./Allwmake
 
 # 3) run the one-command functional test (~10-20 min, serial)
 cd tutorials/squareCylinderFace && ./Alltest
+
+# 4) or one feature at a time (1.2): an example, minutes each (tutorials/README.md)
+cd ../examples/mode3InternalFace && ./Allrun
+
+# 5) every test and validator (1.2), from the repository root (tests/README.md)
+tests/Alltest -full
 ```
 
-**Take `main-updated`, not `main`.** The statistical validation campaign
+The statistical validation campaign
 (`tutorials/squareCylinderFace/validation-12s/`) and the reference-data helper
-live only on `main-updated`; `main` carries the functional testcases alone.
+are part of this branch. For 1.1, take the published archive (DOI above) or
+the branch `main-total`.
 
 ## Reproducing the validation, stage by stage
 
@@ -163,8 +234,10 @@ TEND=0.001 ./Allrun        # 10 steps at production dx=0.001 -- verdict in ~1 h
 cd ../../reference-data && ./fetch-reference-data.sh
 ```
 
-Mode 2 and mode 3 need no PETSc. Only mode-1 strict-0 does, because its
-congruent pair is solved with exact MUMPS direct solves.
+Mode 3 with variant C or the 1.1 faces needs no PETSc. The mode-2 band
+replay, the internal-face mode 3 and the co-rotating window run with
+`pimpleFoamPrecise`, which needs PETSc; MUMPS only for mode-1 strict-0, because
+its congruent pair is solved with exact MUMPS direct solves.
 
 `TEND` shortens the strict-0 *window* without touching the mesh, which is sound
 because bit-exactness is a congruence property and the gate already compares
@@ -226,8 +299,10 @@ Mode-1 strict-0 additionally needs PETSc — see the PETSc section above.
 
 Two routes:
 
-* `container/` — Apptainer image, **built and validated** (mode-1 strict-0
-  passes inside it at OMP=1 and OMP=4). Freezes the whole stack into one `.sif`;
+* `container/` — Apptainer recipe. For 1.1 the image was **built and
+  validated** (mode-1 strict-0 passes inside it at OMP=1 and OMP=4). For 1.2
+  the recipe's sections were run natively and pass `tests/Alltest -full`; the
+  1.2 `.sif` itself has not been built yet (`container/README.md`). Freezes the whole stack into one `.sif`;
   strict-0 replay is single-process, so it needs no host-MPI binding.
 * `spack/` — Spack environment for **PETSc** (build C: sequential MUMPS,
   pthreads OpenBLAS). The PETSc spec is verified to concretize; OpenFOAM v2606
@@ -248,8 +323,8 @@ appears, if you publish please consider citing the references below alongside
 the repository URL and the archived release
 (DOI: [10.5281/zenodo.21880125](https://doi.org/10.5281/zenodo.21880125)):
 
-* A.-A. Anton, *Space-Time Window Reconstruction in High-Performance Numeric
-  Simulations: Application for CFD*. PhD thesis, Universitatea Politehnica
+* A.-A. Anton, *Space-Time Window Reconstruction in Parallel High Performance
+  Numeric Simulations. Application for CFD*. PhD thesis, Universitatea Politehnica
   Timișoara, Editura Politehnica, Timișoara, Romania, November 2011.
   <https://dspace.upt.ro/jspui/handle/123456789/643>
 * A.-A. Anton, "A Method for Submodelling Inside Transient Flows", *2011 13th
@@ -272,7 +347,7 @@ licensed CC BY-SA 4.0. OPENFOAM® is a registered trademark of OpenCFD Limited;
 this offering is not approved or endorsed by OpenCFD Limited.
 
 This work is based on the PhD thesis *Space-Time Window Reconstruction in
-High-Performance Numeric Simulations: Application for CFD*, where the ideas
+Parallel High Performance Numeric Simulations. Application for CFD*, where the ideas
 were first demonstrated and explored. Life depends on water, and modern life
 depends on moving it — computational fluid dynamics is the science that makes
 that movement efficient, safe, and possible at scale. Made with ❤️ at

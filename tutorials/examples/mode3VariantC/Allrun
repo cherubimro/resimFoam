@@ -1,0 +1,29 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: mode 3, variant C -- the default rule of resimFoam 1.2 on the window faces.
+# The square cylinder (coarse, 115 000 cells): the source records a box window 0.02 -> 0.03 s,
+# resimInit builds the window with the face conditions, pimpleFoam replays it.  About 5 minutes.
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init mode3VariantC
+
+# 1. the source and the store (U, p, nut on the window faces, gradU and gradp: resimExtract in
+#    ../../squareCylinderFace/windows/controlDict.Alltest)
+ex_source
+
+# 2. the window: -mode3BC writes resimValue (U) and resimPressure (p) on the faces; without
+#    -legacy and -mode3InternalFaceBC that is variant C: on an outflow face the velocity comes from
+#    the window cell (outflowMemory false), on an inflow face from the store
+ex_window_face resimulation/window -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04
+grep -aq 'outflowMemory   false' resimulation/window/$T0/U || fail "U is not variant C (outflowMemory false)"
+
+# 3. the replay with the stock solver
+ex_replay resimulation/window pimpleFoam
+assert_grep resimulation/window/log.replay 'outflow faces without memory (variant C' "variant C active"
+
+# 4. the probes against the source
+ex_compare resimulation/window
+pass "mode 3 variant C: window replayed, probes track the source"

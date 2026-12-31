@@ -51,14 +51,34 @@ Usage
         -preciseBC          Use HbyA-based velocity BC and coupledPressure for p.
                             Requires pimpleFoamPrecise extraction with fields (HbyA p)
                             and extractGradients enabled.
-        -mode3BC            Write the production mode-3 rim BCs directly on
-                            oldInternalFaces: U gets resimValue (advective,
-                            non-reflecting, gradU reference gradient), p gets
-                            resimPressure (Robin, fluxMagnitude blending with
-                            gradp). All other fields keep default behaviour.
-                            Requires -lInf; the store must contain gradU and
-                            gradp tables (extractVectorGradients (U) and
-                            extractGradients (p) at extraction time).
+        -mode3BC            Write the mode-3 rim BCs directly on
+                            oldInternalFaces.  v1.2 default, VARIANT C: the
+                            v1.1 entries -- U resimValue (advective, gradU
+                            reference gradient), p resimPressure (Robin,
+                            fluxMagnitude blending with gradp), the other
+                            fields as v1.1 -- with the velocity's outflow
+                            faces WITHOUT memory (outflowMemory false) and the
+                            patch values of the store's frame at (or first
+                            after) the start time.  Requires -lInf; the store
+                            must contain gradU and gradp tables
+                            (extractVectorGradients (U) and extractGradients
+                            (p) at extraction time).
+        -mode3InternalFaceBC  With -mode3BC: the source's INTERNAL face
+                            (resimInternalFace for U, p, k, omega; nut
+                            calculated for k-omega stores).  Needs the store's
+                            neighbour tables (extractNeighbours, the default
+                            of the v1.2 extractor); -lInf is not used.
+        -mode3AdvectiveBC   With -mode3BC: the advective entries of the
+                            development line (the v1.1 outflow rule with
+                            memory, k / omega resimValue, nut calculated for
+                            k-omega stores, start values from the store).
+        -mode3LegacyBC      With -mode3BC: the resimFoam v1.1 entries exactly
+                            (placeholder patch values U (0 0 0), p 0, the
+                            v1.1 outflow rule).
+        -legacy             resimFoam v1.1 exactly: with -mode3BC the same as
+                            -mode3LegacyBC; the v1.1 behaviour of resimInit
+                            itself (see the option's help); controlDict
+                            resimLegacy true in the window case.
         -lInf <scalar>      Relaxation length scale for the mode-3 resimValue
                             U BC. REQUIRED with -mode3BC, no default (the BC
                             class refuses to construct without it). Physics:
@@ -78,7 +98,9 @@ Usage
 #include "Time.H"
 #include "fvMesh.H"
 #include "fvMeshSubset.H"
+#include "cyclicAMIPolyPatch.H"
 #include "IOdictionary.H"
+#include "localIOdictionary.H"
 #include "IFstream.H"
 #include "IStringStream.H"
 #include "OFstream.H"
@@ -92,16 +114,31 @@ Usage
 #include "SortableList.H"
 #include "boundBox.H"
 #include "extractionRegion.H"
+#include "resimPatchGuard.H"
 #include "sodiumCrypto.H"
 #include "multiDirRefinement.H"
 #include "cellShape.H"
 #include "cellModel.H"
 #include "polyMesh.H"
 #include "wallPolyPatch.H"
+#include "quaternion.H"
+#include "septernion.H"
+#include "transformField.H"
+#include "Function1.H"
+#include "bitSet.H"
 #include <fstream>
 #include <sstream>
 #include <iomanip>
+#include <cstring>
+#include <cctype>
+#include <iterator>
+#include <algorithm>
+#include <vector>
+#include <functional>
+#include "solidBodyMotionFunction.H"
 #include "resimMetadataString.H"
+#include "pointIOField.H"
+#include "resimGroupCoarsen.H"   // brief 4: coarsening of a window of any shape
 
 using namespace Foam;
 
@@ -119,6 +156,68 @@ void copyFile(const fileName& src, const fileName& dst)
         WarningInFunction
             << "Source file not found: " << src << endl;
     }
+}
+
+// Mode-3 initial patch values (resimFoam fix, Francis-99 stage 36, 2026-10-20):
+// one face table of the store (a Field file as resimExtract writes it, binary
+// or ascii); false if absent or not of n entries (spatially interpolated store)
+bool readFaceTable(const fileName& f, const label n, const int nc, std::vector<double>& out)
+{
+    std::ifstream is(f.c_str(), std::ios::binary);
+    if (!is.good()) return false;
+    const std::string d((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+    const std::size_t fo = d.find("FoamFile");
+    if (fo == std::string::npos) return false;
+    const std::size_t hdr = d.find('}', fo) + 1;
+    const bool binary = d.substr(0, hdr).find("binary") != std::string::npos;
+    std::size_t i = hdr;
+    while (i < d.size() && !std::isdigit(static_cast<unsigned char>(d[i]))) ++i;
+    std::size_t j = i;
+    while (j < d.size() && std::isdigit(static_cast<unsigned char>(d[j]))) ++j;
+    if (j == i) return false;
+    const long long cnt = std::stoll(d.substr(i, j - i));
+    const std::size_t k = d.find('(', j);
+    if (cnt != n || k == std::string::npos) return false;
+    out.resize(std::size_t(n)*nc);
+    if (binary)
+    {
+        if (k + 1 + out.size()*sizeof(double) > d.size()) return false;
+        std::memcpy(out.data(), d.data() + k + 1, out.size()*sizeof(double));
+    }
+    else
+    {
+        std::string body = d.substr(k + 1);
+        for (char& c : body) if (c == '(' || c == ')') c = ' ';
+        std::istringstream ss(body);
+        for (std::size_t a = 0; a < out.size(); ++a) if (!(ss >> out[a])) return false;
+    }
+    return true;
+}
+
+// the "value" entry text of a patch: nonuniform List<scalar|vector> in the
+// format of the field file it goes into
+std::string nonuniformEntry(const std::vector<double>& v, const int nc, const bool binary)
+{
+    const std::size_t n = v.size()/nc;
+    std::ostringstream os;
+    os << "nonuniform List<" << (nc == 3 ? "vector" : "scalar") << "> " << n;
+    if (binary && sizeof(scalar) == sizeof(double))
+    {
+        os << '(';
+        os.write(reinterpret_cast<const char*>(v.data()), std::streamsize(v.size()*sizeof(double)));
+        os << ')';
+    }
+    else
+    {
+        os << "\n(\n" << std::setprecision(17);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (nc == 3) os << '(' << v[3*i] << ' ' << v[3*i + 1] << ' ' << v[3*i + 2] << ")\n";
+            else os << v[i] << '\n';
+        }
+        os << ')';
+    }
+    return os.str();
 }
 
 void copyDirectory(const fileName& src, const fileName& dst)
@@ -262,7 +361,9 @@ void writeControlDict
     const dictionary& metadata,
     const dictionary& sourceControlDict,
     const word& startTimeName,
-    const word& endTimeName
+    const word& endTimeName,
+    const bool legacy = false,
+    const word& resolution = word::null
 )
 {
     fileName controlDictPath = targetDir / "system" / "controlDict";
@@ -322,9 +423,41 @@ void writeControlDict
     os.writeEntry("deltaT", deltaT);
     os << nl;
 
-    // Write control - mirror source settings for writeInterval
+    // Write control - mirror source settings for writeInterval.
+    // The window always writes by time steps.  The source's writeInterval is a
+    // number of steps only with writeControl timeStep; with runTime,
+    // adjustable or adjustableRunTime it is a time in seconds (francis99BEP:
+    // 0.02) and is converted to steps of the store's deltaT.  Before the repair of
+    // 2026-11-27 it was read as an integer whatever the writeControl, and
+    // resimInit stopped on such a source (for a source that writes by time
+    // steps nothing changes).  Other controls (clockTime, cpuTime, ...): 1.
     os.writeEntry("writeControl", word("timeStep"));
-    label writeInterval = sourceControlDict.getOrDefault<label>("writeInterval", 1);
+    label writeInterval = 1;
+    {
+        const word srcWriteControl
+        (
+            sourceControlDict.getOrDefault<word>("writeControl", "timeStep")
+        );
+        const scalar srcWriteInterval =
+            sourceControlDict.getOrDefault<scalar>("writeInterval", 1);
+        if (srcWriteControl == "timeStep")
+        {
+            writeInterval = label(srcWriteInterval + 0.5);
+        }
+        else if
+        (
+            srcWriteControl == "runTime"
+         || srcWriteControl == "adjustable"
+         || srcWriteControl == "adjustableRunTime"
+        )
+        {
+            writeInterval = label(srcWriteInterval/deltaT + 0.5);
+        }
+        if (writeInterval < 1)
+        {
+            writeInterval = 1;
+        }
+    }
     os.writeEntry("writeInterval", writeInterval);
     os << nl;
 
@@ -365,6 +498,27 @@ void writeControlDict
         << "(" << nl
         << "    resimFoam" << nl
         << ");" << nl;
+
+    // v1.2: a window made finer or coarser than the source says so;
+    // the window conditions accept tables of another size than the patch
+    // only with this entry (resimFaceRecipe.H)
+    if (!resolution.empty())
+    {
+        os  << nl
+            << "// resimInit -refineLevel / -coarsenLevel: the window faces are not the" << nl
+            << "// store's faces; the window conditions map the store's tables in space" << nl;
+        os.writeEntry("resimWindowResolution", resolution);
+    }
+
+    // resimInit -legacy: the window replays as resimFoam v1.1 (resimLegacy.H)
+    if (legacy)
+    {
+        os  << nl
+            << "// resimInit -legacy: the resimFoam v1.1 behaviour of the window" << nl
+            << "// conditions and of pimpleFoamPrecise (every repair that changes" << nl
+            << "// numbers off)" << nl;
+        os.writeEntry("resimLegacy", true);
+    }
 
     Info<< "    Created: system/controlDict" << nl
         << "        solver = " << solver << nl
@@ -742,12 +896,13 @@ int main(int argc, char *argv[])
         "resimExtract store.  Creates the subset mesh and writes the boundary\n"
         "conditions on the window edge (the oldInternalFaces patch) that replay\n"
         "the stored source fields, so pimpleFoamPrecise can re-solve the window\n"
-        "against the full-domain source.  The window region (box or cylinder)\n"
-        "is read back from the store's extraction metadata.\n"
+        "against the full-domain source.  The window region (box, cylinder,\n"
+        "planes, cellZone or zoneFile) is read back from the store's metadata.\n"
         "\n"
         "Boundary-condition mode (pick one):\n"
-        "  -mode3BC        U -> resimValue (advective non-reflecting, gradU\n"
-        "                  reference gradient), p -> resimPressure (Robin);\n"
+        "  -mode3BC        U -> resimValue (outflow rule: variant C by default,\n"
+        "                  the 1.1 rule under -legacy; -mode3InternalFaceBC for\n"
+        "                  the internal-face rule), p -> resimPressure (Robin);\n"
         "                  requires -lInf\n"
         "  -inletOutletBC  U -> resimInletOutlet (flux-based), scalars zeroGradient\n"
         "  -preciseBC      HbyA-based U BC + resimPressure for p\n"
@@ -815,11 +970,73 @@ int main(int argc, char *argv[])
 
     argList::addBoolOption
     (
+        "startTimePoints",
+        "Rebuild the subset on the source's points of the window START TIME "
+        "(<start>/polyMesh/points), for a store written on those points "
+        "(a moving-mesh source may hold a deformed stator there, e.g. the "
+        "Francis-99 guide vanes); by default the subset stands on "
+        "constant/polyMesh/points"
+    );
+
+    argList::addBoolOption
+    (
+        "noStartTimePoints",
+        "Never apply the source's start-time points (the points0 + theta_sel "
+        "path: the zero-time points turned by the angle at the start)"
+    );
+
+    argList::addBoolOption
+    (
         "mode3BC",
-        "Write the production mode-3 rim BCs directly on oldInternalFaces: "
-        "U -> resimValue (advective non-reflecting, gradU reference gradient), "
-        "p -> resimPressure (Robin, fluxMagnitude blending with gradp). "
-        "Requires -lInf. The store must contain gradU and gradp tables."
+        "Write the mode-3 rim BCs directly on oldInternalFaces. v1.2 default, "
+        "VARIANT C: the resimFoam v1.1 entries (U resimValue with the gradU reference "
+        "gradient and lInf, p resimPressure with the fluxMagnitude blend and gradp, "
+        "the other fields as v1.1) with the velocity's outflow faces WITHOUT memory "
+        "(outflowMemory false) and the patch values from the store frame at (or first "
+        "after) the start time. Requires -lInf and the gradU / gradp tables. "
+        "-mode3InternalFaceBC: the source's internal face (needs the neighbour tables). "
+        "-mode3AdvectiveBC: the development line's advective entries. "
+        "-mode3LegacyBC / -legacy: the resimFoam v1.1 entries exactly."
+    );
+
+    argList::addBoolOption
+    (
+        "mode3InternalFaceBC",
+        "With -mode3BC: the source's INTERNAL face for U (resimInternalFace, second-order "
+        "convection), p (resimInternalFace) and k / omega (resimInternalFace), nut "
+        "calculated for k-omega stores, the patch values from the store frame at (or first "
+        "after) the start time; the neighbour data from the store's nbr tables "
+        "(resimExtract extractNeighbours) or the band frames through "
+        "oldInternalFaces/upwindCell + bandDistance (maps that no tool of this "
+        "repository writes). -lInf is not used."
+    );
+
+    argList::addBoolOption
+    (
+        "mode3AdvectiveBC",
+        "With -mode3BC: the advective entries of the development line: "
+        "as the default, but the velocity's outflow faces WITH memory (outflowMemory true, "
+        "the v1.1 rule), k / omega resimValue (the swirlBandAMI template) and nut "
+        "calculated for k-omega stores. Requires -lInf and the gradU / gradp tables."
+    );
+
+    argList::addBoolOption
+    (
+        "mode3LegacyBC",
+        "With -mode3BC: the resimFoam v1.1 rim entries exactly (k / omega 'resim' tables "
+        "with value uniform 0, nut as v1.1, placeholder patch values U (0 0 0) / p 0, "
+        "the v1.1 outflow rule with memory)"
+    );
+
+    argList::addBoolOption
+    (
+        "legacy",
+        "Reproduce resimFoam v1.1 exactly: with -mode3BC the same as -mode3LegacyBC; the "
+        "source's start directory matched by name only (no defect-11 fix); zeroGradient "
+        "on the walls of a mode-2 window (no defect-10 fix); -coarsenLevel with the v1.1 "
+        "grouping by cell label and the default write precision; and controlDict "
+        "resimLegacy true in the window case (the window conditions and pimpleFoamPrecise "
+        "then behave as v1.1). Extraction: controlDict resimLegacy true in the source case."
     );
 
     argList::addOption
@@ -858,6 +1075,20 @@ int main(int argc, char *argv[])
 
     argList::addBoolOption
     (
+        "coarsenGroup",
+        "-coarsenLevel by groups of eight cells around interior points (resimGroupCoarsen) also for a box window; "
+        "a window that is not a filled box always takes this path"
+    );
+
+    argList::addOption
+    (
+        "coarsenMinCos",
+        "scalar",
+        "-coarsenLevel by groups: boundary faces of one patch merge when their normals agree to this cosine (0.9999)"
+    );
+
+    argList::addBoolOption
+    (
         "ghostCells",
         "Include band cells outside extraction boundary. "
         "Band cells are overwritten from extracted data each timestep, "
@@ -870,6 +1101,52 @@ int main(int argc, char *argv[])
         "N",
         "Number of band cell layers (default: from extraction metadata, or 1). "
         "Use 2 for correct turbulence stress gradients at band cells."
+    );
+
+    argList::addOption
+    (
+        "allowPatchTypes",
+        "wordList",
+        "v1.2 safeguards of the physical patches kept in the window: boundary-condition types that "
+        "resimInit does not know and that the user declares LOCAL (they need only the cell beside "
+        "the face), e.g. \"(myInlet)\". Without it an unknown or coded type is refused."
+    );
+
+    argList::addOption
+    (
+        "cutPatches",
+        "wordList",
+        "v1.2: physical patches of the source treated as a CUT boundary of the window (for conditions "
+        "that cannot be kept: mapped, non-local, with memory ...). The source's values on the patch, "
+        "stored per frame by resimExtract cutPatches (...), are replayed like the window faces "
+        "(U resimValue, p resimPressure, other stored fields as tables). Requires -lInf."
+    );
+
+    argList::addOption
+    (
+        "zoneFile",
+        "file",
+        "A cellZone window whose zone is not in the source mesh: the list of"
+        " cell labels of the undecomposed source mesh, one per line"
+        " (resimExtract zoneFile; default: the path written in the store)"
+    );
+    argList::addBoolOption
+    (
+        "rebuildMesh",
+        "v1.2: build the window mesh from the source also when the store holds one (a serial "
+        "extraction): resimInit then has the face map of the kept patches and copies their "
+        "non-uniform values face by face"
+    );
+
+    argList::addOption
+    (
+        "rotatingFrameBCs",
+        "dictFile",
+        "Co-rotating windows: optional dictionary of per-patch U boundary "
+        "conditions for the native initial fields, layout "
+        "rotatingFrameBCs { <patch> { <entries> } }; overrides the "
+        "source-derived defaults. Without this option, "
+        "system/rotatingFrameBCs of the store case is used when present."
     );
 
     argList::noParallel();
@@ -914,12 +1191,66 @@ int main(int argc, char *argv[])
     // Mode-3 BC option: U uses resimValue (gradU-referenced, advective),
     // p uses resimPressure (Robin, fluxMagnitude blending with gradp)
     bool useMode3BC = args.found("mode3BC");
+    // v1.2: -legacy = resimFoam v1.1 exactly (with -mode3BC the same as -mode3LegacyBC)
+    const bool legacyMode = args.found("legacy");
+    fileName regionZoneFile;   // v1.2: the cell list of a cellZone window (resimExtract zoneFile)
+    const bool useMode3LegacyBC =
+        args.found("mode3LegacyBC") || (legacyMode && useMode3BC);
+    // v1.2 (2026-12-19): on a -mode3BC window every store-reading `resim` entry written below interpolates
+    // in time between the store's frames, as the U and p entries of mode 3 already did.  Before, a replay at
+    // a smaller deltaT than the extraction's, or on a rarefied store, stopped at its first step on nut (or k,
+    // omega): "Time step mismatch ... allowTimeInterpolation=false".  At the store's own deltaT each step
+    // still reads its own frame (the half-step search tolerance of resimTable), so those replays do not
+    // change.  Modes 1 and 2 keep the exact-frame entries (the guard of a strict-0 replay); -legacy: the
+    // v1.1 entries, without the two lines.
+    const std::string resimTimeInterpEntry =
+        (useMode3BC && !legacyMode)
+      ? std::string("        allowTimeInterpolation  true;\n        timeInterpolationScheme cubic;\n")
+      : std::string();
+    // v1.2, the three rim rules of -mode3BC:
+    //   default                   variant C: the v1.1 entries, the velocity's outflow faces without memory,
+    //                             the start values of the store's first frame
+    //   -mode3InternalFaceBC      the source's internal face (resimInternalFace; the neighbour tables)
+    //   -mode3LegacyBC / -legacy  the v1.1 entries exactly (placeholders, the outflow rule with memory)
+    // and -mode3AdvectiveBC: the advective entries of the development line (stages 37-50: the v1.1 outflow
+    // rule, k / omega resimValue, nut calculated).  useMode3AdvectiveBC keeps its meaning in the code below:
+    // the resimValue / resimPressure family (everything but the internal face).
+    const bool useMode3InternalBC = useMode3BC && args.found("mode3InternalFaceBC");
+    const bool useMode3StageBC = useMode3BC && args.found("mode3AdvectiveBC");
+    const bool useMode3AdvectiveBC = !useMode3InternalBC;
+    if
+    (
+        (args.found("mode3LegacyBC") || args.found("mode3AdvectiveBC") || args.found("mode3InternalFaceBC"))
+     && !useMode3BC
+    )
+    {
+        FatalErrorInFunction
+            << "-mode3LegacyBC / -mode3AdvectiveBC / -mode3InternalFaceBC are only meaningful together with -mode3BC."
+            << nl << exit(FatalError);
+    }
+    if
+    (
+        (useMode3InternalBC && (useMode3LegacyBC || useMode3StageBC))
+     || (useMode3LegacyBC && useMode3StageBC)
+    )
+    {
+        FatalErrorInFunction
+            << "-mode3InternalFaceBC, -mode3AdvectiveBC and -mode3LegacyBC (or -legacy) exclude each other."
+            << nl << exit(FatalError);
+    }
+    // the velocity's outflow rule written into the resimValue entry of U
+    const bool m3OutflowMemory = useMode3LegacyBC || useMode3StageBC;
 
     // lInf is emitted verbatim (the string as typed on the command line) so
     // the written BC entry is byte-exact; validated as a scalar below.
     std::string mode3LInfStr;
 
-    if (useMode3BC)
+    if (useMode3BC && !useMode3AdvectiveBC)
+    {
+        // stage 52: the internal-face rim has no relaxation length; -lInf is accepted and ignored
+        mode3LInfStr = args.found("lInf") ? std::string(args["lInf"]) : std::string("10");
+    }
+    else if (useMode3BC)
     {
         if (!args.found("lInf"))
         {
@@ -1048,9 +1379,54 @@ int main(int argc, char *argv[])
     // Ghost cell option
     bool useGhostCells = args.found("ghostCells");
 
+    // --- Co-rotating native ICs (2026-09-27): frame state, set where the
+    // store's 'frame' block is parsed (theta0 subset fix) and consumed by
+    // the initial-field extraction and the legacy-BC-rewrite skip below.
+    // With a rotating 'frame' block, -initialFields delivers ICs already
+    // in the co-rotating frame, using the SAME convention as
+    // resimRotorFrame's band transform:
+    //     u_rel = R(-(theta_s - theta0))*U_src - Omega x r.
+    // (Verified against the transformed ghost store of tsg-corot m2: this
+    // convention matches the band at 8.2e-12; the R(-theta_s) convention
+    // of the historical buildICs.py oracle deviates by 0.072 RMS there --
+    // measured 2026-09-27, theta0 = 0.0587674.)
+    bool rotFrameIC = false;
+    bool rotFrameStoreRigid = false;   // frame block in the store, window prepared as a rigidly moving one
+    scalar rotICtheta0 = 0;
+    scalar rotICOmega = 0;              // rad/s (constant-rate reference)
+    vector rotICOrigin(Zero);
+    vector rotICAxis(0, 0, 1);          // normalised
+    autoPtr<Function1<scalar>> rotICOmegaFunc;  // dynamicMeshDict path
+
     // Mesh refinement/coarsening options
     label refineLevel = args.getOrDefault<label>("refineLevel", 0);
     label coarsenLevel = args.getOrDefault<label>("coarsenLevel", 0);
+
+    // brief 4 (2026-11-18): what a rigidly moving window needs besides dynamicMeshDict -- the solid-body motion
+    // entries of the source that move the window (the transformation at the window start, the zone, whether the
+    // zone holds every window cell), any other moving entry, and whether the window stands on the start-time points
+    DynamicList<septernion> rigidT;
+    DynamicList<word> rigidZone;
+    DynamicList<bool> rigidFull;
+    bool rigidOther = false, rigidStartPoints = false, windowMovesFlag = false;
+    // v1.2: the window cells (window numbering before any refinement) of each such entry's zone, for a
+    // FIXED window that holds a whole moving zone (a slab between planes in the stationary parts, the rotor inside)
+    DynamicList<labelList> rigidZoneWinCells;
+    label rigidWinNCells = -1;
+
+    // v1.2 (the default on rotating windows, decision of 2026-10-21): on a window that MOVES the
+    // inflow / outflow decision of the velocity's resimValue is taken by the flux relative to the moving faces, at
+    // both evaluations of a step (relativeFlux + relativeFluxStateAware; pimpleFoamPrecise registers the flux state).
+    // Not with -mode3LegacyBC (resimFoam v1.1 had no such rule).  windowMovesFlag is set when the subset is built.
+    auto m3RelativeFluxEntry = [&]() -> std::string
+    {
+        if (!windowMovesFlag || useMode3LegacyBC) return std::string();
+        return std::string
+        (
+            "        relativeFlux    true;\n"
+            "        relativeFluxStateAware true;\n"
+        );
+    };
 
     // Validate: cannot use both refine and coarsen
     if (refineLevel > 0 && coarsenLevel > 0)
@@ -1094,14 +1470,34 @@ int main(int argc, char *argv[])
             << "        U: resimInletOutlet (flux-based Dirichlet/zeroGradient)" << nl
             << "        All scalar fields (p, nut, k, epsilon, omega, etc.): zeroGradient" << nl;
     }
-    if (useMode3BC)
+    if (useMode3InternalBC)
     {
-        Info<< "    Mode-3 BC mode: enabled" << nl
+        Info<< "    Mode-3 BC mode: enabled (the window faces as the source's internal faces)" << nl
+            << "        U: resimInternalFace (convectionOrder second)" << nl
+            << "        p, k, omega: resimInternalFace; nut calculated (k-omega stores)" << nl
+            << "        (the store's neighbour tables nbr<field> / nbrDistance)" << nl;
+    }
+    else if (useMode3BC)
+    {
+        Info<< "    Mode-3 BC mode: enabled ("
+            << (
+                   useMode3LegacyBC ? "the resimFoam v1.1 entries"
+                 : useMode3StageBC ? "the advective entries of the development line"
+                 : "variant C"
+               )
+            << ")" << nl
             << "        U: resimValue (fieldTableName U, useRefGrad gradU, lInf "
-            << mode3LInfStr.c_str() << ")" << nl
+            << mode3LInfStr.c_str() << ", outflowMemory " << (m3OutflowMemory ? "true" : "false") << ")" << nl
             << "        p: resimPressure (pressureField p, gradientField gradp,"
             << " fluxMagnitude blending)" << nl
-            << "        All other fields: default behaviour" << nl;
+            << "        All other fields: "
+            << (useMode3StageBC ? "k / omega resimValue, nut calculated (k-omega stores)" : "as resimFoam v1.1") << nl
+            << "        Start values on the faces: "
+            << (useMode3LegacyBC ? "the v1.1 placeholders" : "the store's first frame") << nl;
+    }
+    if (legacyMode)
+    {
+        Info<< "    -legacy: resimFoam v1.1 behaviour (resimLegacy true in the window's controlDict)" << nl;
     }
     if (useGhostCells)
     {
@@ -1315,6 +1711,15 @@ int main(int argc, char *argv[])
     fileName metadataPath;
     word oldInternalPatchName;
 
+    // v1.2: the cut surface first -- the groups stored as a cut
+    // boundary (cutCoupledFaces, the cut patches) carry a short metadata
+    // file of their own, which is not the store's
+    if (isFile(boundaryDataDir/"oldInternalFaces"/"extractionMetadata"))
+    {
+        metadataPath = boundaryDataDir/"oldInternalFaces"/"extractionMetadata";
+        oldInternalPatchName = "oldInternalFaces";
+    }
+    else
     for (const fileName& patchDir : patches)
     {
         fileName testPath = boundaryDataDir / patchDir / "extractionMetadata";
@@ -1347,6 +1752,33 @@ int main(int argc, char *argv[])
         << "    adjustTimeStep = " << metadata.get<bool>("adjustTimeStep") << nl
         << "    extractionStartTime = " << metadata.get<scalar>("extractionStartTime") << nl
         << endl;
+
+    // Co-rotating store? Parse the frame header HERE (common to the
+    // serial path, where the subset polyMesh comes ready-made from the
+    // extractor, and the parallel path, where the subset is rebuilt and
+    // the theta0 block below also reads it).  Native co-rotating ICs are
+    // gated on this header (single source of truth).
+    if (const dictionary* fp = metadata.findDict("frame"))
+    {
+        // v1.2: with the face rules of mode 3 (-mode3BC, also
+        // -legacy -mode3BC and -mode3InternalFaceBC) the window of a
+        // rotating store is prepared as a RIGIDLY MOVING window in the
+        // absolute frame (dynamicMeshDict of the source, start-time
+        // points); the native co-rotating initial fields of the plain
+        // resim / ghost paths are not used then.  (Before: the frame block
+        // that resimExtract writes for a window inside a single-solver
+        // rotor made resimInit -mode3BC stop.)
+        rotFrameIC = !useMode3BC;
+        rotFrameStoreRigid = useMode3BC;
+        rotICtheta0 = fp->get<scalar>("theta0");
+        rotICOmega = fp->get<scalar>("omega");
+        rotICOrigin = fp->get<vector>("origin");
+        rotICAxis = normalised(fp->get<vector>("axis"));
+        Info<< "    frame: rotating store (theta0 = " << rotICtheta0
+            << ", omega = " << rotICOmega << ")"
+            << (rotFrameIC ? " -- native co-rotating ICs" : " -- mode-3 face rules: a rigidly moving window in the absolute frame")
+            << endl;
+    }
 
     // Check if boundary data is encrypted
     bool isEncrypted = metadata.getOrDefault<bool>("encrypted", false);
@@ -1513,6 +1945,173 @@ int main(int argc, char *argv[])
             << endl;
     }
 
+    // Cold-start guard (2026-09-26): the source rarely has a snapshot at the
+    // exact usable start (its writeInterval is much coarser than the store's
+    // frame spacing). Formerly the IC extraction below warned
+    // "Cannot find field ... Skipping" for EVERY field and the replay
+    // started from empty fields. If no source snapshot exists at startTime,
+    // advance startTime to the FIRST store frame at which the source case
+    // has one ("first snapshot >= usable") so ICs and boundary data stay
+    // phase-consistent. Numeric matching, tolerance deltaT/4.
+    {
+        const scalar frameDt = metadata.get<scalar>("deltaT");
+
+        DynamicList<scalar> srcSnapTimes;
+        for (const fileName& dir : readDir(sourceCase, fileName::DIRECTORY))
+        {
+            scalar t;
+            if
+            (
+                readScalar(dir, t)
+             && (
+                    isFile(sourceCase/dir/"U")
+                 || isFile(sourceCase/dir/"U.gz")
+                )
+            )
+            {
+                srcSnapTimes.append(t);
+            }
+        }
+
+        auto hasSnap = [&](const scalar t) -> bool
+        {
+            for (const scalar ts : srcSnapTimes)
+            {
+                if (mag(ts - t) < 0.25*frameDt)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (useGhostCells && metadata.findDict("frame"))
+        {
+            // GHOST + rotating frame (2026-09-27): the native co-rotating
+            // ICs (built below) are frame-correct, so starting ON a store
+            // frame that has a source snapshot is valid: ghost data exists
+            // at every frame, and the structural pre-step was only needed
+            // while ICs were absent/raw (the reason the plain ghost
+            // advance was withdrawn).  Deterministically start on the
+            // FIRST frame with a source snapshot -- the validated
+            // tsg-corot m2 flow (IC frame 0.0008).
+            bool advanced = false;
+            if (isDir(extractDir/startTimeName))
+            {
+                // user-provided fields already sit at the structural
+                // pre-step (e.g. analytic null ICs of the rotatingFrameNull
+                // tutorial): honour them, do not advance
+                Info<< "Ghost + rotating frame: fields present at the"
+                    << " pre-step " << startTimeName
+                    << " -- keeping them (no advance)." << nl << endl;
+                advanced = true;
+            }
+            else
+            forAll(timeList, ti)
+            {
+                if (hasSnap(timeList[ti].first()))
+                {
+                    if (mag(timeList[ti].first() - startTime) > 0.25*frameDt)
+                    {
+                        Info<< "Ghost + rotating frame: starting on the"
+                            << " first store frame with a source snapshot: "
+                            << timeList[ti].second() << nl << endl;
+                    }
+                    startTime = timeList[ti].first();
+                    startTimeName = timeList[ti].second();
+                    advanced = true;
+                    break;
+                }
+            }
+            if (!advanced)
+            {
+                Info<< "Ghost + rotating frame: the source has no snapshot"
+                    << " at any store frame; keeping the structural"
+                    << " pre-step startTime " << startTimeName
+                    << " (initial fields will be EMPTY -- write source"
+                    << " checkpoints at frame times to enable native"
+                    << " co-rotating ICs)." << nl << endl;
+            }
+        }
+        else if (!hasSnap(startTime) && useGhostCells)
+        {
+            // GHOST mode, no rotating frame: startTime = minTime - deltaT
+            // is STRUCTURAL (the pre-step before the first ghost frame);
+            // advancing it would make the replay start from resimInit's
+            // raw ICs (caught by the rotatingFrameNull L3 regression
+            // before the frame machinery existed).  Behaviour unchanged
+            // for non-frame stores (bit-compatibility guarantee).
+            Info<< "Ghost mode: no source snapshot at pre-step startTime "
+                << startTimeName
+                << " (expected); build ICs at the first ghost frame"
+                << " externally if needed." << nl << endl;
+        }
+        else if (!hasSnap(startTime) && isFile(extractDir/startTimeName/"U"))
+        {
+            // v1.2: the store itself holds the initial fields at the
+            // usable start (a serial extraction with initialFields writes
+            // them there).  Keep that start: advancing it made the
+            // controlDict start at a later frame while the initial fields
+            // stayed at this one (the window started without fields; the
+            // TSG mode-3 testcase).  Same rule as the rotating-frame branch
+            // above.
+            Info<< "No source snapshot at usable startTime " << startTimeName
+                << ", but the store holds the initial fields there:"
+                << " keeping it." << nl << endl;
+        }
+        else if (!hasSnap(startTime))
+        {
+            // Non-ghost: keep the cubic lookahead buffer (last 2 frames).
+            const label lastUsable = timeList.size()-3;
+
+            bool advanced = false;
+            for (label ti = 0; ti <= lastUsable; ++ti)
+            {
+                if (timeList[ti].first() < startTime - 0.25*frameDt)
+                {
+                    continue;
+                }
+                if (hasSnap(timeList[ti].first()) && legacyMode)
+                {
+                    // -legacy: v1.1 had no advance (the start stayed at the
+                    // usable start and the initial fields were not found)
+                    WarningInFunction
+                        << "-legacy: no source snapshot at usable startTime "
+                        << startTimeName << "; the start stays there, as in"
+                        << " v1.1, and the initial fields will be missing."
+                        << nl << "    Without -legacy the start moves to the"
+                        << " first store frame with a source snapshot: "
+                        << timeList[ti].second() << nl << endl;
+                    advanced = true;
+                    break;
+                }
+                if (hasSnap(timeList[ti].first()))
+                {
+                    Info<< "No source snapshot at usable startTime "
+                        << startTimeName
+                        << "; advancing to first frame with a snapshot: "
+                        << timeList[ti].second() << nl << endl;
+                    startTime = timeList[ti].first();
+                    startTimeName = timeList[ti].second();
+                    advanced = true;
+                    break;
+                }
+            }
+
+            if (!advanced)
+            {
+                WarningInFunction
+                    << "Source case has NO snapshot inside the usable window ["
+                    << startTimeName << ", "
+                    << timeList[lastUsable].second() << "]." << nl
+                    << "    Initial fields will be EMPTY (cold start)." << nl
+                    << "    Either write source checkpoints inside the window"
+                    << " or write the initial fields of the window yourself."
+                    << endl;
+            }
+        }
+    }
+
     // If encrypted, decrypt all boundary data files now
     if (isEncrypted)
     {
@@ -1560,7 +2159,11 @@ int main(int argc, char *argv[])
 
     // 1. Create controlDict
     Info<< "Creating system files..." << endl;
-    writeControlDict(extractDir, metadata, sourceControlDict, startTimeName, endTimeName);
+    writeControlDict
+    (
+        extractDir, metadata, sourceControlDict, startTimeName, endTimeName, legacyMode,
+        refineLevel > 0 ? word("refined") : (coarsenLevel > 0 ? word("coarsened") : word::null)
+    );
 
     // 2. Copy system files
     copyFile(sourceCase / "system" / "fvSchemes", extractDir / "system" / "fvSchemes");
@@ -1685,6 +2288,26 @@ int main(int argc, char *argv[])
     copyFile(sourceCase / "constant" / "RASProperties", extractDir / "constant" / "RASProperties");
     copyFile(sourceCase / "constant" / "LESProperties", extractDir / "constant" / "LESProperties");
 
+    // v1.2: the safeguards of the physical boundary patches the
+    // window keeps (resimPatchGuard.H)
+    resimPatchGuard::guard patchGuard;
+    patchGuard.setLegacy(legacyMode);
+    if (args.found("allowPatchTypes"))
+    {
+        patchGuard.setUserLocal(args.getList<word>("allowPatchTypes"));
+    }
+    if (args.found("cutPatches"))
+    {
+        if (!args.found("lInf"))
+        {
+            FatalErrorInFunction
+                << "-cutPatches needs -lInf (the relaxation length of the velocity condition on the cut patches)"
+                << exit(FatalError);
+        }
+        patchGuard.setCutPatches(args.getList<word>("cutPatches"));
+    }
+    patchGuard.readSource(sourceCase);
+
     // 4. Read or create subset mesh
     // Check if mesh already exists (serial extraction) or needs to be created (parallel extraction)
     fileName meshDir = extractDir / "constant" / "polyMesh";
@@ -1703,6 +2326,26 @@ int main(int argc, char *argv[])
         // Serial extraction with ghost cells: recreate mesh from source
         // to include one extra layer of cells outside extraction boundary
         Info<< nl << "Ghost cells requested - recreating subset mesh from source case..." << endl;
+        needToCreateMesh = true;
+    }
+    else if (rotFrameIC || rotFrameStoreRigid)
+    {
+        // Co-rotating store, serial, no ghost: rebuild the subset from the
+        // source anyway.  The native frame-correct ICs need the source
+        // cellMap, and any extractor-written root-time fields are
+        // ABSOLUTE-frame (written before the transform), i.e. unusable as
+        // co-rotating ICs.  The rebuild is bit-identical to the
+        // extractor's subset (theta_sel fix; measured max|dC| = 0 on
+        // tsg-corot).
+        Info<< nl << "Rotating store - recreating subset mesh from source"
+            << " case (native co-rotating ICs need the source cellMap)..."
+            << endl;
+        needToCreateMesh = true;
+    }
+    else if (args.found("rebuildMesh"))
+    {
+        Info<< nl << "-rebuildMesh - recreating subset mesh from source case"
+            << " (the face map of the kept patches)..." << endl;
         needToCreateMesh = true;
     }
     else if (!isFile(meshDir / "points") || !isFile(meshDir / "faces"))
@@ -1744,11 +2387,34 @@ int main(int argc, char *argv[])
             region.p2 = regionDict.get<vector>("cylinderPoint2");
             region.radius = regionDict.get<scalar>("cylinderRadius");
         }
+        else if (regionType == "planes")
+        {
+            // v1.2: the intersection of half-spaces (resimExtract planes)
+            region.type = extractionRegion::PLANES;
+            region.planePoints = regionDict.get<List<point>>("planePoints");
+            region.planeNormals = regionDict.get<List<vector>>("planeNormals");
+        }
+        else if (regionType == "cellZone")
+        {
+            // a MATERIAL selection by the zone (ported together with the
+            // cellZone grammar of resimExtract): independent of the
+            // orientation, so the rotation theta0 matters only for the
+            // written coordinates
+            region.type = extractionRegion::CELLZONE;
+            region.zoneName = regionDict.get<word>("cellZoneName");
+            // v1.2: the zone given to the extractor as a list of
+            // cells (zoneFile); -zoneFile overrides the path of the store
+            regionZoneFile = regionDict.getOrDefault<fileName>("zoneFile", fileName());
+            if (args.found("zoneFile"))
+            {
+                regionZoneFile = args.get<fileName>("zoneFile");
+            }
+        }
         else
         {
             FatalErrorInFunction
                 << "Unknown regionType '" << regionType << "'" << nl
-                << "Valid types: box, cylinder"
+                << "Valid types: box, cylinder, cellZone, planes"
                 << exit(FatalError);
         }
         region.init();
@@ -1758,10 +2424,14 @@ int main(int argc, char *argv[])
         {
             Info<< " " << region.p1 << " to " << region.p2;
         }
-        else
+        else if (region.type == extractionRegion::CYLINDER)
         {
             Info<< " axis " << region.p1 << " to " << region.p2
                 << " R=" << region.radius;
+        }
+        else if (region.type == extractionRegion::CELLZONE)
+        {
+            Info<< " '" << region.zoneName << "'";
         }
         Info<< endl;
 
@@ -1774,6 +2444,25 @@ int main(int argc, char *argv[])
             false,  // enableFunctionObjects
             false   // enableLibs
         );
+
+        // --- Fix (tsg-corot trap 7): pin the mesh read to the reference
+        // orientation, independent of the source controlDict.
+        //
+        // Time applies the source's own 'startFrom'.  With
+        // 'startFrom latestTime' and moved-mesh checkpoints (rotating
+        // sources write points/ at time levels), fvMesh's findInstance
+        // searches backwards from the CURRENT time and silently loads the
+        // ROTATED points: the rebuilt subset then disagrees with the
+        // extractor's rim (measured on TSG: max misalignment 1.15e-2 m).
+        //
+        // The theta_sel rotation below assumes the theta = 0 reference
+        // (unmoved constant/polyMesh), so force the read there.  Sources
+        // with the mesh only at constant/ are unaffected (identical to the
+        // previously validated 'startTime 0' behaviour); the later
+        // sourceTime.setTime(startTime, ...) for initial-FIELD extraction
+        // is untouched (fields live at time dirs, the mesh geometry is
+        // loaded once, here).
+        sourceTime.setTime(scalar(0), 0);
 
         // Read source mesh
         fvMesh sourceMesh
@@ -1789,6 +2478,272 @@ int main(int argc, char *argv[])
 
         Info<< "    Source mesh has " << sourceMesh.nCells() << " cells" << endl;
 
+        // --- stage 55 (Francis-99 GV_VANELESS): the source points of the
+        // WINDOW START TIME.  A source that writes its mesh at the time levels
+        // may hold, at the start time, more than the rigid rotation of the
+        // runner zone: the Francis-99 PL source keeps its guide-vane region
+        // at a geometry 2-5 mm away from constant/polyMesh/points (the mode-2
+        // vaneless window stood on the base points while the store's data
+        // belong to the moved ones -- the stage 52-54 "vaneless mode-2
+        // failure").  A store whose extractor selected the window and wrote
+        // the subset mesh and cell centres from the mesh AT THE START TIME
+        // needs the rebuilt subset on the same points -- the source's
+        // start-time points -- and then no theta_sel rotation (the runner's
+        // position at the start is in them): -startTimePoints.  Stores of
+        // resimExtract (selection at the first frame) keep the points0 +
+        // theta_sel path, the default; -noStartTimePoints keeps it always.
+        bool startPointsApplied = false;
+        if (!args.found("noStartTimePoints"))
+        {
+            const string extractorSolver =
+                metadata.getOrDefault<string>("solver", string());
+            sourceTime.setTime(startTime, 0);
+            const word ptsInstance = sourceTime.findInstance
+            (
+                polyMesh::meshSubDir, "points", IOobject::READ_IF_PRESENT
+            );
+            sourceTime.setTime(scalar(0), 0);
+            if (ptsInstance != sourceTime.constant())
+            {
+                if (args.found("startTimePoints"))
+                {
+                    pointIOField pts
+                    (
+                        IOobject
+                        (
+                            "points", ptsInstance, polyMesh::meshSubDir,
+                            sourceMesh, IOobject::MUST_READ,
+                            IOobject::NO_WRITE, IOobject::NO_REGISTER
+                        )
+                    );
+                    if (pts.size() != sourceMesh.nPoints())
+                    {
+                        FatalErrorInFunction
+                            << "source points at " << ptsInstance << ": "
+                            << pts.size() << " points, the mesh has "
+                            << sourceMesh.nPoints() << exit(FatalError);
+                    }
+                    scalar dmax = 0; label nMoved = 0;
+                    const pointField& p0 = sourceMesh.points();
+                    forAll(pts, i)
+                    {
+                        const scalar d = mag(pts[i] - p0[i]);
+                        if (d > 1e-12) ++nMoved;
+                        dmax = max(dmax, d);
+                    }
+                    sourceMesh.movePoints(pts);
+                    startPointsApplied = true;
+                    Info<< "    Source points of the start time ("
+                        << ptsInstance << "/polyMesh/points) applied: "
+                        << nMoved << " of " << pts.size()
+                        << " points differ from constant/polyMesh/points"
+                        << " (max " << dmax << " m); the store of '"
+                        << extractorSolver << "' was written on them:"
+                        << " no theta_sel rotation" << endl;
+                }
+                else
+                {
+                    Info<< "    NOTE: the source has points at "
+                        << ptsInstance << " (a moving mesh) but the store"
+                        << " was written by '" << extractorSolver
+                        << "' (selection at the first frame): the points0"
+                        << " + theta_sel path is kept (-startTimePoints"
+                        << " forces the start-time points)" << endl;
+                }
+            }
+        }
+
+        // --- theta0 fix for co-rotating windows (spec: Francis-99/TODO.md,
+        // "Specificatia dictionarelor", point 6) ---------------------------
+        //
+        // constant/polyMesh of a ROTATING source holds the unmoved points
+        // (theta = 0), but the extractor selected its cells and wrote the
+        // subset mesh with the mesh already rotated to theta_sel =
+        // theta(first stored frame).  Rebuilding the subset here from the
+        // unmoved mesh silently produces a band that differs from the
+        // extractor's (measured in tutorials/rotatingFrameNull: 800 vs 662
+        // ghost cells; dataless band rows gave p ~ 1e246).  So: rotate the
+        // source points to theta_sel BEFORE cell selection, reproducing
+        // solidBodyMotionSolver's semantics exactly (zoneMotion point
+        // selection; rotatingMotion transform; quaternion normalises the
+        // axis internally, as in the solver).
+        //
+        // Sources of truth, in order:
+        //   (a) 'frame' block in extractionMetadata (stores written by the
+        //       frame-aware resimExtract): theta0 recorded at selection;
+        //   (b) source constant/dynamicMeshDict (solidBody rotatingMotion):
+        //       theta_sel = integral of omega over [0, t_firstFrame],
+        //       evaluated through the SAME Function1 the source solver used.
+        // Non-rotating sources (no dynamicMeshDict, different motion
+        // function): behaviour unchanged.
+
+        {
+            bool rotDetected = false;
+            scalar thetaSel = 0;
+            vector rotOrigin(Zero);
+            vector rotAxis(0, 0, 1);
+            word motionZoneName;
+            word motionSetName;
+
+            const dictionary* framePtr = metadata.findDict("frame");
+
+            fileName dmdPath = sourceCase / "constant" / "dynamicMeshDict";
+            autoPtr<dictionary> dmdPtr;
+            if (isFile(dmdPath))
+            {
+                IFstream dmdIs(dmdPath);
+                dmdPtr.reset(new dictionary(dmdIs));
+            }
+
+            if (framePtr)
+            {
+                rotDetected = true;
+                rotOrigin = framePtr->get<vector>("origin");
+                rotAxis = framePtr->get<vector>("axis");
+                thetaSel = framePtr->get<scalar>("theta0");
+                framePtr->readIfPresent("cellZone", motionZoneName);
+                // (rotIC* state was already set at metadata load: native
+                // co-rotating ICs are gated on the frame HEADER only --
+                // headerless legacy stores behave bit-identically)
+
+                Info<< "    Rotating source (frame block in metadata): "
+                    << "theta0 = " << thetaSel << " rad" << endl;
+            }
+            else if (dmdPtr)
+            {
+                // optionalSubDict: returns the dict itself when the sub-dict
+                // is absent -> handles both the flat layout
+                // (motionSolver solidBody; solidBodyMotionFunction ...) and
+                // the solidBodyCoeffs { ... } layout.
+                const dictionary& sb =
+                    dmdPtr->optionalSubDict("solidBodyCoeffs");
+
+                word sbmf;
+                if
+                (
+                    sb.readIfPresent("solidBodyMotionFunction", sbmf)
+                 && sbmf == "rotatingMotion"
+                )
+                {
+                    const dictionary& rmc =
+                        sb.optionalSubDict("rotatingMotionCoeffs");
+
+                    rotOrigin = rmc.get<vector>("origin");
+                    rotAxis = rmc.get<vector>("axis");
+
+                    // Same integral as solidBodyMotionFunctions::
+                    // rotatingMotion: angle = omega->integrate(0, t).
+                    autoPtr<Function1<scalar>> omegaFunc
+                    (
+                        Function1<scalar>::New("omega", rmc, &sourceTime)
+                    );
+
+                    if (timeList.empty())
+                    {
+                        FatalErrorInFunction
+                            << "Rotating source detected but no stored"
+                            << " boundaryData frames found to define"
+                            << " theta_sel" << nl
+                            << exit(FatalError);
+                    }
+                    const scalar tFirstFrame = timeList.first().first();
+                    thetaSel = omegaFunc->integrate(0, tFirstFrame);
+                    rotICOmega = omegaFunc->value(tFirstFrame);
+                    rotICOmegaFunc.reset(omegaFunc.release());
+
+                    // zoneMotion-style restriction (cellZone/cellSet),
+                    // either flat or inside solidBodyCoeffs
+                    sb.readIfPresent("cellZone", motionZoneName);
+                    sb.readIfPresent("cellSet", motionSetName);
+                    if (motionZoneName == "none") motionZoneName.clear();
+                    if (motionSetName == "none") motionSetName.clear();
+
+                    rotDetected = true;
+
+                    Info<< "    Rotating source (dynamicMeshDict): "
+                        << "theta_sel = omega.integrate(0, "
+                        << tFirstFrame << ") = " << thetaSel
+                        << " rad" << endl;
+                }
+            }
+
+            if (rotDetected && startPointsApplied)
+            {
+                Info<< "    theta_sel rotation skipped: the start-time"
+                    << " points already hold the runner position of the"
+                    << " store's subset mesh" << endl;
+            }
+            else if (rotDetected)
+            {
+                const quaternion Rq(rotAxis, thetaSel);
+                const septernion TR
+                (
+                    septernion(-rotOrigin)*Rq*septernion(rotOrigin)
+                );
+
+                pointField newPoints(sourceMesh.points());
+
+                if (!motionZoneName.empty() || !motionSetName.empty())
+                {
+                    // zoneMotion semantics: points of all faces of all
+                    // cells in the zone/set
+                    bitSet movePts(sourceMesh.nPoints());
+
+                    if (!motionZoneName.empty())
+                    {
+                        const labelList zoneIDs =
+                            sourceMesh.cellZones().indices(motionZoneName);
+                        if (zoneIDs.empty())
+                        {
+                            FatalErrorInFunction
+                                << "Motion cellZone '" << motionZoneName
+                                << "' not found in source mesh" << nl
+                                << exit(FatalError);
+                        }
+                        for (const label zoneID : zoneIDs)
+                        {
+                            for
+                            (
+                                const label celli
+                              : sourceMesh.cellZones()[zoneID]
+                            )
+                            {
+                                for
+                                (
+                                    const label facei
+                                  : sourceMesh.cells()[celli]
+                                )
+                                {
+                                    movePts.set(sourceMesh.faces()[facei]);
+                                }
+                            }
+                        }
+                    }
+
+                    const labelList movePointIDs(movePts.sortedToc());
+
+                    UIndirectList<point>(newPoints, movePointIDs) =
+                        transformPoints
+                        (
+                            TR,
+                            pointField(newPoints, movePointIDs)
+                        );
+
+                    Info<< "    Rotated " << movePointIDs.size()
+                        << " points (motion zone '" << motionZoneName
+                        << "') to theta_sel" << endl;
+                }
+                else
+                {
+                    newPoints = transformPoints(TR, newPoints);
+                    Info<< "    Rotated all " << newPoints.size()
+                        << " source points to theta_sel" << endl;
+                }
+
+                sourceMesh.movePoints(newPoints);
+            }
+        }
+
         // Find cells where ALL vertices are inside the region
         // This ensures fvMeshSubset produces topologically valid cells
         // (no partial cells at boundaries that cause checkMesh failures)
@@ -1797,29 +2752,92 @@ int main(int argc, char *argv[])
         const faceList& faces = sourceMesh.faces();
         labelList cellsInBox;
 
-        forAll(cells, celli)
+        if (region.type == extractionRegion::CELLZONE)
         {
-            const cell& c = cells[celli];
-            bool allVerticesInside = true;
-
-            // Check all vertices of all faces of this cell
-            for (const label facei : c)
+            const label zoneId =
+                sourceMesh.cellZones().findZoneID(region.zoneName);
+            if (zoneId < 0 && !regionZoneFile.empty())
             {
-                const face& f = faces[facei];
-                for (const label pointi : f)
+                // v1.2 (found by the first run of zoneFile): the
+                // extractor took the window from a list of cell labels of
+                // the undecomposed mesh; the same list here, same order
+                fileName zf(regionZoneFile);
+                zf.expand();
+                if (!zf.isAbsolute())
                 {
-                    if (!region.contains(points[pointi]))
-                    {
-                        allVerticesInside = false;
-                        break;
-                    }
+                    zf = sourceCase/zf;
                 }
-                if (!allVerticesInside) break;
+                std::ifstream zis(zf.c_str());
+                if (!zis.good())
+                {
+                    FatalErrorInFunction
+                        << "cellZone '" << region.zoneName << "' is not in"
+                        << " the source mesh and the zone file " << zf
+                        << " cannot be read (resimInit -zoneFile <file>)"
+                        << exit(FatalError);
+                }
+                DynamicList<label> dl;
+                std::string zline;
+                while (std::getline(zis, zline))
+                {
+                    const auto q = zline.find_first_not_of(" \t\r");
+                    if (q == std::string::npos || zline[q] == '#') continue;
+                    const label celli = label(std::stol(zline.substr(q)));
+                    if (celli < 0 || celli >= sourceMesh.nCells())
+                    {
+                        FatalErrorInFunction
+                            << "zone file " << zf << ": cell label " << celli
+                            << " outside the source mesh ("
+                            << sourceMesh.nCells() << " cells)"
+                            << exit(FatalError);
+                    }
+                    dl.append(celli);
+                }
+                cellsInBox.transfer(dl);
+                Info<< "    cellZone " << region.zoneName << " from the zone file "
+                    << zf << " (" << cellsInBox.size() << " cells)" << endl;
             }
-
-            if (allVerticesInside)
+            else if (zoneId < 0)
             {
-                cellsInBox.append(celli);
+                FatalErrorInFunction
+                    << "cellZone '" << region.zoneName
+                    << "' not found in source mesh. Available: "
+                    << sourceMesh.cellZones().names() << nl
+                    << "    (a window extracted with zoneFile: resimInit"
+                    << " -zoneFile <file>)"
+                    << exit(FatalError);
+            }
+            else
+            {
+                cellsInBox = sourceMesh.cellZones()[zoneId];
+            }
+        }
+        else
+        {
+            forAll(cells, celli)
+            {
+                const cell& c = cells[celli];
+                bool allVerticesInside = true;
+
+                // Check all vertices of all faces of this cell
+                for (const label facei : c)
+                {
+                    const face& f = faces[facei];
+                    for (const label pointi : f)
+                    {
+                        if (!region.contains(points[pointi]))
+                        {
+                            allVerticesInside = false;
+                            break;
+                        }
+                    }
+                    if (!allVerticesInside) break;
+                }
+
+                if (allVerticesInside)
+                {
+                    cellsInBox.append(celli);
+                }
             }
         }
 
@@ -1934,6 +2952,267 @@ int main(int argc, char *argv[])
 
         const fvMesh& subMesh = meshSubset.subMesh();
         const polyMesh& pm = subMesh;
+
+        // v1.2: the kept patches' faces in the source (window patch
+        // face -> face of the source patch of the same name), for the
+        // non-uniform values of their conditions
+        {
+            const labelList& subFaceMap = meshSubset.faceMap();
+            const polyBoundaryMesh& srcBm = sourceMesh.boundaryMesh();
+            forAll(pm.boundaryMesh(), wpi)
+            {
+                const polyPatch& wp = pm.boundaryMesh()[wpi];
+                if (wp.name() == "oldInternalFaces" || wp.empty()) continue;
+                const label spi = srcBm.findPatchID(wp.name());
+                if (spi < 0) continue;
+                labelList m(wp.size());
+                bool inPatch = true;
+                forAll(wp, i)
+                {
+                    m[i] = subFaceMap[wp.start() + i] - srcBm[spi].start();
+                    if (m[i] < 0 || m[i] >= srcBm[spi].size()) inPatch = false;
+                }
+                if (inPatch) patchGuard.setFaceMap(wp.name(), m);
+            }
+        }
+
+        // --- constant/dynamicMeshDict of the window (2026-11-18).  A window MOVES when at least one of its cells
+        // (the ghost band included) lies in a cellZone that a motion entry of the source's dynamicMeshDict moves
+        // (an entry without cellZone moves the whole mesh).  Only then is the source's dynamicMeshDict copied;
+        // a FIXED window gets none, so that it is a static mesh for the replay solvers (a static mesh needs no
+        // mesh motion).  A solid-body entry whose transformation does not change over
+        // the times probed from the window start (start + 0, 1, 10, ... 1e4 time steps, + 1 s, + 10 s) is a null
+        // motion (e.g. linearMotion with zero velocity) and does not move the window.
+        // A motion entry is a dictionary with solidBodyMotionFunction,
+        // or with a (motion)solver other than solidBody; its zone is its own cellZone, else the nearest enclosing
+        // one; under multiSolidBody*Coeffs the zone is the name of the entry.  cellSet entries count as moving.
+        {
+            const fileName srcDmd = sourceCase/"constant"/"dynamicMeshDict";
+            const fileName dstDmd = extractDir/"constant"/"dynamicMeshDict";
+            if (isFile(srcDmd))
+            {
+                IFstream dis(srcDmd);
+                const dictionary dmd(dis);
+                bitSet inWin(sourceMesh.nCells());
+                inWin.set(cellsInBox);
+                label nEntries = 0, nMoving = 0;
+                // v1.2: the motion entries that act on a cellZone with no cell in the window (their
+                // keyword path in the dictionary); they are left out of the window's dynamicMeshDict
+                DynamicList<wordList> deadEntries;
+                std::function<void(const dictionary&, const wordRe&, const bool, const bool, const wordList&)> scan =
+                [&](const dictionary& d, const wordRe& zoneIn, const bool setIn, const bool multiSB, const wordList& path)
+                {
+                    wordRe zone(zoneIn);
+                    bool hasSet = setIn || d.found("cellSet");
+                    if (d.found("cellZone")) zone = d.get<wordRe>("cellZone");
+                    word sv;
+                    if (!d.readIfPresent("motionSolver", sv)) d.readIfPresent("solver", sv);
+                    const bool leaf =
+                        d.found("solidBodyMotionFunction")
+                     || (!sv.empty() && sv != "solidBody" && sv != "multiSolidBodyMotionSolver" && sv != "multiSolidBody");
+                    if (leaf)
+                    {
+                        ++nEntries;
+                        label nHit = 0;
+                        const bool whole = zone.empty() || zone == "none";
+                        if (!whole)
+                        {
+                            for (const label zi : sourceMesh.cellZones().indices(zone))
+                            {
+                                for (const label c : sourceMesh.cellZones()[zi]) if (inWin.test(c)) ++nHit;
+                            }
+                        }
+                        bool moving = whole || hasSet || nHit > 0;
+                        bool nullMotion = false;
+                        if (moving && d.found("solidBodyMotionFunction"))
+                        {
+                            autoPtr<solidBodyMotionFunction> sbf(solidBodyMotionFunction::New(d, sourceTime));
+                            const scalar tKeep = sourceTime.value();
+                            const scalar dts = sourceTime.deltaTValue();
+                            const scalar probes[8] = {0, dts, 10*dts, 100*dts, 1000*dts, 1e4*dts, 1, 10};
+                            septernion ref;
+                            nullMotion = true;
+                            for (int k = 0; k < 8; ++k)
+                            {
+                                sourceTime.setTime(startTime + probes[k], 0);
+                                const septernion Tk(sbf->transformation());
+                                if (k == 0) { ref = Tk; continue; }
+                                if
+                                (
+                                    mag(Tk.t() - ref.t()) > 1e-12 || mag(Tk.r().w() - ref.r().w()) > 1e-13
+                                 || mag(Tk.r().v() - ref.r().v()) > 1e-13
+                                )
+                                {
+                                    nullMotion = false;
+                                }
+                            }
+                            if (!nullMotion)
+                            {
+                                sourceTime.setTime(startTime, 0);
+                                rigidT.push_back(sbf->transformation());
+                                rigidZone.push_back(whole ? word::null : word(zone));
+                                rigidFull.push_back(whole || nHit == cellsInBox.size());
+                                {
+                                    // the window numbering: fvMeshSubset keeps the cells in ascending source order
+                                    labelList sorted(cellsInBox);
+                                    Foam::sort(sorted);
+                                    Map<label> rank(2*sorted.size());
+                                    forAll(sorted, i) rank.insert(sorted[i], i);
+                                    DynamicList<label> zc;
+                                    if (!whole)
+                                    {
+                                        for (const label zi : sourceMesh.cellZones().indices(zone))
+                                        {
+                                            for (const label c : sourceMesh.cellZones()[zi])
+                                            {
+                                                const auto it = rank.cfind(c);
+                                                if (it.good()) zc.append(it.val());
+                                            }
+                                        }
+                                    }
+                                    Foam::sort(zc);
+                                    rigidZoneWinCells.push_back(labelList(zc));
+                                    rigidWinNCells = sorted.size();
+                                }
+                            }
+                            sourceTime.setTime(tKeep, 0);
+                            if (nullMotion) moving = false;
+                        }
+                        if (moving) ++nMoving;
+                        if (!whole && !hasSet && nHit == 0 && path.size()) deadEntries.append(path);
+                        if (moving && !d.found("solidBodyMotionFunction")) rigidOther = true;
+                        Info<< "    dynamicMeshDict motion entry "
+                            << (d.found("solidBodyMotionFunction") ? d.get<word>("solidBodyMotionFunction") : sv)
+                            << ", cellZone " << (whole ? wordRe("(whole mesh)") : zone) << ": " << nHit << " of the "
+                            << cellsInBox.size() << " window cells" << (hasSet ? " (cellSet entry: taken as moving)" : "")
+                            << (nullMotion ? " -- a null motion (the transformation does not change in time)" : "")
+                            << (moving ? " -> the window moves" : "") << endl;
+                        return;
+                    }
+                    for (const entry& e : d)
+                    {
+                        if (!e.isDict()) continue;
+                        const bool multi = e.keyword().starts_with("multiSolidBody");
+                        wordList sub(path);
+                        sub.append(word(e.keyword()));
+                        scan(e.dict(), multiSB ? wordRe(e.keyword()) : zone, hasSet, multi, sub);
+                    }
+                };
+                const word dynType(dmd.getOrDefault<word>("dynamicFvMesh", "staticFvMesh"));
+                if (dynType != "staticFvMesh") scan(dmd, wordRe(), false, false, wordList());
+                if (nMoving > 0)
+                {
+                    // v1.2 (found by the first rotor-channel window of a source with two motion entries,
+                    // dynamicMultiMotionSolverFvMesh: guide vanes + runner): an entry whose cellZone has no cell
+                    // in the window cannot be kept -- the window mesh does not have that zone and the replay
+                    // stopped with "No matching cellZones".  Such entries are left out of the window's
+                    // dictionary; without any, and with -legacy, the source's file is copied as before.
+                    if (deadEntries.size() && !legacyMode)
+                    {
+                        dictionary out(dmd);
+                        for (const wordList& path : deadEntries)
+                        {
+                            dictionary* dp = &out;
+                            for (label i = 0; dp && i < path.size() - 1; ++i) dp = dp->findDict(path[i]);
+                            if (dp && dp->remove(path.last()))
+                            {
+                                Info<< "    dynamicMeshDict of the window: the motion entry " << path.last()
+                                    << " is left out (its cellZone has no cell in the window)" << endl;
+                            }
+                        }
+                        OFstream dos(dstDmd);
+                        dos.precision(17);   // the angular velocity must not lose digits
+                        dos << "FoamFile" << nl << "{" << nl
+                            << "    version     2.0;" << nl << "    format      ascii;" << nl
+                            << "    class       dictionary;" << nl << "    object      dynamicMeshDict;" << nl
+                            << "}" << nl
+                            << "// the source's dynamicMeshDict without the motion entries that do not act on the window"
+                            << nl << nl;
+                        out.write(dos, false);
+                    }
+                    else
+                    {
+                        cp(srcDmd, dstDmd);
+                    }
+                    windowMovesFlag = true;
+                    rigidStartPoints = startPointsApplied;
+                    Info<< "    The window moves (" << nMoving << " of " << nEntries << " motion entries of the source's"
+                        << " dynamicMeshDict act on its cells): dynamicMeshDict copied to the window case" << endl;
+                }
+                else
+                {
+                    Info<< "    The window is fixed (none of the " << nEntries << " motion entries of the source's"
+                        << " dynamicMeshDict acts on its cells): no dynamicMeshDict in the window case (a static mesh)"
+                        << (isFile(dstDmd) ? "; NOTE: a dynamicMeshDict already in the window case is left as it is" : "")
+                        << endl;
+                }
+            }
+        }
+
+        // --- Fix (tsg-corot trap 9): AMI-aware ghost subsetting.
+        //
+        // fvMeshSubset clones the source's boundary patch TYPES.  A
+        // cyclicAMI(/ACMI) patch whose pair does not survive the subset
+        // (window interior to one zone: the coupled side stays outside)
+        // is an orphan — the first geometry/interpolation access tries to
+        // build AMI weights against a missing/empty neighbour and dies.
+        // Convert such orphans to plain 'patch' entries BEFORE any
+        // geometry access or write, with an Info line per conversion
+        // (this reproduces, in memory, the manual cyclicAMI->patch
+        // boundary edit that validated the TSG sector).  AMI pairs whose
+        // BOTH sides survive with faces are left untouched.  Sources
+        // without AMI: no-op.
+        {
+            polyBoundaryMesh& subBm =
+                const_cast<polyBoundaryMesh&>(pm.boundaryMesh());
+
+            // decide first, then replace (neighbour lookups must see the
+            // original types/names consistently)
+            boolList convertPatch(subBm.size(), false);
+            forAll(subBm, patchi)
+            {
+                const polyPatch& pp = subBm[patchi];
+                if (!isA<cyclicAMIPolyPatch>(pp)) continue;
+
+                const auto& cami = refCast<const cyclicAMIPolyPatch>(pp);
+                const label nbrId = subBm.findPatchID(cami.neighbPatchName());
+
+                const bool pairAlive =
+                    pp.size() > 0
+                 && nbrId >= 0
+                 && subBm[nbrId].size() > 0
+                 && isA<cyclicAMIPolyPatch>(subBm[nbrId]);
+
+                if (!pairAlive)
+                {
+                    convertPatch[patchi] = true;
+                }
+            }
+
+            forAll(subBm, patchi)
+            {
+                if (!convertPatch[patchi]) continue;
+
+                const polyPatch& pp = subBm[patchi];
+                Info<< "    AMI-aware subsetting: converting orphaned "
+                    << pp.type() << " patch '" << pp.name() << "' ("
+                    << pp.size() << " faces) to plain patch" << endl;
+
+                subBm.set
+                (
+                    patchi,
+                    new polyPatch
+                    (
+                        pp.name(),
+                        pp.size(),
+                        pp.start(),
+                        patchi,
+                        subBm,
+                        polyPatch::typeName
+                    )
+                );
+            }
+        }
 
         Info<< "    Created subset mesh with " << subMesh.nCells() << " cells" << endl;
 
@@ -2925,6 +4204,128 @@ int main(int argc, char *argv[])
         // Set source time to reconstruction start time (t_1)
         sourceTime.setTime(startTime, 0);
 
+        // --- Co-rotating native ICs: frame transform for this IC time ----
+        // (replaces the earlier buildICs.py / transformICs.py scripts;
+        // their KDTree material mapping is superseded by cellMap, exact by
+        // construction -- the sanity check below keeps the oracle's noisy
+        // failure mode.)
+        tensor rotICR(tensor::I);
+        vectorField rotICEntrain;
+        dictionary rotFrameBCs;
+        if (rotFrameIC)
+        {
+            if (createOutlet || useMode3BC || usePreciseBC || useInletOutletBC)
+            {
+                FatalErrorInFunction
+                    << "Native co-rotating ICs support the plain resim and"
+                    << " ghost paths only; -createOutlet, -mode3BC,"
+                    << " -preciseBC and -inletOutletBC are untested with a"
+                    << " rotating frame." << nl
+                    << exit(FatalError);
+            }
+
+            // theta_s at the IC time, same time origin as resimRotorFrame
+            // (theta(t) = integral_0^t omega)
+            scalar rotICthetaS = 0;
+            vector OmegaVec(Zero);
+            if (rotICOmegaFunc)
+            {
+                rotICthetaS = rotICOmegaFunc->integrate(0, startTime);
+                OmegaVec = rotICOmegaFunc->value(startTime)*rotICAxis;
+            }
+            else
+            {
+                rotICthetaS = rotICOmega*startTime;
+                OmegaVec = rotICOmega*rotICAxis;
+            }
+
+            // Rodrigues R(-(theta_s - theta0)) element by element, in the
+            // exact operation order of resimRotorFrame::Rback (arithmetic
+            // parity with the validated band transform)
+            {
+                const scalar dth = rotICthetaS - rotICtheta0;
+                const scalar c = std::cos(dth);
+                const scalar sn = std::sin(dth);
+                const scalar K[3][3] =
+                {
+                    {0.0, -rotICAxis.z(), rotICAxis.y()},
+                    {rotICAxis.z(), 0.0, -rotICAxis.x()},
+                    {-rotICAxis.y(), rotICAxis.x(), 0.0}
+                };
+                const scalar axc[3] =
+                    {rotICAxis.x(), rotICAxis.y(), rotICAxis.z()};
+                for (int i = 0; i < 3; ++i)
+                {
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        const scalar eye = (i == j) ? 1.0 : 0.0;
+                        rotICR[i*3 + j] =
+                            (c*eye - sn*K[i][j])
+                          + (1.0 - c)*(axc[i]*axc[j]);
+                    }
+                }
+            }
+
+            // entrainment Omega x (x0 - origin) at subset cell centres,
+            // naive componentwise cross (resimRotorFrame::crossF parity)
+            const vectorField& subC = pm.cellCentres();
+            rotICEntrain.setSize(subC.size());
+            forAll(rotICEntrain, i)
+            {
+                const vector r = subC[i] - rotICOrigin;
+                rotICEntrain[i] = vector
+                (
+                    OmegaVec.y()*r.z() - OmegaVec.z()*r.y(),
+                    OmegaVec.z()*r.x() - OmegaVec.x()*r.z(),
+                    OmegaVec.x()*r.y() - OmegaVec.y()*r.x()
+                );
+            }
+
+            // material-mapping sanity (noisy failure, as in the oracle):
+            // both meshes sit at theta_sel, mapped centres must coincide
+            {
+                const labelList& cm = meshSubset.cellMap();
+                const vectorField& srcC = sourceMesh.cellCentres();
+                scalar maxD = 0;
+                forAll(cm, i)
+                {
+                    maxD = max(maxD, mag(subC[i] - srcC[cm[i]]));
+                }
+                Info<< "    Co-rotating ICs: material mapping via cellMap ("
+                    << cm.size() << " cells), max |dC| = " << maxD << endl;
+                if (maxD > 1e-6)
+                {
+                    FatalErrorInFunction
+                        << "Subset/source cell-centre mismatch " << maxD
+                        << " exceeds 1e-6: the subset is not at the"
+                        << " source's theta_sel orientation." << nl
+                        << exit(FatalError);
+                }
+            }
+
+            // optional per-patch U BC overrides
+            fileName bcsFile;
+            args.readIfPresent("rotatingFrameBCs", bcsFile);
+            if (bcsFile.empty() && isFile(cwd()/"system"/"rotatingFrameBCs"))
+            {
+                bcsFile = cwd()/"system"/"rotatingFrameBCs";
+            }
+            if (bcsFile.size())
+            {
+                IFstream bcIs(bcsFile);
+                dictionary d(bcIs);
+                rotFrameBCs = d.optionalSubDict("rotatingFrameBCs");
+                Info<< "    Co-rotating ICs: U BC overrides from "
+                    << bcsFile << " for patches " << rotFrameBCs.toc()
+                    << endl;
+            }
+
+            Info<< "    Co-rotating ICs: theta_s = " << rotICthetaS
+                << ", theta0 = " << rotICtheta0
+                << "; velocities get R(-(theta_s-theta0)) - Omega x r"
+                << endl;
+        }
+
         // Create initial field time directory
         fileName initFieldDir = extractDir / startTimeName;
         mkDir(initFieldDir);
@@ -2968,6 +4369,15 @@ int main(int argc, char *argv[])
 
         for (const fileName& f : firstTimeFiles)
         {
+            // v1.2: "phi" is the rim flux table of resimExtract
+            // extractRimFlux (the source's face flux, for resimPressure
+            // fluxTarget source), not a field of the window: resimInit read
+            // the source's phi as a cell field and stopped (not with -legacy:
+            // resimFoam v1.1 had no such table)
+            if (f == "phi" && !useMode3LegacyBC)
+            {
+                continue;
+            }
             if (f != "points" && f != "extractionMetadata")
             {
                 boundaryDataFields.append(word(f));
@@ -3093,6 +4503,84 @@ int main(int argc, char *argv[])
 
         Info<< "    Fields to extract: " << fieldsToExtract << endl;
 
+        // v1.2: the source state at the window's start time must be
+        // there.  resimFoam v1.1 skipped every field it did not find with a
+        // warning and left the start directory of the window empty or
+        // partial (seen on 2026-11-23: a parallel source whose start time was
+        // not reconstructed); the replay then failed later, far from the
+        // cause.  Refused now when U or p, a field asked for with
+        // -initialFields, or every field is missing; the tables of the
+        // store that are not volume fields of the source (gradients,
+        // neighbour tables) are skipped in silence as before.
+        // -legacy: resimFoam v1.1 (warnings only).
+        {
+            wordList missingFields;
+            label nFound = 0;
+            for (const word& fieldName : fieldsToExtract)
+            {
+                IOobject fIO
+                (
+                    fieldName,
+                    sourceTime.timeName(),
+                    sourceMesh,
+                    IOobject::MUST_READ,
+                    IOobject::NO_WRITE
+                );
+                if
+                (
+                    fIO.typeHeaderOk<volScalarField>(false)
+                    // (a serial extraction wrote the start fields itself)
+                 || isFile(initFieldDir/fieldName)
+                )
+                {
+                    ++nFound;
+                }
+                else if
+                (
+                    hasUserInitialFields || fieldName == "U" || fieldName == "p"
+                )
+                {
+                    missingFields.append(fieldName);
+                }
+            }
+            if (missingFields.size() || (!nFound && fieldsToExtract.size()))
+            {
+                const fileName srcStart(sourceCase/sourceTime.timeName());
+                if (legacyMode)
+                {
+                    WarningInFunction
+                        << "The source state at the window's start time is"
+                        << " missing or incomplete: " << srcStart << nl
+                        << "    missing fields: " << missingFields
+                        << " (-legacy: resimFoam v1.1 goes on; the start"
+                        << " directory of the window will lack them)" << endl;
+                }
+                else
+                {
+                    FatalErrorInFunction
+                        << "The source state at the window's start time is"
+                        << " missing or incomplete." << nl
+                        << "    looked in: " << srcStart
+                        << (isDir(srcStart) ? "" : "  (no such directory)") << nl
+                        << "    missing fields: " << missingFields << nl
+                        << "    fields asked for: " << fieldsToExtract << nl
+                        << "The window starts at t = " << startTimeName
+                        << " (the first usable frame of the store) and takes"
+                        << " its initial fields from the source case at that"
+                        << " time." << nl
+                        << "Ways out:" << nl
+                        << "  - a parallel source: reconstructPar -time "
+                        << sourceTime.timeName() << " in the source case;" << nl
+                        << "  - a source that did not write that time: write"
+                        << " it (a write time of the source at the start of"
+                        << " the extraction), then run resimInit again;" << nl
+                        << "  - -legacy: the resimFoam v1.1 behaviour"
+                        << " (warnings, an incomplete start directory)." << nl
+                        << exit(FatalError);
+                }
+            }
+        }
+
         if (hasOutlet)
         {
             // With outlet patch, use cellMap() to extract real cell values
@@ -3133,6 +4621,37 @@ int main(int argc, char *argv[])
                     forAll(cellMap, subCelli)
                     {
                         subInternal[subCelli] = vf[cellMap[subCelli]];
+                    }
+
+                    const bool rotICisVel =
+                        rotFrameIC && (vf.dimensions() == dimVelocity);
+                    if (rotFrameIC)
+                    {
+                        // co-rotating frame: band-convention rotation;
+                        // entrainment only for velocity-dimensioned fields
+                        // (left-to-right summation, arithmetic parity with
+                        // resimRotorFrame::rotL2R)
+                        forAll(subInternal, i)
+                        {
+                            const vector u = subInternal[i];
+                            vector ur
+                            (
+                                (rotICR.xx()*u.x() + rotICR.xy()*u.y())
+                              + rotICR.xz()*u.z(),
+                                (rotICR.yx()*u.x() + rotICR.yy()*u.y())
+                              + rotICR.yz()*u.z(),
+                                (rotICR.zx()*u.x() + rotICR.zy()*u.y())
+                              + rotICR.zz()*u.z()
+                            );
+                            if (rotICisVel)
+                            {
+                                ur -= rotICEntrain[i];
+                            }
+                            subInternal[i] = ur;
+                        }
+                        Info<< "        co-rotating transform applied ("
+                            << (rotICisVel ? "R + entrainment" : "R only")
+                            << ")" << endl;
                     }
 
                     OFstream os(initFieldDir / fieldName, IOstreamOption(srcWriteFormat));
@@ -3208,6 +4727,8 @@ int main(int argc, char *argv[])
                            << "        useRefGrad      true;" << nl
                            << "        refGradFieldName gradU;" << nl
                            << "        lInf            " << mode3LInfStr.c_str() << ";" << nl
+                           << "        outflowMemory   " << (m3OutflowMemory ? "true" : "false") << ";" << nl
+                           << m3RelativeFluxEntry().c_str()
                            << "        value           uniform (0 0 0);" << nl;
                     }
                     else if (usePreciseBC && fieldName == "U")
@@ -3238,6 +4759,7 @@ int main(int argc, char *argv[])
                             os << "        type            resim;" << nl
                                << "        dataDir         \"constant/boundaryData\";" << nl
                                << "        fixesValue      true;" << nl
+                               << resimTimeInterpEntry.c_str()
                                << "        value           uniform (0 0 0);" << nl;
                         }
                     }
@@ -3368,6 +4890,7 @@ int main(int argc, char *argv[])
                         os << "        type            resim;" << nl
                            << "        dataDir         \"constant/boundaryData\";" << nl
                            << "        fixesValue      true;" << nl
+                           << resimTimeInterpEntry.c_str()
                            << "        value           uniform 0;" << nl;
                     }
                     else
@@ -3399,6 +4922,24 @@ int main(int argc, char *argv[])
             Info<< "    Extracting fields with cellMap (no outlet)..." << endl;
 
             const labelList& cellMap = meshSubset.cellMap();
+
+            // Defect 10 (the development line e9d28d2, ea53486): the
+            // window's walls keep the source's wall treatment (wall functions
+            // etc.).  resimFoam v1.1 wrote zeroGradient there for every scalar
+            // field (the LES-source heritage): on a k-omega source with thin
+            // first cells omega decays and nut explodes at the wall (the
+            // vaneless window of a turbine: 43 % -> 8.3 % of U).  -legacy: v1.1.
+            // decision of 2026-11-22 (v1.2): every known defect of
+            // v1.1 is repaired by default on every window, so the repair is
+            // no longer limited to sources with k / omega / epsilon / nuTilda
+            // (as the development line): a source without transported
+            // turbulence fields (LES) gets its own wall conditions too.
+            const bool copySourceWallBCs = !legacyMode;
+            if (copySourceWallBCs)
+            {
+                Info<< "    The window's walls keep the source's boundary condition types"
+                    << " (defect-10 fix; -legacy: zeroGradient)" << endl;
+            }
 
             for (const word& fieldName : fieldsToExtract)
             {
@@ -3460,16 +5001,55 @@ int main(int argc, char *argv[])
                             }
                             os << "    " << pName << nl
                                << "    {" << nl;
-                            if (subBm[patchi].type() == "wall")
+                            if
+                            (
+                                (copySourceWallBCs || rotFrameIC)
+                             && subBm[patchi].type() == "wall"
+                            )
                             {
-                                if (fieldName == "p")
+                                // Keep the source's wall treatment (wall
+                                // functions etc.) for EVERY wall of the
+                                // ghost-cell (mode-2) window -- stage 56
+                                // (Francis-99 GV_VANELESS): the former
+                                // zeroGradient k / omega / nut on the hub and
+                                // shroud walls (40-micron first cells, no
+                                // omega or nut wall function) let omega decay
+                                // and nut explode at the wall, the near-wall
+                                // velocity collapsed within 60 steps and the
+                                // whole window went wrong by 40 % of U; the
+                                // rotating windows were spared only because
+                                // mkwinrot-r1.sh restores the source's wall
+                                // fields with resimWindowPhi -wallBCs.  (Was:
+                                // the co-rotating ICs only, as the buildICs
+                                // oracle did.)
+                                const label srcPatchi =
+                                    sourceMesh.boundaryMesh()
+                                   .findPatchID(pName);
+                                word srcBCType = "zeroGradient";
+                                if (srcPatchi >= 0)
                                 {
-                                    os << "        type            zeroGradient;" << nl;
+                                    srcBCType =
+                                        sf.boundaryField()[srcPatchi].type();
                                 }
-                                else
+                                os  << "        type            "
+                                    << srcBCType << ";" << nl;
+                                if
+                                (
+                                    srcBCType != "zeroGradient"
+                                 && srcBCType != "empty"
+                                 && srcBCType != "symmetry"
+                                 && srcBCType != "slip"
+                                )
                                 {
-                                    os << "        type            zeroGradient;" << nl;
+                                    os  << "        value           "
+                                        << "uniform 0;" << nl;
                                 }
+                            }
+                            else if (subBm[patchi].type() == "wall")
+                            {
+                                // resimFoam v1.1 (-legacy, or a source
+                                // without transported turbulence fields)
+                                os << "        type            zeroGradient;" << nl;
                             }
                             else
                             {
@@ -3482,7 +5062,18 @@ int main(int argc, char *argv[])
                     os << "    oldInternalFaces" << nl
                        << "    {" << nl;
 
-                    if (useGhostCells)
+                    if (useGhostCells && rotFrameIC)
+                    {
+                        // co-rotating ghost window: mirror the validated
+                        // oracle ICs (resim, fixesValue) -- the outer edge
+                        // of the ghost band reads the transformed store
+                        os << "        type            resim;" << nl
+                           << "        dataDir         \"constant/boundaryData\";" << nl
+                           << "        fixesValue      true;" << nl
+                           << resimTimeInterpEntry.c_str()
+                           << "        value           uniform 0;" << nl;
+                    }
+                    else if (useGhostCells)
                     {
                         // Ghost mode: oldInternalFaces is at the outer ghost boundary
                         // Ghost cells are overwritten, so outer BC doesn't matter
@@ -3522,6 +5113,7 @@ int main(int argc, char *argv[])
                         os << "        type            resim;" << nl
                            << "        dataDir         \"constant/boundaryData\";" << nl
                            << "        fixesValue      true;" << nl
+                           << resimTimeInterpEntry.c_str()
                            << "        value           uniform 0;" << nl;
                     }
                     else
@@ -3568,6 +5160,37 @@ int main(int argc, char *argv[])
                         subInternal[subCelli] = vf[cellMap[subCelli]];
                     }
 
+                    const bool rotICisVel =
+                        rotFrameIC && (vf.dimensions() == dimVelocity);
+                    if (rotFrameIC)
+                    {
+                        // co-rotating frame: band-convention rotation;
+                        // entrainment only for velocity-dimensioned fields
+                        // (left-to-right summation, arithmetic parity with
+                        // resimRotorFrame::rotL2R)
+                        forAll(subInternal, i)
+                        {
+                            const vector u = subInternal[i];
+                            vector ur
+                            (
+                                (rotICR.xx()*u.x() + rotICR.xy()*u.y())
+                              + rotICR.xz()*u.z(),
+                                (rotICR.yx()*u.x() + rotICR.yy()*u.y())
+                              + rotICR.yz()*u.z(),
+                                (rotICR.zx()*u.x() + rotICR.zy()*u.y())
+                              + rotICR.zz()*u.z()
+                            );
+                            if (rotICisVel)
+                            {
+                                ur -= rotICEntrain[i];
+                            }
+                            subInternal[i] = ur;
+                        }
+                        Info<< "        co-rotating transform applied ("
+                            << (rotICisVel ? "R + entrainment" : "R only")
+                            << ")" << endl;
+                    }
+
                     OFstream os(initFieldDir / fieldName, IOstreamOption(srcWriteFormat));
                     writeFieldHeader(os, "volVectorField", fieldName, srcWriteFormat);
 
@@ -3591,7 +5214,85 @@ int main(int argc, char *argv[])
                             }
                             os << "    " << pName << nl
                                << "    {" << nl;
-                            if (subBm[patchi].type() == "wall")
+                            if (rotFrameIC && rotFrameBCs.found(pName))
+                            {
+                                // user override from rotatingFrameBCs
+                                for
+                                (
+                                    const entry& e
+                                  : rotFrameBCs.subDict(pName)
+                                )
+                                {
+                                    if (e.isStream())
+                                    {
+                                        os  << "        " << e.keyword()
+                                            << "    " << e.stream() << ";"
+                                            << nl;
+                                    }
+                                }
+                            }
+                            else if
+                            (
+                                rotFrameIC
+                             && subBm[patchi].type() == "wall"
+                            )
+                            {
+                                // co-rotating defaults, derived from the
+                                // SOURCE BC (as validated by the buildICs
+                                // oracle on tsg-corot):
+                                //   wall moving with the mesh  -> u_rel = 0
+                                //   stationary wall            -> counter-
+                                //                                 rotates
+                                const label srcPatchi =
+                                    sourceMesh.boundaryMesh()
+                                   .findPatchID(pName);
+                                word srcBCType = "noSlip";
+                                if (srcPatchi >= 0)
+                                {
+                                    srcBCType =
+                                        vf.boundaryField()[srcPatchi].type();
+                                }
+                                if
+                                (
+                                    srcBCType == "movingWallVelocity"
+                                 || srcBCType == "rotatingWallVelocity"
+                                )
+                                {
+                                    os  << "        type            "
+                                        << "fixedValue;" << nl
+                                        << "        value           "
+                                        << "uniform (0 0 0);" << nl;
+                                }
+                                else if
+                                (
+                                    srcBCType == "noSlip"
+                                 || srcBCType == "fixedValue"
+                                )
+                                {
+                                    const unsigned oldPrec =
+                                        os.precision(17);
+                                    os  << "        type            "
+                                        << "rotatingWallVelocity;" << nl
+                                        << "        origin          "
+                                        << rotICOrigin << ";" << nl
+                                        << "        axis            "
+                                        << rotICAxis << ";" << nl
+                                        << "        omega           "
+                                        << -rotICOmega << ";" << nl;
+                                    os.precision(oldPrec);
+                                }
+                                else if (srcBCType == "slip")
+                                {
+                                    os  << "        type            slip;"
+                                        << nl;
+                                }
+                                else
+                                {
+                                    os  << "        type            "
+                                        << srcBCType << ";" << nl;
+                                }
+                            }
+                            else if (subBm[patchi].type() == "wall")
                             {
                                 // Look up actual source BC type for this patch
                                 const label srcPatchi =
@@ -3629,7 +5330,17 @@ int main(int argc, char *argv[])
                     os << "    oldInternalFaces" << nl
                        << "    {" << nl;
 
-                    if (useGhostCells)
+                    if (useGhostCells && rotFrameIC)
+                    {
+                        // co-rotating ghost window: mirror the validated
+                        // oracle ICs (resim, fixesValue)
+                        os << "        type            resim;" << nl
+                           << "        dataDir         \"constant/boundaryData\";" << nl
+                           << "        fixesValue      true;" << nl
+                           << resimTimeInterpEntry.c_str()
+                           << "        value           uniform (0 0 0);" << nl;
+                    }
+                    else if (useGhostCells)
                     {
                         // Ghost mode: oldInternalFaces is at the outer ghost boundary
                         os << "        type            zeroGradient;" << nl;
@@ -3646,6 +5357,8 @@ int main(int argc, char *argv[])
                            << "        useRefGrad      true;" << nl
                            << "        refGradFieldName gradU;" << nl
                            << "        lInf            " << mode3LInfStr.c_str() << ";" << nl
+                           << "        outflowMemory   " << (m3OutflowMemory ? "true" : "false") << ";" << nl
+                           << m3RelativeFluxEntry().c_str()
                            << "        value           uniform (0 0 0);" << nl;
                     }
                     else if (usePreciseBC && fieldName == "U")
@@ -3678,6 +5391,7 @@ int main(int argc, char *argv[])
                             os << "        type            resim;" << nl
                                << "        dataDir         \"constant/boundaryData\";" << nl
                                << "        fixesValue      true;" << nl
+                               << resimTimeInterpEntry.c_str()
                                << "        value           uniform (0 0 0);" << nl;
                         }
                     }
@@ -3700,6 +5414,122 @@ int main(int argc, char *argv[])
         }
 
         // Keep extractionBox file for reference (documents extraction parameters)
+    }
+
+    // v1.2: the faces of a coupled patch (cyclic) that the window
+    // cuts on one side.  fvMeshSubset moved them, without their pair, to the
+    // END of the window's cut surface (the patch oldInternalFaces); the store
+    // holds their data as the group cutCoupledFaces (resimExtract).  They
+    // become a patch of their own, cutCoupledFaces -- consecutive faces, so
+    // only the boundary file changes -- and get the conditions of a cut
+    // boundary from their own tables (below).  The positions are checked
+    // against the store after the mesh is read.
+    bool cutCoupledMade = false;
+    if (!legacyMode)
+    {
+        const fileName cdir
+        (
+            useGhostCells
+          ? extractDir/"constant"/"boundaryData"/"cutBand"/"cutCoupledFaces"
+          : extractDir/"constant"/"boundaryData"/"cutCoupledFaces"
+        );
+        const fileName bfile(meshDir/"boundary");
+        if (isFile(cdir/"points") && isFile(bfile))
+        {
+            label nCut = 0;
+            {
+                IFstream pis(cdir/"points");
+                token pt(pis);
+                if (pt.isWord() && pt.wordToken() == "FoamFile")
+                {
+                    const dictionary hdr(pis);
+                    if (hdr.getOrDefault<word>("format", "ascii") == "binary")
+                    {
+                        pis.format(IOstreamOption::BINARY);
+                    }
+                }
+                else
+                {
+                    pis.putBack(pt);
+                }
+                const vectorField cp(pis);
+                nCut = cp.size();
+            }
+            IFstream bis(bfile);
+            token bt(bis);
+            if (bt.isWord() && bt.wordToken() == "FoamFile")
+            {
+                const dictionary hdr(bis);
+            }
+            else
+            {
+                bis.putBack(bt);
+            }
+            const PtrList<entry> pe(bis);
+            label oi = -1;
+            bool has = false;
+            forAll(pe, k)
+            {
+                if (pe[k].keyword() == "oldInternalFaces") oi = k;
+                if (pe[k].keyword() == "cutCoupledFaces") has = true;
+            }
+            if (has)
+            {
+                cutCoupledMade = true;
+            }
+            else if (nCut > 0 && oi >= 0)
+            {
+                const label nF = pe[oi].dict().get<label>("nFaces");
+                const label sF = pe[oi].dict().get<label>("startFace");
+                if (nCut > nF)
+                {
+                    FatalErrorInFunction
+                        << "the store has " << nCut << " faces of coupled patches cut on one side, the window's cut"
+                        << " surface only " << nF << " faces: the window mesh is not the store's" << exit(FatalError);
+                }
+                OFstream os(bfile);
+                os  << "FoamFile" << nl << "{" << nl
+                    << "    version     2.0;" << nl
+                    << "    format      ascii;" << nl
+                    << "    class       polyBoundaryMesh;" << nl
+                    << "    location    \"constant/polyMesh\";" << nl
+                    << "    object      boundary;" << nl
+                    << "}" << nl << nl;
+                os  << pe.size() + 1 << nl << "(" << nl;
+                forAll(pe, k)
+                {
+                    if (k != oi)
+                    {
+                        pe[k].write(os);
+                        continue;
+                    }
+                    dictionary d(pe[k].dict());
+                    d.set("nFaces", nF - nCut);
+                    os  << "oldInternalFaces" << nl;
+                    d.write(os);
+                    os  << "cutCoupledFaces" << nl << "{" << nl
+                        << "    type            patch;" << nl
+                        << "    nFaces          " << nCut << ";" << nl
+                        << "    startFace       " << sF + nF - nCut << ";" << nl
+                        << "}" << nl;
+                }
+                os  << ")" << nl;
+                cutCoupledMade = true;
+                Info<< nl << "Coupled patches cut on one side: the last " << nCut << " faces of the window's cut surface"
+                    << " are the faces without their pair; they are now the patch cutCoupledFaces (stored data in "
+                    << cdir << ")" << endl;
+            }
+        }
+    }
+    if (cutCoupledMade)
+    {
+        if (!args.found("lInf"))
+        {
+            FatalErrorInFunction
+                << "the window cuts a coupled patch on one side: its faces without a pair are replayed from stored"
+                << " tables and need -lInf (the relaxation length of the velocity condition)" << exit(FatalError);
+        }
+        patchGuard.addCut("cutCoupledFaces");
     }
 
     Info<< nl << "Reading subset mesh..." << endl;
@@ -3727,6 +5557,103 @@ int main(int argc, char *argv[])
     );
 
     const polyBoundaryMesh& bMesh = mesh.boundaryMesh();
+
+    // v1.2: the window's patches for the safeguards; a cut surface
+    // with more faces than the store has data for (faces of a coupled patch
+    // that lost their pair were moved there by the subset)
+    patchGuard.setWindow(bMesh);
+
+    // the patches replayed from their own tables (cutCoupledFaces, -cutPatches):
+    // the same faces, in the same order, as the store's (a window that does
+    // not move: the store's points are where the window is)
+    if (!legacyMode && !isFile(extractDir/"constant"/"dynamicMeshDict"))
+    {
+        forAll(bMesh, cpi)
+        {
+            const polyPatch& cpp = bMesh[cpi];
+            if (!patchGuard.cut(cpp.name()) || cpp.empty()) continue;
+            const fileName cpf
+            (
+                (useGhostCells ? extractDir/"constant"/"boundaryData"/"cutBand" : extractDir/"constant"/"boundaryData")
+               /cpp.name()/"points"
+            );
+            if (!isFile(cpf)) continue;     // (reported where the entries are written)
+            IFstream pis(cpf);
+            token pt(pis);
+            if (pt.isWord() && pt.wordToken() == "FoamFile")
+            {
+                const dictionary hdr(pis);
+                if (hdr.getOrDefault<word>("format", "ascii") == "binary")
+                {
+                    pis.format(IOstreamOption::BINARY);
+                }
+            }
+            else
+            {
+                pis.putBack(pt);
+            }
+            const vectorField sp(pis);
+            const vectorField wc(cpp.faceCentres());   // (a copy: the sub-field is returned by value)
+            std::ostringstream om;
+            if (sp.size() != wc.size())
+            {
+                om  << "patch " << cpp.name() << " (replayed from stored tables): " << wc.size()
+                    << " faces in the window, " << sp.size() << " in the store";
+                patchGuard.general(om.str());
+                continue;
+            }
+            scalar dmax = 0, size = 0;
+            forAll(wc, i)
+            {
+                dmax = max(dmax, mag(wc[i] - sp[i]));
+                size = max(size, Foam::sqrt(mag(cpp.faceAreas()[i])));
+            }
+            if (dmax > 1e-6*max(size, SMALL))
+            {
+                om  << "patch " << cpp.name() << " (replayed from stored tables): the window's faces are not the"
+                       " store's faces in the same order (largest distance of the face centres " << dmax << " m)";
+                patchGuard.general(om.str());
+            }
+            else
+            {
+                Info<< "    " << cpp.name() << ": " << wc.size() << " faces replayed from stored tables; positions"
+                    << " equal to the store's (max " << dmax << " m)" << endl;
+            }
+        }
+    }
+    if (!useGhostCells && !legacyMode)
+    {
+        const label oi = bMesh.findPatchID("oldInternalFaces");
+        const fileName pf(extractDir/"constant"/"boundaryData"/"oldInternalFaces"/"points");
+        if (oi >= 0 && isFile(pf))
+        {
+            IFstream pis(pf);
+            token pt(pis);
+            if (pt.isWord() && pt.wordToken() == "FoamFile")
+            {
+                const dictionary hdr(pis);
+                if (hdr.getOrDefault<word>("format", "ascii") == "binary")
+                {
+                    pis.format(IOstreamOption::BINARY);
+                }
+            }
+            else
+            {
+                pis.putBack(pt);
+            }
+            const vectorField storePoints(pis);
+            if (storePoints.size() != bMesh[oi].size())
+            {
+                patchGuard.setOrphanFaces(true);
+                std::ostringstream om;
+                om  << "the window's cut surface (patch oldInternalFaces) has " << bMesh[oi].size()
+                    << " faces, the store has data for " << storePoints.size()
+                    << ": some faces of the window's boundary have no rule (a coupled patch cut on one side, or a"
+                       " window mesh that is not the store's)";
+                patchGuard.general(om.str());
+            }
+        }
+    }
 
     Info<< "Subset mesh patches:" << endl;
     forAll(bMesh, patchi)
@@ -3783,6 +5710,11 @@ int main(int argc, char *argv[])
     wordList boundaryDataFields;
     for (const fileName& f : firstTimeFiles)
     {
+        // v1.2: the rim flux table of extractRimFlux is not a field
+        if (f == "phi" && !useMode3LegacyBC)
+        {
+            continue;
+        }
         if (f != "points" && f != "extractionMetadata")
         {
             boundaryDataFields.append(word(f));
@@ -3795,7 +5727,8 @@ int main(int argc, char *argv[])
     // tables or the resimValue/resimPressure rim BCs will fail at runtime.
     // Warn loudly (the case is still written, so the user can regenerate the
     // store with gradients afterwards without re-running resimInit).
-    if (useMode3BC)
+    // stage 52: only the advective rim needs the gradient tables
+    if (useMode3BC && useMode3AdvectiveBC)
     {
         if (!boundaryDataFields.found("gradU"))
         {
@@ -3874,6 +5807,42 @@ int main(int argc, char *argv[])
     }
 
     Info<< "    Using initial time: " << initialTimeDir << endl;
+
+    // defect-11 fix: the source's directory of the window start time,
+    // matched NUMERICALLY (tolerance a quarter of the store's deltaT), not by
+    // name.  resimFoam v1.1 looked for sourceCase/<initialTimeDir> by string,
+    // so a source writing "0.02" against a window start "0.02000000"
+    // (another timeFormat / timePrecision) missed it and fell back to the
+    // source's 0.orig / 0 files, whose raw entries (e.g. a `value
+    // $internalField;` macro on a wall) were then copied into the window.
+    // -legacy: resimFoam v1.1 (the name match only).
+    fileName sourceStartDir(initialTimeDir);
+    if (!legacyMode)
+    {
+        scalar t0 = 0;
+        if (readScalar(initialTimeDir, t0))
+        {
+            const scalar tol =
+                0.25*metadata.getOrDefault<scalar>("deltaT", SMALL);
+            scalar best = GREAT;
+            bool renamed = false;
+            for (const fileName& dir : readDir(sourceCase, fileName::DIRECTORY))
+            {
+                scalar t;
+                if (readScalar(dir, t) && mag(t - t0) <= tol && mag(t - t0) < best)
+                {
+                    best = mag(t - t0);
+                    sourceStartDir = dir;
+                    renamed = (std::string(dir) != std::string(initialTimeDir));
+                }
+            }
+            if (renamed)
+            {
+                Info<< "    Source directory of the start time: " << sourceStartDir
+                    << " (window " << initialTimeDir << ", matched numerically)" << endl;
+            }
+        }
+    }
 
     // 6a. Mirror the source's restart time state (uniform/time) into the
     // window's start-time directory.
@@ -3961,6 +5930,154 @@ int main(int argc, char *argv[])
     // only has oldInternalFaces. We need to rewrite the entire boundaryField section.
     // - Fields in boundaryDataFields: use resim or resimInletOutlet BC
     // - Fields NOT in boundaryDataFields: use zeroGradient BC
+    if (rotFrameIC)
+    {
+        // Co-rotating native ICs: the fields written at startTime by the
+        // extraction above are already COMPLETE (frame-transformed
+        // internals + frame-aware boundary conditions).  The legacy
+        // rewrite below would clobber them with the absolute-frame BC
+        // table (observed: rotatingWallVelocity -> noSlip), so it is
+        // skipped for frame stores.
+        Info<< "    Co-rotating ICs: fields at " << initialTimeDir
+            << " are native and complete -- skipping the legacy BC rewrite"
+            << endl;
+        initialFields.clear();
+    }
+
+    // Mode-3 initial patch values (default; -mode3LegacyBC: the v1.1 placeholders).
+    // The advective resimValue relaxes an OUTFLOW face toward its table only on the
+    // time scale lInf/|U| (k = U dt/lInf per step), so a placeholder initial patch
+    // value persists on the outflow faces far beyond a replay window: measured on
+    // the Francis-99 draft-tube window (stage 36): U (0 0 0) / p 0 / k omega 0 ->
+    // p RMS 3.2 x the window's p scale, probes 17-183 % of p-p; the template's
+    // k 1e-4 / omega 10 placeholders -> divergence; the store's first-frame values
+    // -> 0.27 x, probes 0.7-2.4 % (one probe 9.4 %, a start transient).
+    fileName m3Frame;
+    label m3NFaces = -1;
+    if (useMode3BC && !useGhostCells && !useMode3LegacyBC)
+    {
+        const fileName fd = extractDir/"constant"/"boundaryData"/"oldInternalFaces";
+        scalar t0 = 0;
+        readScalar(initialTimeDir, t0);
+        scalar best = GREAT;
+        for (const fileName& dir : readDir(fd, fileName::DIRECTORY))
+        {
+            scalar t;
+            if (readScalar(dir, t) && t >= t0 - SMALL && t - t0 < best)
+            {
+                best = t - t0;
+                m3Frame = fd/dir;
+            }
+        }
+        const label oi = mesh.boundaryMesh().findPatchID("oldInternalFaces");
+        if (oi >= 0) m3NFaces = mesh.boundaryMesh()[oi].size();
+        if (m3Frame.size())
+        {
+            Info<< "    Mode-3 initial patch values from the store frame " << m3Frame.name()
+                << " (start " << initialTimeDir << ")" << endl;
+        }
+        else
+        {
+            WarningInFunction << "-mode3BC: no store frame at or after " << initialTimeDir
+                << " in " << fd << ": placeholder patch values" << endl;
+        }
+    }
+    // the value entry of <table> for a field file of format binary/ascii
+    auto m3Value = [&](const word& table, const int nc, const bool binary, std::string& entry) -> bool
+    {
+        if (m3Frame.empty() || m3NFaces < 0) return false;
+        std::vector<double> v;
+        if (!readFaceTable(m3Frame/table, m3NFaces, nc, v)) return false;
+        entry = nonuniformEntry(v, nc, binary);
+        return true;
+    };
+
+    // v1.2 (-cutPatches): the entry of a physical patch of the source
+    // treated as a cut boundary.  The source's values on the patch are in the
+    // store (resimExtract cutPatches): constant/boundaryData/<patch>/<time>/
+    // for a window without band, constant/boundaryData/cutBand/<patch>/<time>/
+    // for the window with its ghost band (more patch faces).  The conditions
+    // are those of the cut surface: U resimValue with the stored normal
+    // gradient (variant C), p resimPressure, another stored field as a table;
+    // a field without a table keeps zeroGradient.
+    auto cutPatchEntry = [&]
+    (
+        const word& fieldName, const word& fieldType, const word& pName
+    ) -> std::string
+    {
+        const std::string dataDir
+        (
+            useGhostCells ? "constant/boundaryData/cutBand" : "constant/boundaryData"
+        );
+        const fileName pd(extractDir/fileName(dataDir)/pName);
+        if (!isDir(pd))
+        {
+            FatalErrorInFunction
+                << "-cutPatches: the store has no tables for the patch " << pName << " (" << pd << ")." << nl
+                << "    Extract with  cutPatches (" << pName << ");  in the resimExtract dictionary"
+                << (useGhostCells ? " (and extractGhostCells true for the window with its band)" : "")
+                << exit(FatalError);
+        }
+        fileName frame;
+        for (const fileName& dir : readDir(pd, fileName::DIRECTORY))
+        {
+            scalar t;
+            if (readScalar(dir, t)) { frame = pd/dir; break; }
+        }
+        const bool haveTable = frame.size() && isFile(frame/fieldName);
+        std::string e;
+        if (fieldName == "U" && haveTable)
+        {
+            e += "        type            resimValue;\n";
+            e += "        dataDir         \"" + dataDir + "\";\n";
+            e += "        fieldTableName  U;\n";
+            e += "        fixesValue      true;\n";
+            e += "        allowTimeInterpolation  true;\n";
+            e += "        timeInterpolationScheme cubic;\n";
+            if (isFile(frame/"gradU"))
+            {
+                e += "        useRefGrad      true;\n";
+                e += "        refGradFieldName gradU;\n";
+            }
+            e += "        lInf            " + std::string(args["lInf"]) + ";\n";
+            e += "        outflowMemory   false;\n";
+            e += m3RelativeFluxEntry();
+            e += "        value           uniform (0 0 0);\n";
+        }
+        else if (fieldName == "p" && haveTable && isFile(frame/"gradp"))
+        {
+            e += "        type            resimPressure;\n";
+            e += "        dataDir         \"" + dataDir + "\";\n";
+            e += "        pressureField   p;\n";
+            e += "        gradientField   gradp;\n";
+            e += "        blendingMode    fluxMagnitude;\n";
+            e += "        dirichletWeight 0.8;\n";
+            e += "        neumannWeight   0.8;\n";
+            e += "        transitionWidth 0.1;\n";
+            e += "        allowTimeInterpolation  true;\n";
+            e += "        timeInterpolationScheme cubic;\n";
+            e += "        value           uniform 0;\n";
+        }
+        else if (haveTable)
+        {
+            e += "        type            resim;\n";
+            e += "        dataDir         \"" + dataDir + "\";\n";
+            e += "        fixesValue      true;\n";
+            e += resimTimeInterpEntry;
+            e += std::string("        value           ") + (fieldType == "vector" ? "uniform (0 0 0)" : "uniform 0") + ";\n";
+        }
+        else
+        {
+            e += "        type            zeroGradient;\n";
+            patchGuard.note
+            (
+                "cut patch " + std::string(pName) + ", field " + std::string(fieldName)
+              + ": no table in the store, zeroGradient"
+            );
+        }
+        return e;
+    };
+
     for (const word& fieldName : initialFields)
     {
         fileName fieldPath = extractDir / initialTimeDir / fieldName;
@@ -3989,6 +6106,10 @@ int main(int argc, char *argv[])
 
         // Check if field has time-varying BC data in boundaryData
         bool fieldInBoundaryData = boundaryDataFields.found(fieldName);
+
+        // the file's format (the nonuniform patch values are written in it)
+        const bool fileBinary =
+            content.substr(0, content.find('}')).find("binary") != std::string::npos;
 
         // Find boundaryField section and replace the entire section
         // to only include oldInternalFaces (remove walls, inlet, outlet, etc.)
@@ -4030,9 +6151,12 @@ int main(int argc, char *argv[])
                 // patches that don't parse, the fallback assigns sensible
                 // defaults (noSlip for wall/U, zeroGradient otherwise).
                 std::map<std::string, std::string> origPatchBCs;
+                label nValueStubs = 0;
+                std::vector<resimPatchGuard::nuList> nuLists;
+                bool srcFromStart = false;
                 {
                     fileName srcFieldPath =
-                        sourceCase / initialTimeDir / fieldName;
+                        sourceCase / sourceStartDir / fieldName;
                     if (!isFile(srcFieldPath))
                         srcFieldPath = sourceCase / "0.orig" / fieldName;
                     if (!isFile(srcFieldPath))
@@ -4044,6 +6168,20 @@ int main(int argc, char *argv[])
                         sbuf << sifs.rdbuf();
                         std::string srcContent = sbuf.str();
                         sifs.close();
+
+                        // v1.2: the non-uniform value lists are taken
+                        // out with their values (resimPatchGuard) and copied
+                        // face by face further down; -legacy keeps the v1.1
+                        // replacement by zeros below
+                        srcFromStart =
+                            (srcFieldPath == fileName(sourceCase/sourceStartDir/fieldName));
+                        if (!legacyMode)
+                        {
+                            const bool srcBinary =
+                                srcContent.substr(0, srcContent.find('}')).find("binary")
+                             != std::string::npos;
+                            resimPatchGuard::extractNonuniform(srcContent, srcBinary, nuLists);
+                        }
 
                         // Pre-process: strip 'nonuniform List<TYPE> N (BLOB);'
                         // segments so the brace-counting parser doesn't trip
@@ -4115,12 +6253,21 @@ int main(int argc, char *argv[])
                                 {
                                     sp = nu + 10; continue;
                                 }
-                                // Replace nu..semi with a stub
-                                srcContent.replace(
-                                    nu, semi - nu + 1,
-                                    "uniform 0;"  // placeholder; consumed only
-                                                  // by parser, not used
-                                );
+                                // Replace nu..semi with a stub of the entry's
+                                // own type.  Stage 38: the stub IS used -- the
+                                // patch entries are copied verbatim into the
+                                // window's fields (origPatchBCs below), so a
+                                // "uniform 0" for a vector / tensor value
+                                // (movingWallVelocity walls of the runner
+                                // window) was an unreadable field file; the
+                                // real wall values follow with resimWindowPhi
+                                // -wallBCs
+                                std::string stub = "uniform 0;";
+                                if (tname == "vector") stub = "uniform (0 0 0);";
+                                else if (tname == "symmTensor") stub = "uniform (0 0 0 0 0 0);";
+                                else if (tname == "tensor") stub = "uniform (0 0 0 0 0 0 0 0 0);";
+                                srcContent.replace(nu, semi - nu + 1, stub);
+                                ++nValueStubs;
                                 sp = nu + 10;
                             }
                         }
@@ -4191,30 +6338,72 @@ int main(int argc, char *argv[])
                     }
                 }
 
+                // v1.2 (review analysis, point 5): say it, do not
+                // do it in silence.  The conditions of the patches kept from
+                // the source are copied as TEXT; a value list that is not
+                // uniform cannot be copied (the window patch has other faces)
+                // and is replaced by zeros of its type.
+                if (nValueStubs > 0)
+                {
+                    WarningInFunction
+                        << "Field " << fieldName << ": " << nValueStubs
+                        << " non-uniform value list(s) of the source's boundary"
+                        << " conditions were replaced by uniform zeros on the"
+                        << " patches kept in the window (the conditions are"
+                        << " copied as text)." << nl
+                        << "    Right for conditions that compute their value"
+                        << " (walls, zeroGradient, inletOutlet ...); WRONG for"
+                        << " prescribed non-uniform values and for the memory"
+                        << " of advective / wave conditions." << nl
+                        << "    resimWindowPhi -sourceCase <src> -wallBCs"
+                        << " \"(fields)\" writes the source's values on the"
+                        << " window's wall patches." << endl;
+                }
+
                 // Build the new boundaryField section with source patches + oldInternalFaces
                 std::string newBoundaryField = "boundaryField\n{\n";
 
                 // Write source boundary patches (wall, inlet, etc.)
+                // v1.2: no patch name is special any more ("outlet"
+                // is skipped only when it is the patch resimInit made itself
+                // with -outletDirection, i.e. the source has none of that
+                // name; -legacy: always, as v1.1); every kept patch goes
+                // through the safeguards (resimPatchGuard.H); a patch listed
+                // in -cutPatches gets the table conditions
                 {
                     const polyBoundaryMesh& subBm = mesh.boundaryMesh();
+                    // (the lists are copied also when the window is refined or
+                    //  coarsened afterwards: they are carried to the new faces there)
+                    const bool mapLists = true;
                     forAll(subBm, patchi)
                     {
                         const word& pName = subBm[patchi].name();
                         if (pName == "oldInternalFaces"
-                            || pName == "outlet"
+                            || (pName == "outlet" && (legacyMode || !patchGuard.sourceHas("outlet")))
                             || subBm[patchi].size() == 0)
                         {
                             continue;
                         }
                         newBoundaryField += "    " + pName + "\n    {\n";
-                        if (origPatchBCs.count(pName) > 0)
+                        if (patchGuard.cut(pName))
+                        {
+                            newBoundaryField += cutPatchEntry(fieldName, fieldType, pName);
+                        }
+                        else if (origPatchBCs.count(pName) > 0)
                         {
                             // Copy BC from extracted field (source BCs)
-                            newBoundaryField += origPatchBCs[pName];
+                            std::string keptEntry(origPatchBCs[pName]);
+                            patchGuard.keep
+                            (
+                                keptEntry, pName, fieldName, nuLists, fileBinary,
+                                srcFromStart, mapLists, true
+                            );
+                            newBoundaryField += keptEntry;
                             newBoundaryField += "\n";
                         }
                         else if (subBm[patchi].type() == "wall")
                         {
+                            patchGuard.missing(pName, fieldName);
                             if (fieldType == "vector" && fieldName == "U")
                             {
                                 newBoundaryField += "        type            noSlip;\n";
@@ -4226,6 +6415,7 @@ int main(int argc, char *argv[])
                         }
                         else
                         {
+                            patchGuard.missing(pName, fieldName);
                             newBoundaryField += "        type            zeroGradient;\n";
                         }
                         newBoundaryField += "    }\n";
@@ -4242,9 +6432,69 @@ int main(int argc, char *argv[])
                     newBoundaryField += "        type            zeroGradient;\n";
                     bcType = "zeroGradient (ghost outer boundary)";
                 }
+                else if (useMode3BC && !useMode3AdvectiveBC && fieldName == "U")
+                {
+                    // stage 52 default: the source's INTERNAL face for U (second-order rim convection)
+                    newBoundaryField += "        type            resimInternalFace;\n";
+                    newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
+                    newBoundaryField += "        fieldTableName  U;\n";
+                    newBoundaryField += "        mapFile         upwindCell;\n";
+                    newBoundaryField += "        distanceFile    bandDistance;\n";
+                    newBoundaryField += "        convectionOrder second;\n";
+                    newBoundaryField += "        allowTimeInterpolation  true;\n";
+                    newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                    newBoundaryField += "        phi             phi;\n";
+                    std::string ve;
+                    if (m3Value("U", 3, fileBinary, ve))
+                    {
+                        newBoundaryField += "        value           " + ve + ";\n";
+                        bcType = "resimInternalFace (mode-3 internal face, initial patch values from the store)";
+                    }
+                    else
+                    {
+                        newBoundaryField += "        value           uniform (0 0 0);\n";
+                        bcType = "resimInternalFace (mode-3 internal face)";
+                    }
+                    {
+                        // the neighbour data of the internal face: the extractor's tables, or the band map
+                        const fileName od(extractDir/"constant"/"boundaryData"/"oldInternalFaces");
+                        if (!isFile(od/"nbrDistance") && !(isFile(od/"upwindCell") && isFile(od/"bandDistance")))
+                        {
+                            WarningInFunction
+                                << "-mode3BC -mode3InternalFaceBC: the store has no neighbour tables (nbrDistance,"
+                                << " nbrU, nbrp ...; resimExtract extractNeighbours, the default of the v1.2"
+                                << " extractor) and no band map (upwindCell, bandDistance): resimInternalFace"
+                                << " will refuse to start -- re-extract, or use the default -mode3BC (variant C),"
+                                << " which needs neither" << endl;
+                        }
+                    }
+                }
+                else if (useMode3BC && !useMode3AdvectiveBC && fieldName == "p")
+                {
+                    // stage 52 default: the source's INTERNAL face for p (stage 49)
+                    newBoundaryField += "        type            resimInternalFace;\n";
+                    newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
+                    newBoundaryField += "        fieldTableName  p;\n";
+                    newBoundaryField += "        mapFile         upwindCell;\n";
+                    newBoundaryField += "        distanceFile    bandDistance;\n";
+                    newBoundaryField += "        allowTimeInterpolation  true;\n";
+                    newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                    newBoundaryField += "        phi             phi;\n";
+                    std::string ve;
+                    if (m3Value("p", 1, fileBinary, ve))
+                    {
+                        newBoundaryField += "        value           " + ve + ";\n";
+                        bcType = "resimInternalFace (mode-3 internal face, initial patch values from the store)";
+                    }
+                    else
+                    {
+                        newBoundaryField += "        value           uniform 0;\n";
+                        bcType = "resimInternalFace (mode-3 internal face)";
+                    }
+                }
                 else if (useMode3BC && fieldName == "U")
                 {
-                    // With -mode3BC: U uses resimValue with gradU reference gradient
+                    // With -mode3BC -mode3AdvectiveBC: U uses resimValue with gradU reference gradient
                     newBoundaryField += "        type            resimValue;\n";
                     newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                     newBoundaryField += "        fieldTableName  U;\n";
@@ -4254,12 +6504,31 @@ int main(int argc, char *argv[])
                     newBoundaryField += "        useRefGrad      true;\n";
                     newBoundaryField += "        refGradFieldName gradU;\n";
                     newBoundaryField += "        lInf            " + mode3LInfStr + ";\n";
-                    newBoundaryField += "        value           uniform (0 0 0);\n";
-                    bcType = "resimValue (mode-3)";
+                    // v1.2: the outflow rule of the velocity, explicit (false: variant C; true: the v1.1 rule)
+                    newBoundaryField += std::string("        outflowMemory   ") + (m3OutflowMemory ? "true" : "false") + ";\n";
+                    newBoundaryField += m3RelativeFluxEntry();
+                    std::string ve;
+                    if (m3Value("U", 3, fileBinary, ve))
+                    {
+                        newBoundaryField += "        value           " + ve + ";\n";
+                        bcType = "resimValue (mode-3, initial patch values from the store)";
+                    }
+                    else
+                    {
+                        newBoundaryField += "        value           uniform (0 0 0);\n";
+                        bcType = "resimValue (mode-3)";
+                    }
+                    {
+                        const std::string rule
+                        (
+                            m3OutflowMemory ? " [outflow rule with memory, v1.1]" : " [variant C]"
+                        );
+                        bcType = (std::string(bcType) + rule).c_str();
+                    }
                 }
                 else if (useMode3BC && fieldName == "p")
                 {
-                    // With -mode3BC: p uses resimPressure (Robin) with gradp
+                    // With -mode3BC (the resimValue family): p uses resimPressure (Robin) with gradp
                     newBoundaryField += "        type            resimPressure;\n";
                     newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                     newBoundaryField += "        pressureField   p;\n";
@@ -4270,8 +6539,94 @@ int main(int argc, char *argv[])
                     newBoundaryField += "        transitionWidth 0.1;\n";
                     newBoundaryField += "        allowTimeInterpolation  true;\n";
                     newBoundaryField += "        timeInterpolationScheme cubic;\n";
-                    newBoundaryField += "        value           uniform 0;\n";
-                    bcType = "resimPressure (mode-3)";
+                    std::string ve;
+                    if (m3Value("p", 1, fileBinary, ve))
+                    {
+                        newBoundaryField += "        value           " + ve + ";\n";
+                        bcType = "resimPressure (mode-3, initial patch values from the store)";
+                    }
+                    else
+                    {
+                        newBoundaryField += "        value           uniform 0;\n";
+                        bcType = "resimPressure (mode-3)";
+                    }
+                }
+                else if
+                (
+                    // v1.2: the internal face (-mode3InternalFaceBC) or the development line's advective entries
+                    // (-mode3AdvectiveBC); variant C (the default) and -mode3LegacyBC keep the v1.1 entry below
+                    // (the 'resim' table; variant C with the store's first frame as the start value)
+                    (useMode3InternalBC || useMode3StageBC) && fieldInBoundaryData
+                 && (fieldName == "k" || fieldName == "omega" || fieldName == "epsilon" || fieldName == "nuTilda")
+                )
+                {
+                    if (!useMode3AdvectiveBC)
+                    {
+                        // stage 52 default: the source's internal face (stage 39)
+                        newBoundaryField += "        type                    resimInternalFace;\n";
+                        newBoundaryField += "        dataDir                 \"constant/boundaryData\";\n";
+                        newBoundaryField += "        fieldTableName          " + fieldName + ";\n";
+                        newBoundaryField += "        mapFile                 upwindCell;\n";
+                        newBoundaryField += "        distanceFile            bandDistance;\n";
+                        newBoundaryField += "        allowTimeInterpolation  true;\n";
+                        newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                        newBoundaryField += "        phi                     phi;\n";
+                    }
+                    else
+                    {
+                    // the swirlBandAMI v1.1 template for the transported
+                    // turbulence fields: the advective value table (variant A,
+                    // no gradient arm: measured equal to variant B)
+                    newBoundaryField += "        type                    resimValue;\n";
+                    newBoundaryField += "        dataDir                 \"constant/boundaryData\";\n";
+                    newBoundaryField += "        fieldTableName          " + fieldName + ";\n";
+                    newBoundaryField += "        fixesValue              true;\n";
+                    newBoundaryField += "        allowTimeInterpolation  true;\n";
+                    newBoundaryField += "        timeInterpolationScheme cubic;\n";
+                    newBoundaryField += "        lInf                    " + mode3LInfStr + ";\n";
+                    }
+                    std::string ve;
+                    if (m3Value(fieldName, 1, fileBinary, ve))
+                    {
+                        newBoundaryField += "        value                   " + ve + ";\n";
+                        bcType = "resimValue (mode-3, initial patch values from the store)";
+                    }
+                    else
+                    {
+                        WarningInFunction << "-mode3BC: no first-frame table of " << fieldName
+                            << ": non-zero placeholder" << endl;
+                        newBoundaryField += std::string("        value                   uniform ")
+                            + (fieldName == "omega" ? "10" : "1e-4") + ";\n";
+                        bcType = "resimValue (mode-3, placeholder value)";
+                    }
+                }
+                else if
+                (
+                    (useMode3InternalBC || useMode3StageBC) && fieldName == "nut"
+                 && m3Frame.size() && m3NFaces >= 0
+                 && isFile(m3Frame/"k") && isFile(m3Frame/"omega")
+                )
+                {
+                    // k-omega stores only (the development line): nut from the face k / omega (kOmegaSST correctNut),
+                    // not the zero-gradient copy of the window cells.  Without k / omega tables (e.g. an LES
+                    // store) nut keeps the v1.1 entry below.
+                    std::vector<double> kk, ww;
+                    if
+                    (
+                        readFaceTable(m3Frame/"k", m3NFaces, 1, kk)
+                     && readFaceTable(m3Frame/"omega", m3NFaces, 1, ww)
+                    )
+                    {
+                        newBoundaryField += "        type            calculated;\n";
+                        for (std::size_t i = 0; i < kk.size(); ++i) kk[i] /= std::max(ww[i], 1e-30);
+                        newBoundaryField += "        value           " + nonuniformEntry(kk, 1, fileBinary) + ";\n";
+                        bcType = "calculated (mode-3, k / omega of the store)";
+                    }
+                    else
+                    {
+                        newBoundaryField += "        type            zeroGradient;\n";
+                        bcType = "zeroGradient (mode-3, k / omega tables unreadable)";
+                    }
                 }
                 else if (usePreciseBC && fieldName == "U")
                 {
@@ -4319,6 +6674,7 @@ int main(int argc, char *argv[])
                             newBoundaryField += "        type            resim;\n";
                             newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                             newBoundaryField += "        fixesValue      true;\n";
+                            newBoundaryField += resimTimeInterpEntry;
                             newBoundaryField += "        value           uniform (0 0 0);\n";
                             bcType = "resim";
                         }
@@ -4336,8 +6692,21 @@ int main(int argc, char *argv[])
                             newBoundaryField += "        type            resim;\n";
                             newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                             newBoundaryField += "        fixesValue      true;\n";
-                            newBoundaryField += "        value           uniform 0;\n";
-                            bcType = "resim";
+                            newBoundaryField += resimTimeInterpEntry;
+                            // v1.2 (variant C and the other non-legacy mode-3 entries): the start value of the
+                            // table is the store's first frame, as for U and p (resimFoam v1.1 and
+                            // -mode3LegacyBC: the placeholder uniform 0)
+                            std::string ve;
+                            if (useMode3BC && !useMode3LegacyBC && m3Value(fieldName, 1, fileBinary, ve))
+                            {
+                                newBoundaryField += "        value           " + ve + ";\n";
+                                bcType = "resim (initial patch values from the store)";
+                            }
+                            else
+                            {
+                                newBoundaryField += "        value           uniform 0;\n";
+                                bcType = "resim";
+                            }
                         }
                     }
                 }
@@ -4365,6 +6734,46 @@ int main(int argc, char *argv[])
 
     // Note: All fields in the initial time directory are now handled by the loop above.
     // Fields with boundaryData get resim BC; fields without get zeroGradient.
+
+    // The mode-3 internal-face rim entry of a REFINED or COARSENED window (the
+    // default -mode3BC entries of the same-mesh window above, i.e. the source's
+    // internal face: resimInternalFace for U, p and the transported turbulence
+    // fields, calculated nut).  No stored patch value: the store's first-frame
+    // lists have the SOURCE's face count, not the window's; the condition then
+    // starts from the cells beside the faces and takes the store's tables
+    // through the spatial recipe (resimWindowRecipe) from the first step on.
+    // Returns false when the field keeps the entries written below
+    // (-mode3AdvectiveBC / -mode3LegacyBC, fields without tables).
+    auto m3WindowRimEntry = [&]
+    (
+        const word& fieldName, const bool inBoundaryData, std::string& out, word& bcType
+    ) -> bool
+    {
+        if (!useMode3InternalBC) return false;
+        const bool turb =
+            (fieldName == "k" || fieldName == "omega" || fieldName == "epsilon" || fieldName == "nuTilda");
+        if (fieldName == "nut")
+        {
+            // k-omega stores only (as on the same-mesh window); else nut keeps its entry (zeroGradient)
+            if (!(boundaryDataFields.found("k") && boundaryDataFields.found("omega"))) return false;
+            out += "        type            calculated;\n";
+            out += "        value           uniform 0;\n";
+            bcType = "calculated (mode-3)";
+            return true;
+        }
+        if (!(fieldName == "U" || fieldName == "p" || (turb && inBoundaryData))) return false;
+        out += "        type                    resimInternalFace;\n";
+        out += "        dataDir                 \"constant/boundaryData\";\n";
+        out += "        fieldTableName          " + std::string(fieldName) + ";\n";
+        out += "        mapFile                 upwindCell;\n";
+        out += "        distanceFile            bandDistance;\n";
+        if (fieldName == "U") out += "        convectionOrder         second;\n";
+        out += "        allowTimeInterpolation  true;\n";
+        out += "        timeInterpolationScheme cubic;\n";
+        out += "        phi                     phi;\n";
+        bcType = "resimInternalFace (mode-3 internal face, refined / coarsened window: the store's tables through the spatial recipe)";
+        return true;
+    };
 
     // Mesh refinement (optional)
     // The resim BC handles spatial interpolation automatically at runtime
@@ -4808,21 +7217,56 @@ int main(int argc, char *argv[])
                     std::string newBoundaryField = "boundaryField\n{\n";
 
                     // Write source boundary patches (wall, inlet, etc.)
+                    // (v1.2: as on the unrefined window; the value
+                    //  lists of the source cannot be carried to the refined
+                    //  faces: start values are zeroed, others were refused)
                     {
                         const polyBoundaryMesh& subBm = refineMesh.boundaryMesh();
                         forAll(subBm, patchi)
                         {
                             const word& pName = subBm[patchi].name();
                             if (pName == "oldInternalFaces"
-                                || pName == "outlet"
+                                || (pName == "outlet" && (legacyMode || !patchGuard.sourceHas("outlet")))
                                 || subBm[patchi].size() == 0)
                             {
                                 continue;
                             }
                             newBoundaryField += "    " + pName + "\n    {\n";
-                            if (origPatchBCs2.count(pName) > 0)
+                            std::string refinedKept;
+                            if (patchGuard.cut(pName))
                             {
-                                newBoundaryField += origPatchBCs2[pName];
+                                newBoundaryField += cutPatchEntry(fieldName, fieldType, pName);
+                            }
+                            else if
+                            (
+                                !legacyMode
+                             && patchGuard.resampleEntry
+                                (
+                                    fieldName, pName, subBm[patchi].faceCentres(), subBm[patchi].faceAreas(),
+                                    content.substr(0, content.find('}')).find("binary") != std::string::npos,
+                                    refinedKept
+                                )
+                            )
+                            {
+                                // the entry written on the unrefined window, its value
+                                // lists carried to the refined faces by the surface recipe
+                                newBoundaryField += refinedKept;
+                                newBoundaryField += "\n";
+                            }
+                            else if (origPatchBCs2.count(pName) > 0)
+                            {
+                                std::string keptEntry(origPatchBCs2[pName]);
+                                if (!legacyMode)
+                                {
+                                    std::vector<resimPatchGuard::nuList> nuLists2;
+                                    resimPatchGuard::extractNonuniform(keptEntry, false, nuLists2);
+                                    patchGuard.keep
+                                    (
+                                        keptEntry, pName, fieldName, nuLists2, false,
+                                        false, false, false
+                                    );
+                                }
+                                newBoundaryField += keptEntry;
                                 newBoundaryField += "\n";
                             }
                             else if (subBm[patchi].type() == "wall")
@@ -4847,7 +7291,11 @@ int main(int argc, char *argv[])
                     newBoundaryField += "    oldInternalFaces\n    {\n";
                     word bcType;
 
-                    if (useMode3BC && fieldName == "U")
+                    if (m3WindowRimEntry(fieldName, fieldInBoundaryData, newBoundaryField, bcType))
+                    {
+                        // the internal-face rim, as on the same-mesh window
+                    }
+                    else if (useMode3BC && fieldName == "U")
                     {
                         // With -mode3BC: U uses resimValue with gradU reference gradient
                         newBoundaryField += "        type            resimValue;\n";
@@ -4859,6 +7307,8 @@ int main(int argc, char *argv[])
                         newBoundaryField += "        useRefGrad      true;\n";
                         newBoundaryField += "        refGradFieldName gradU;\n";
                         newBoundaryField += "        lInf            " + mode3LInfStr + ";\n";
+                        newBoundaryField += std::string("        outflowMemory   ") + (m3OutflowMemory ? "true" : "false") + ";\n";
+                        newBoundaryField += m3RelativeFluxEntry();
                         newBoundaryField += "        value           uniform (0 0 0);\n";
                         bcType = "resimValue (mode-3)";
                     }
@@ -4921,6 +7371,7 @@ int main(int argc, char *argv[])
                                 newBoundaryField += "        type            resim;\n";
                                 newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                                 newBoundaryField += "        fixesValue      true;\n";
+                                newBoundaryField += resimTimeInterpEntry;
                                 newBoundaryField += "        value           uniform (0 0 0);\n";
                                 bcType = "resim";
                             }
@@ -4937,6 +7388,7 @@ int main(int argc, char *argv[])
                                 newBoundaryField += "        type            resim;\n";
                                 newBoundaryField += "        dataDir         \"constant/boundaryData\";\n";
                                 newBoundaryField += "        fixesValue      true;\n";
+                                newBoundaryField += resimTimeInterpEntry;
                                 newBoundaryField += "        value           uniform 0;\n";
                                 bcType = "resim";
                             }
@@ -5070,7 +7522,7 @@ int main(int argc, char *argv[])
             if (bestError < 0.01) break;
         }
 
-        if (!foundDims || nx * ny * nz != originalNCells)
+        if (false && (!foundDims || nx * ny * nz != originalNCells))   // brief 4: such a window is coarsened by groups (below)
         {
             FatalErrorInFunction
                 << "Could not determine structured mesh dimensions." << nl
@@ -5140,6 +7592,48 @@ int main(int argc, char *argv[])
             }
         }
 
+        // ---- brief 4 (2026-11-18): a window that is not a filled box (a cellZone of any shape, a box that turned with
+        // a rotating mesh) cannot be rebuilt as a block of bricks: it is coarsened by groups of eight cells around
+        // interior points (resimGroupCoarsen.H).  -coarsenGroup forces this path for a box window too.
+        const scalar bbVolume = span.x()*span.y()*span.z();
+        const scalar meshVolume = gSum(fineMesh.V().field());
+        // v1.2: a box window whose cells are not of one size (the square cylinder's window, graded) gives no
+        // nx x ny x nz from the ratios of its sides (34 x 20 x 34 there, 72 % off): the lattice below then left coarse
+        // cells without a fine cell and divided 0 by 0 (SIGFPE).  Such a window is coarsened by groups as well.
+        // -legacy keeps the 1.1 path.
+        const bool groupMethod =
+            args.found("coarsenGroup") || !foundDims || nx*ny*nz != originalNCells
+         || mag(meshVolume - bbVolume) > 1e-6*bbVolume
+         || (!legacyMode && bestError > 0.1);
+        if (groupMethod)
+        {
+            const scalar minCos = args.getOrDefault<scalar>("coarsenMinCos", 0.9999);
+            Info<< "  Coarsening by groups of eight cells (the window "
+                << (mag(meshVolume - bbVolume) > 1e-6*bbVolume ? "does not fill its bounding box"
+                  : (!foundDims || nx*ny*nz != originalNCells || (!legacyMode && bestError > 0.1))
+                  ? "is a box whose cells are not of one size" : "is a box; -coarsenGroup")
+                << ": volume " << meshVolume << ", bounding box " << bbVolume << "); boundary faces merge at cosine "
+                << minCos << endl;
+            for (label level = 1; level <= coarsenLevel; ++level)
+            {
+                Info<< "  Coarsening level " << level << "/" << coarsenLevel << "..." << endl;
+                if (resimGroupCoarsen(fineMesh, origScalarFields, origVectorFields, minCos, Info) == 0)
+                {
+                    if (level == 1)
+                    {
+                        FatalErrorInFunction
+                            << "-coarsenLevel: no group of eight hexahedra around an interior point in the window mesh"
+                            << " (" << originalNCells << " cells): nothing to coarsen" << exit(FatalError);
+                    }
+                    break;
+                }
+            }
+            Info<< "  Writing coarse mesh..." << endl;
+            fineMesh.setInstance(extractTime.constant());
+            fineMesh.write();
+        }
+        else
+        {
         // Store original cell volumes for volume-weighted averaging
         const scalarField& cellVolumes = fineMesh.V();
 
@@ -5175,6 +7669,37 @@ int main(int argc, char *argv[])
             // Coarse cell index: ci + newNx*(cj + newNy*ck)
             // Fine cell (fi,fj,fk) maps to coarse cell (fi/2, fj/2, fk/2)
 
+            // First level: the cells of the window mesh are NOT numbered i + nx*(j + ny*k) (a subset mesh keeps the
+            // source's order), so every fine cell goes to the coarse cell that contains its centre.  Later levels
+            // coarsen the structured numbering built here.  -legacy: the resimFoam v1.1 grouping by cell label at
+            // the first level too (every coarse cell then averaged unrelated cells: 61 % deviation of the coarsened
+            // replay against 15.8 % with the grouping by position; kept only so that v1.1 can be reproduced).
+            if (level == 1 && !legacyMode)
+            {
+                const vectorField& fineCc = fineMesh.C().primitiveField();
+                forAll(fineCc, fineCelli)
+                {
+                    const vector r(fineCc[fineCelli] - bb.min());
+                    const label fi = min(max(label(r.x()/(span.x()/currNx)), label(0)), currNx - 1);
+                    const label fj = min(max(label(r.y()/(span.y()/currNy)), label(0)), currNy - 1);
+                    const label fk = min(max(label(r.z()/(span.z()/currNz)), label(0)), currNz - 1);
+                    const label coarseCelli = fi/2 + newNx*(fj/2 + newNy*(fk/2));
+                    coarseToFine[coarseCelli].append(fineCelli);
+                    coarseToFineVols[coarseCelli].append(cellVolumes[fineCelli]);
+                }
+                // v1.2: a coarse cell without a fine cell means the window is not a uniform block of cells
+                forAll(coarseToFine, coarseCelli)
+                {
+                    if (coarseToFine[coarseCelli].empty())
+                    {
+                        FatalErrorInFunction
+                            << "-coarsenLevel: coarse cell " << coarseCelli << " of the " << currNx << " x " << currNy
+                            << " x " << currNz << " lattice holds no cell of the window: the window is not a uniform"
+                            << " block of cells; run with -coarsenGroup" << exit(FatalError);
+                    }
+                }
+            }
+            else
             for (label fk = 0; fk < currNz; ++fk)
             {
                 label ck = fk / 2;
@@ -5457,6 +7982,7 @@ int main(int argc, char *argv[])
         // Write the coarse mesh
         Info<< "  Writing coarse mesh..." << endl;
         coarseMesh.write();
+        }   // box path
 
         // Now create fvMesh from the written polyMesh to write fields
         fvMesh coarseFvMesh
@@ -5480,8 +8006,23 @@ int main(int argc, char *argv[])
 
             // Read original field to get BC structure and dimensions
             fileName origFieldPath = extractDir / initialTimeDir / fieldName;
-            IFstream ifs(origFieldPath);
-            dictionary origFieldDict(ifs);
+            // (the field file may be binary: read it as the field reader does, not as an ASCII dictionary)
+            const dictionary origFieldDict
+            (
+                localIOdictionary::readContents
+                (
+                    IOobject
+                    (
+                        fieldName,
+                        extractTime.timeName(),
+                        fineMesh,
+                        IOobject::MUST_READ,
+                        IOobject::NO_WRITE,
+                        IOobject::NO_REGISTER
+                    ),
+                    volScalarField::typeName
+                )
+            );
 
             // Determine dimensions based on field name (common CFD fields)
             // Use helper lambda to create properly dimensioned field
@@ -5537,6 +8078,7 @@ int main(int argc, char *argv[])
             // Write field manually to preserve original BC structure
             fileName fieldPath = extractDir / initialTimeDir / fieldName;
             OFstream os(fieldPath);
+            if (!legacyMode) os.precision(17);   // -legacy: the default precision, as resimFoam v1.1
 
             os  << "/*--------------------------------*- C++ -*----------------------------------*\\" << nl
                 << "| =========                 |                                                 |" << nl
@@ -5578,11 +8120,58 @@ int main(int argc, char *argv[])
             {
                 const word& patchName = coarseFvMesh.boundary()[patchI].name();
                 os << "    " << patchName << nl << "    {" << nl;
-                if (bfDict.found(patchName))
+                std::string rimEntry;
+                word rimType;
+                if
+                (
+                    patchName == "oldInternalFaces"
+                 && m3WindowRimEntry(fieldName, boundaryDataFields.found(fieldName), rimEntry, rimType)
+                )
+                {
+                    // the internal-face rim, as on the same-mesh window
+                    os << rimEntry.c_str();
+                }
+                else if (bfDict.found(patchName))
                 {
                     const dictionary& patchDict = bfDict.subDict(patchName);
+                    const labelUList& pfc = coarseFvMesh.boundary()[patchI].faceCells();
                     for (const entry& e : patchDict)
                     {
+                        // a list of the fine patch does not fit the coarse patch: the patch value is rebuilt from
+                        // the coarsened cells beside the faces, any other per-face list is dropped (the condition
+                        // recomputes it at the first step)
+                        bool isList = false;
+                        if (e.isStream())
+                        {
+                            const ITstream& es = e.stream();
+                            isList = (es.size() >= 1 && es[0].isWord() && es[0].wordToken() == "nonuniform");
+                        }
+                        if (isList)
+                        {
+                            // v1.2: a list of a patch kept from the source is carried to the coarse faces
+                            // (the mean of the fine faces of each coarse face, the window's surface recipe)
+                            bool carried = false;
+                            if (!legacyMode && patchName != "oldInternalFaces")
+                            {
+                                const scalarField fine(e.keyword(), patchDict, mesh.boundaryMesh()[patchName].size());
+                                const std::vector<double> src(fine.cdata(), fine.cdata() + fine.size());
+                                std::vector<double> dst;
+                                const polyPatch& cpp = coarseFvMesh.boundaryMesh()[patchI];
+                                if (patchGuard.resample(patchName, src, 1, cpp.faceCentres(), cpp.faceAreas(), dst))
+                                {
+                                    os  << "        " << e.keyword() << "           "
+                                        << resimPatchGuard::listText("scalar", 1, dst, false).c_str() << nl;
+                                    carried = true;
+                                }
+                            }
+                            if (!carried && e.keyword() == "value")
+                            {
+                                os << "        value           nonuniform List<scalar> " << pfc.size() << "(";
+                                forAll(pfc, fi) os << mappedField[pfc[fi]] << " ";
+                                os << ");" << nl;
+                            }
+                            continue;
+                        }
                         os << "        " << e << nl;
                     }
                 }
@@ -5607,8 +8196,23 @@ int main(int argc, char *argv[])
 
             // Read original field to get dimensions
             fileName origFieldPath = extractDir / initialTimeDir / fieldName;
-            IFstream ifs(origFieldPath);
-            dictionary origFieldDict(ifs);
+            // (the field file may be binary: read it as the field reader does, not as an ASCII dictionary)
+            const dictionary origFieldDict
+            (
+                localIOdictionary::readContents
+                (
+                    IOobject
+                    (
+                        fieldName,
+                        extractTime.timeName(),
+                        fineMesh,
+                        IOobject::MUST_READ,
+                        IOobject::NO_WRITE,
+                        IOobject::NO_REGISTER
+                    ),
+                    volVectorField::typeName
+                )
+            );
 
             // Use helper lambda to create properly dimensioned vector field
             auto createVectorField = [&](const dimensionSet& dims) -> volVectorField
@@ -5645,6 +8249,7 @@ int main(int argc, char *argv[])
             // Write field manually to preserve original BC structure
             fileName fieldPath = extractDir / initialTimeDir / fieldName;
             OFstream os(fieldPath);
+            if (!legacyMode) os.precision(17);   // -legacy: the default precision, as resimFoam v1.1
 
             os  << "/*--------------------------------*- C++ -*----------------------------------*\\" << nl
                 << "| =========                 |                                                 |" << nl
@@ -5686,11 +8291,63 @@ int main(int argc, char *argv[])
             {
                 const word& patchName = coarseFvMesh.boundary()[patchI].name();
                 os << "    " << patchName << nl << "    {" << nl;
-                if (bfDict.found(patchName))
+                std::string rimEntry;
+                word rimType;
+                if
+                (
+                    patchName == "oldInternalFaces"
+                 && m3WindowRimEntry(fieldName, boundaryDataFields.found(fieldName), rimEntry, rimType)
+                )
+                {
+                    // the internal-face rim, as on the same-mesh window
+                    os << rimEntry.c_str();
+                }
+                else if (bfDict.found(patchName))
                 {
                     const dictionary& patchDict = bfDict.subDict(patchName);
+                    const labelUList& pfc = coarseFvMesh.boundary()[patchI].faceCells();
                     for (const entry& e : patchDict)
                     {
+                        // a list of the fine patch does not fit the coarse patch: the patch value is rebuilt from
+                        // the coarsened cells beside the faces, any other per-face list is dropped (the condition
+                        // recomputes it at the first step)
+                        bool isList = false;
+                        if (e.isStream())
+                        {
+                            const ITstream& es = e.stream();
+                            isList = (es.size() >= 1 && es[0].isWord() && es[0].wordToken() == "nonuniform");
+                        }
+                        if (isList)
+                        {
+                            // v1.2: as for the scalar fields
+                            bool carried = false;
+                            if (!legacyMode && patchName != "oldInternalFaces")
+                            {
+                                const vectorField fine(e.keyword(), patchDict, mesh.boundaryMesh()[patchName].size());
+                                std::vector<double> src(size_t(3)*size_t(fine.size()));
+                                forAll(fine, fi)
+                                {
+                                    src[3*size_t(fi)] = fine[fi].x();
+                                    src[3*size_t(fi) + 1] = fine[fi].y();
+                                    src[3*size_t(fi) + 2] = fine[fi].z();
+                                }
+                                std::vector<double> dst;
+                                const polyPatch& cpp = coarseFvMesh.boundaryMesh()[patchI];
+                                if (patchGuard.resample(patchName, src, 3, cpp.faceCentres(), cpp.faceAreas(), dst))
+                                {
+                                    os  << "        " << e.keyword() << "           "
+                                        << resimPatchGuard::listText("vector", 3, dst, false).c_str() << nl;
+                                    carried = true;
+                                }
+                            }
+                            if (!carried && e.keyword() == "value")
+                            {
+                                os << "        value           nonuniform List<vector> " << pfc.size() << "(";
+                                forAll(pfc, fi) os << mappedField[pfc[fi]] << " ";
+                                os << ");" << nl;
+                            }
+                            continue;
+                        }
                         os << "        " << e << nl;
                     }
                 }
@@ -5711,9 +8368,188 @@ int main(int argc, char *argv[])
             << "  Final mesh: " << coarseFvMesh.nCells() << " cells, "
             << coarseFvMesh.nFaces() << " faces" << nl
             << "  Fields mapped using volume-weighted averaging (conservative)." << nl
-            << "  The resim BC will interpolate boundaryData" << nl
-            << "  to the coarser mesh faces using area-weighted averaging." << nl << endl;
+            << "  The rim condition takes the store's tables through the spatial recipe" << nl
+            << "  (averaging over the source faces of each coarse face)." << nl << endl;
     }
+
+    // ---- brief 4 (2026-11-18): a window that moves as ONE rigid body (a single solid-body motion entry of the source
+    // holds every window cell) and was built on the source's start-time points.  The replay solvers need, as the
+    // source has: constant/polyMesh/points = the points at time zero (the reference of the solid-body motion),
+    // <start>/polyMesh/points = the points at the window start, and the motion's cellZone.  Done here, after any
+    // refinement or coarsening, on the final mesh:
+    //   <start>/polyMesh/points  <- the window points as built (start position);
+    //   constant/polyMesh/points <- the same points taken back with the inverse of the motion's transformation at
+    //                               the window start (solidBodyMotionSolver: points(t) = T(t) points(0));
+    //   constant/polyMesh/cellZones: the motion's zone = every cell of the window (other zones kept).
+    if (windowMovesFlag)
+    {
+        if (rigidT.size() == 1 && rigidFull[0] && !rigidOther && rigidStartPoints)
+        {
+            Time wTime(Time::controlDictName, extractDir.path(), extractDir.name(), false, false);
+            polyMesh wMesh(IOobject(polyMesh::defaultRegion, wTime.constant(), wTime, IOobject::MUST_READ));
+            const fileName cDir(extractDir/"constant"/polyMesh::meshSubDir);
+            const fileName sDir(extractDir/initialTimeDir/polyMesh::meshSubDir);
+            mkDir(sDir);
+            const word ptsName(isFile(cDir/"points") ? "points" : "points.gz");
+            cp(cDir/ptsName, sDir/ptsName);
+            pointIOField pts
+            (
+                IOobject
+                (
+                    "points", wTime.constant(), polyMesh::meshSubDir, wTime,
+                    IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER
+                )
+            );
+            const septernion& T = rigidT[0];
+            scalar dmax = 0;
+            forAll(pts, i)
+            {
+                const point q(T.invTransformPoint(pts[i]));
+                dmax = max(dmax, mag(q - pts[i]));
+                pts[i] = q;
+            }
+            pts.write();
+            Info<< nl << "Rigidly moving window: " << pts.size() << " points -- the start position written to "
+                << initialTimeDir << "/polyMesh/points, constant/polyMesh/points taken back to time zero"
+                << " (largest displacement " << dmax << " m)" << endl;
+            if (!rigidZone[0].empty())
+            {
+                const cellZoneMesh& czm = wMesh.cellZones();
+                label nz = 1;
+                forAll(czm, zi) if (czm[zi].name() != rigidZone[0]) ++nz;
+                OFstream czOs(cDir/"cellZones");
+                czOs << "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       regIOobject;\n"
+                     << "    location    \"constant/polyMesh\";\n    object      cellZones;\n}\n\n";
+                czOs << nz << nl << "(" << nl;
+                forAll(czm, zi)
+                {
+                    if (czm[zi].name() == rigidZone[0]) continue;
+                    czOs << czm[zi].name() << nl << "{" << nl << "    type cellZone;" << nl
+                         << "    cellLabels List<label>" << nl << "    " << czm[zi].size() << nl << "    (" << nl;
+                    for (const label celli : czm[zi]) czOs << "        " << celli << nl;
+                    czOs << "    );" << nl << "}" << nl;
+                }
+                czOs << rigidZone[0] << nl << "{" << nl << "    type cellZone;" << nl
+                     << "    cellLabels List<label>" << nl << "    " << wMesh.nCells() << nl << "    (" << nl;
+                for (label celli = 0; celli < wMesh.nCells(); ++celli) czOs << "        " << celli << nl;
+                czOs << "    );" << nl << "}" << nl << ")" << nl;
+                Info<< "    cellZone " << rigidZone[0] << " of the motion: all " << wMesh.nCells()
+                    << " window cells (constant/polyMesh/cellZones, " << nz << " zone(s))" << endl;
+            }
+        }
+        else if
+        (
+            rigidT.size() == 1 && !rigidFull[0] && !rigidOther && !rigidZone[0].empty()
+         && rigidZoneWinCells.size() == 1 && rigidZoneWinCells[0].size() > 0
+        )
+        {
+            // v1.2: a FIXED window that holds a whole moving zone (resimExtract accepts it only when its cut
+            // faces lie on stationary cells).  As above, for the cells of the zone alone: the window stands on the
+            // source's points of the window start; constant/polyMesh/points gets the zone's points taken back to
+            // time zero, <start>/polyMesh/points the points as built, constant/polyMesh/cellZones the zone.
+            Time wTime(Time::controlDictName, extractDir.path(), extractDir.name(), false, false);
+            polyMesh wMesh(IOobject(polyMesh::defaultRegion, wTime.constant(), wTime, IOobject::MUST_READ));
+            if (wMesh.nCells() != rigidWinNCells)
+            {
+                FatalErrorInFunction
+                    << "A window that holds a whole moving zone (" << rigidZone[0] << ") cannot be refined or coarsened"
+                    << " by resimInit yet (" << rigidWinNCells << " cells extracted, " << wMesh.nCells()
+                    << " in the window mesh): the zone of the motion would be lost." << exit(FatalError);
+            }
+            const labelList& zc = rigidZoneWinCells[0];
+            bitSet zonePoint(wMesh.nPoints()), otherPoint(wMesh.nPoints());
+            {
+                bitSet inZ(wMesh.nCells());
+                inZ.set(zc);
+                forAll(wMesh.cellPoints(), celli)
+                {
+                    for (const label pi : wMesh.cellPoints()[celli]) (inZ.test(celli) ? zonePoint : otherPoint).set(pi);
+                }
+            }
+            label nShared = 0;
+            forAll(zonePoint, pi) if (zonePoint.test(pi) && otherPoint.test(pi)) ++nShared;
+            if (nShared > 0)
+            {
+                FatalErrorInFunction
+                    << "The moving zone " << rigidZone[0] << " shares " << nShared << " points with the stationary"
+                    << " cells of the window: no sliding interface separates them." << exit(FatalError);
+            }
+            const fileName cDir(extractDir/"constant"/polyMesh::meshSubDir);
+            scalar dmax = 0;
+            if (rigidStartPoints)
+            {
+                const fileName sDir(extractDir/initialTimeDir/polyMesh::meshSubDir);
+                mkDir(sDir);
+                const word ptsName(isFile(cDir/"points") ? "points" : "points.gz");
+                cp(cDir/ptsName, sDir/ptsName);
+                pointIOField pts
+                (
+                    IOobject
+                    (
+                        "points", wTime.constant(), polyMesh::meshSubDir, wTime,
+                        IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER
+                    )
+                );
+                const septernion& T = rigidT[0];
+                forAll(pts, i)
+                {
+                    if (!zonePoint.test(i)) continue;
+                    const point q(T.invTransformPoint(pts[i]));
+                    dmax = max(dmax, mag(q - pts[i]));
+                    pts[i] = q;
+                }
+                pts.write();
+            }
+            {
+                const cellZoneMesh& czm = wMesh.cellZones();
+                label nz = 1;
+                forAll(czm, zi) if (czm[zi].name() != rigidZone[0]) ++nz;
+                OFstream czOs(cDir/"cellZones");
+                czOs << "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       regIOobject;\n"
+                     << "    location    \"constant/polyMesh\";\n    object      cellZones;\n}\n\n";
+                czOs << nz << nl << "(" << nl;
+                forAll(czm, zi)
+                {
+                    if (czm[zi].name() == rigidZone[0]) continue;
+                    czOs << czm[zi].name() << nl << "{" << nl << "    type cellZone;" << nl
+                         << "    cellLabels List<label>" << nl << "    " << czm[zi].size() << nl << "    (" << nl;
+                    for (const label celli : czm[zi]) czOs << "        " << celli << nl;
+                    czOs << "    );" << nl << "}" << nl;
+                }
+                czOs << rigidZone[0] << nl << "{" << nl << "    type cellZone;" << nl
+                     << "    cellLabels List<label>" << nl << "    " << zc.size() << nl << "    (" << nl;
+                for (const label celli : zc) czOs << "        " << celli << nl;
+                czOs << "    );" << nl << "}" << nl << ")" << nl;
+            }
+            Info<< nl << "Fixed window with a moving zone inside: cellZone " << rigidZone[0] << " = " << zc.size()
+                << " of the " << wMesh.nCells() << " window cells (constant/polyMesh/cellZones)";
+            if (rigidStartPoints)
+            {
+                Info<< "; the start position written to " << initialTimeDir << "/polyMesh/points, the zone's points in"
+                    << " constant/polyMesh/points taken back to time zero (largest displacement " << dmax << " m)";
+            }
+            else
+            {
+                Info<< "; the window was NOT built on the source's start-time points (-startTimePoints): its points"
+                    << " are the source's constant points, right only for a window that starts at time zero";
+            }
+            Info<< endl;
+        }
+        else
+        {
+            Info<< nl << "NOTE: the window moves, but not as one rigid body on the start-time points ("
+                << rigidT.size() << " solid-body motion entr" << (rigidT.size() == 1 ? "y" : "ies")
+                << (rigidT.size() == 1 && !rigidFull[0] ? " that does not hold every window cell" : "")
+                << (rigidOther ? ", another kind of mesh motion" : "")
+                << (rigidStartPoints ? "" : ", the window was not built on the source's start-time points")
+                << "): the zero-time points, the start-time points and the motion cellZone are left to the"
+                << " case preparation" << endl;
+        }
+    }
+
+    // v1.2: what the window keeps of the source's own boundary; stops
+    // when a condition cannot be taken over (resimPatchGuard.H)
+    patchGuard.finish();
 
     Info<< nl
         << "========================================" << nl
@@ -5733,7 +8569,13 @@ int main(int argc, char *argv[])
             << "  - Ghost cells will be overwritten from constant/boundaryData/ghostCells/" << nl
             << "  - oldInternalFaces patch is at the outer ghost boundary (zeroGradient)" << nl
             << "  - Original extraction boundary faces are internal (stencil preserved)" << nl
-            << "  - Use fvOptions (resimBandConstraint) or solver-level overwrite" << nl;
+            << "  - Mode 2 as validated needs system/fvOptions with one" << nl
+            << "    ResimBandConstraint per band field: U, p and every transported" << nl
+            << "    turbulence field of the source (k, omega, nuTilda); see" << nl
+            << "    tutorials/squareCylinderFace/resim/mode2-band/fvOptions-snippet.txt." << nl
+            << "    resimInit does not write that file.  Without it pimpleFoamPrecise" << nl
+            << "    overwrites only U and p of the band cells after each pressure" << nl
+            << "    correction; k and omega of the band then run free." << nl;
     }
 
     Info<< nl;

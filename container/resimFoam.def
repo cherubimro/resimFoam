@@ -66,11 +66,11 @@ From: ubuntu:24.04
     # DOTFILES.  %files copies the build directory verbatim, and unlike Docker
     # there is no .dockerignore to hold anything back, so every hidden entry in
     # the working tree lands in the sandbox.  Measured on a tree used for
-    # development: .claude/worktrees alone was 14 GB of past feature branches,
+    # development: tool state alone (worktrees of past feature branches) was 14 GB,
     # which took the image from the documented 807 MB to 5.9 GB and shipped
     # internal working state to whoever pulled it.  Neither .git nor tool state
     # belongs in a runtime image.
-    rm -rf /opt/resimFoam/.git /opt/resimFoam/.claude
+    find /opt/resimFoam -mindepth 1 -maxdepth 1 -type d -name '.*' -exec rm -rf {} +
     find /opt/resimFoam -type d -name 'linux*' -path '*/Make/*' -prune -exec rm -rf {} +
     find /opt/resimFoam -type d -name lnInclude -prune -exec rm -rf {} +
 

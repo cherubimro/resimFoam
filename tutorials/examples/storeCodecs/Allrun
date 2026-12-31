@@ -1,0 +1,60 @@
+#!/bin/bash
+#
+# Part of resimFoam (GPLv3, see COPYING), built on OpenFOAM.
+#
+# Example: the store codecs of resimFoam 1.2 on a mode-3 store, each followed by the replay from the
+# decoded store.
+#   resimCodec3p  the face tables of variant C (U, p, gradU, gradp) at knots every 5 steps; the
+#                 replay interpolates in time between the decoded knots
+#   resimCodec3n  the tables of the internal face (U, p and the neighbour tables); -decode -everyStep
+#                 restores every frame
+# The square cylinder (coarse), box window 0.02 -> 0.03 s.  About 10 minutes.
+# (resimCodec2a codes the band of mode 2: see tests/validate-codecs.sh.)
+cd "${0%/*}" || exit 1
+set -euo pipefail
+source ../common/lib.sh
+ex_init storeCodecs
+require_tools resimCodec3p resimCodec3n pimpleFoamPrecise
+
+ex_source
+K="-knot 5 -node 25 -maxStep 100"      # knots every 5 steps, nodes every 25, the 100 steps of the store
+size(){ du -sb "$@" | awk '{s += $1} END{printf "%.1f MB", s/1e6}'; }
+
+# ---- resimCodec3p and variant C ----------------------------------------------
+W=resimulation/codec3p
+ex_window_face $W -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04
+S=$W/constant/boundaryData/oldInternalFaces
+note "3p: the store's frames $(size $S/0.*)"
+# encode: an R3P file in every knot frame and R3P.meta; decode into a new directory
+# 8 node bits and 6 remainder bits (the defaults, 6 and 4, add more noise to the pressure next to the faces)
+( cd $W && run_logged log.encode resimCodec3p -encode $K -nodeBits 8 -remainder 6 )
+note "3p: coded $(size $S/*/R3P $S/R3P.meta) ($(grep -a 'resimCodec3p: node bits' $W/log.encode | sed 's/resimCodec3p: //'))"
+( cd $W && run_logged log.decode resimCodec3p -decode -out ../codec3p-decoded $K )
+# the window reads the decoded knots: the frames replaced, the face entries interpolate in time
+for d in $(ls $S | grep -E '^[0-9]'); do rm -rf $S/$d; done
+cp -a resimulation/codec3p-decoded/* $S/
+for f in $W/$T0/*
+do
+    case "$(foamDictionary $f -entry boundaryField.oldInternalFaces.type -value 2>/dev/null)" in
+        resim*) foamDictionary $f -entry boundaryField.oldInternalFaces.allowTimeInterpolation -set true > /dev/null ;;
+    esac
+done
+note "3p: the window reads $(ls $S | grep -c -E '^[0-9]') decoded knot frames"
+ex_replay $W pimpleFoam
+ex_compare $W "" nop      # the pressure from a coded store is noisier (CHANGELOG, Known limits): reported, not gated
+
+# ---- resimCodec3n and the internal face --------------------------------------
+W=resimulation/codec3n
+ex_window_face $W -initialFields "(U p nut)" -overwrite -mode3BC -lInf 0.04 -mode3InternalFaceBC
+S=$W/constant/boundaryData/oldInternalFaces
+( cd $W && run_logged log.encode resimCodec3n -encode $K )
+note "3n: $(grep -a 'resimCodec3n: tables' $W/log.encode | sed 's/resimCodec3n: //'); $(grep -a '^RESIMCODEC3N_RATIO' $W/log.encode)"
+# the coding error of every table, without writing anything
+( cd $W && run_logged log.check resimCodec3n -decode -check $K )
+grep -a '^RESIMCODEC3N_CHECK' $W/log.check | sed 's/^/      /'
+# every frame restored (the knots decoded, the frames between interpolated) over the store
+( cd $W && run_logged log.decode resimCodec3n -decode -everyStep -out ../codec3n-decoded $K )
+cp -a resimulation/codec3n-decoded/. $S/
+ex_replay $W pimpleFoamPrecise
+ex_compare $W "" nop
+pass "codecs 3p and 3n: the windows replayed from the decoded stores, probes track the source"

@@ -1,0 +1,6 @@
+FoamFile { version 2.0; format ascii; class dictionary; object corotFrameProperties; }
+// the co-rotating frame of the test Test-corotFrame: omega piecewise linear (the Francis ramp of the README)
+origin      (0.01 -0.02 0);
+axis        (0 0 2);
+omega       table ((0 -34.83) (0.39 -34.83) (0.89 -42.54) (100 -42.54));
+frameAngles "constant/boundaryData/frameAngles";

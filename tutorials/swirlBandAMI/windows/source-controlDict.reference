@@ -52,10 +52,12 @@ functions
 {
     stwExtract
     {
-        type            spaceTimeWindowExtract;
+        // the validated campaign ran the predecessor of resimExtract
+        // (spaceTimeWindowExtract); the keys below are the same
+        type            resimExtract;
         enabled         true;
         box             ( ( -0.08 -0.08 0.075 ) ( 0.08 0.08 0.32 ) );
-        outputDir       "/home/bu/nfs/tsg-extract";
+        outputDir       "../tsg-extract";
         fields          ( U p k omega );
         initialFields   ( );
         extractGhostCells true;

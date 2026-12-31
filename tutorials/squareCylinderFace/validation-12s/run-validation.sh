@@ -28,11 +28,12 @@
 #                  drives resimValue(U+gradU) and resimPressure(p+gradp) only,
 #                  and with the algebraic sigma LES model nut is recomputed
 #                  locally; it is on the rim purely because resimExtract has a
-#                  single fields() list feeding both writers.  Left in place it
-#                  is worse than dead weight: resimInit gives it a store-reading
-#                  BC WITHOUT allowTimeInterpolation, which is fatal on any
-#                  non-dense store.  Absent, resimInit falls back to
-#                  zeroGradient.  The BAND keeps nut -- it is what allows
+#                  single fields() list feeding both writers.  Dropping it
+#                  saves storage; resimInit then falls back to zeroGradient.
+#                  (Before 2026-12-19 resimInit gave it a store-reading BC
+#                  without allowTimeInterpolation, fatal on any non-dense
+#                  store; -mode3BC now writes the key on every table, so the
+#                  frames would also work.)  The BAND keeps nut -- it is what allows
 #                  nGhostLayers 3 instead of 4 in modes 1 and 2.
 #   NPROCS     MPI ranks for the SOURCE run.  Defaults to the node's physical
 #              cores so a clean clone runs unconfigured; pass it explicitly on a
@@ -332,8 +333,8 @@ else
                   i=int(t/dt+0.5); w0=int(w/dt+0.5);
                   print (i%s==0 || i==w0+1 || i==w0+2) ? 1 : 0 }')" = 1 ] \
                 || { rm -rf "$d"; continue; }
-            rm -f "$d/nut"   # see header: mode 3 never reads it, and its BC is
-        done                 # written without allowTimeInterpolation
+            rm -f "$d/nut"   # see header: mode 3 does not need it on the
+        done                 # strided frames (storage)
         note "N=$RIM_NSTRIDE rim store: $(ls "$OIF" | grep -cE '^[0-9]') frames kept (incl. 2 dense lookback knots), nut dropped"
     fi
     resimQuantize -case "$C" -patch oldInternalFaces -field U -ncomp 3 -mant 6

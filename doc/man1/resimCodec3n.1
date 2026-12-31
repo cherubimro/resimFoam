@@ -1,0 +1,137 @@
+.TH "RESIMCODEC3N" 1 "OpenFOAM-v2512" "github.com/cherubimro/resimFoam" "resimFoam Manual"
+.SH "NAME"
+resimCodec3n \- part of \fBresimFoam\fR (4D simulation-window reconstruction, GPLv3).
+.SH "SYNOPSIS"
+\fBresimCodec3n\fR [\fIOPTIONS\fR]
+.SH "DESCRIPTION"
+.nf
+Mode 3+ codec with the rim neighbour tables (hierarchical block float, 8-bit
+log scales, rANS; k / omega in log space).
+.fi
+.SH "OPTIONS"
+.TP
+\fB\-case\fR \fIdir\fR
+Case directory (instead of current directory)
+.TP
+\fB\-check\fR
+-decode: write nothing; compare every frame up to the last node (knots decoded,
+the frames between interpolated, the level restored as -everyStep) with the
+store's true frames; prints RESIMCODEC3N_CHECK lines
+.TP
+\fB\-checkStride\fR \fIn\fR
+-check: compare every n-th step only (default 1)
+.TP
+\fB\-decode\fR
+decode into -out
+.TP
+\fB\-deltaT\fR \fIdt\fR
+solver time step (default: the deltaT of the store's extractionMetadata;
+1.25e-4 when it has none)
+.TP
+\fB\-encode\fR
+encode the knot frames (writes R3N sidecars and R3N.meta)
+.TP
+\fB\-everyStep\fR
+-decode: write EVERY frame up to the last node (the knots decoded, the frames
+in between the Catmull-Rom interpolation of the decoded knots, as
+the replay would compute it) with the per-frame pressure LEVEL of p / nbrp
+restored from the level table of R3N.meta (the source's step-to-step level
+noise is not reproducible from knots)
+.TP
+\fB\-exactKnots\fR
+-decode: use the store's TRUE knot frames instead of decoding R3N (the
+lossless-knot null control: the same interpolation and level restoration as the
+coded path; no R3N needed)
+.TP
+\fB\-fluxCorrection\fR
+per-knot global net-flux correction of the decoded U table (static windows)
+.TP
+\fB\-knot\fR \fIn\fR
+knot spacing in steps (default 5)
+.TP
+\fB\-knotStore\fR \fIdir\fR
+-exactKnots: read the knot frames from this store instead (e.g. a quantized
+copy: the v1.1 codecs through the same check / decode path)
+.TP
+\fB\-logFloor\fR \fIx\fR
+floor of k / omega before the logarithm (default 1e-12)
+.TP
+\fB\-maxStep\fR \fIn\fR
+last step used (default 100000)
+.TP
+\fB\-noLevel\fR
+-decode: do not restore the per-step pressure level between the knots (the
+replay's own interpolation of a knot store)
+.TP
+\fB\-node\fR \fIn\fR
+node spacing in steps (default 15)
+.TP
+\fB\-nodeBits\fR \fIbits\fR
+node mantissa bits (default 8; codec search 2026-10-24)
+.TP
+\fB\-out\fR \fIdir\fR
+output store directory for -decode (its constant/boundaryData/<patch>)
+.TP
+\fB\-patch\fR \fIname\fR
+table directory below constant/boundaryData (default oldInternalFaces)
+.TP
+\fB\-remainder\fR \fIbits\fR
+remainder mantissa bits (default 6; codec search 2026-10-24: 4 cost +11 % U /
++19 % k on the rotor window)
+.TP
+\fB\-store\fR \fIdir\fR
+the store's boundaryData/<patch> directory (default
+<case>/constant/boundaryData/<patch>)
+.TP
+\fB\-tables\fR \fIlist\fR
+the coded tables as name:components:log, e.g. "U:3:0 p:1:0 k:1:1 omega:1:1" --
+with -patch ghostCells the mode-2 band (every layer, U coded directly, k /
+omega in log space); default: the rim tables
+.TP
+\fB\-doc\fR
+Display documentation in browser
+.TP
+\fB\-help\fR
+Display short help and exit
+.TP
+\fB\-help-full\fR
+Display full help and exit
+.SS "ADVANCED OPTIONS"
+.TP
+\fB\-debug-switch\fR \fIname=val\fR
+Set named DebugSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-fileHandler\fR \fIhandler\fR
+Override the file handler type
+.TP
+\fB\-info-switch\fR \fIname=val\fR
+Set named InfoSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-lib\fR \fIname\fR
+Additional library or library list to load.
+[Can be used multiple times]
+.TP
+\fB\-no-libs\fR
+Disable use of the controlDict 'libs' entry
+.TP
+\fB\-noFunctionObjects\fR
+Do not execute function objects
+.TP
+\fB\-opt-switch\fR \fIname=val\fR
+Set named OptimisationSwitch (default value: 1).
+[Can be used multiple times]
+.TP
+\fB\-doc-source\fR
+Display source code in browser
+.TP
+\fB\-help-man\fR
+Display full help (manpage format) and exit
+.TP
+\fB\-help-notes\fR
+Display help notes (description) and exit
+.SH "SEE ALSO"
+Online documentation https://github.com/cherubimro/resimFoam
+.SH COPYRIGHT
+Copyright \(co 2024-2026 Alin-Adrian Anton <alin.anton@upt.ro>.  GPLv3.
