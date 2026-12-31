@@ -1,6 +1,6 @@
 # resimFoam
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21880125.svg)](https://doi.org/10.5281/zenodo.21880125)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18516872.svg)](https://doi.org/10.5281/zenodo.18516872)
 
 **Minimal boundary-data extraction and re-simulation of 4D flow regions of
 interest** for OpenFOAM (v2606). GPLv3.
@@ -8,8 +8,7 @@ interest** for OpenFOAM (v2606). GPLv3.
 Record the boundary data of a space-time window of a running simulation once;
 re-simulate the window interior at will — with the same or a different turbulence
 model, schemes, or interior mesh — at a small fraction of the source's storage and
-compute. Companion paper: *"Minimal boundary-data extraction for re-simulation of
-4D flow regions of interest"* (in preparation).
+compute. Companion paper: *"resimFoam: Minimal boundary data extraction of 4D flow regions of interest for re-simulation"* (under review).
 
 ## Status
 
@@ -317,11 +316,10 @@ exact 0.0) are what tell you the result is sound.
 ## Citing this work and license
 
 resimFoam implements the space-time window method developed in the references
-below; the companion paper, *"resimFoam: Minimal boundary-data extraction for
-re-simulation of 4D flow regions of interest"*, is in preparation. Until it
+below; the companion paper, *"resimFoam: Minimal boundary data extraction of 4D flow regions of interest for re-simulation"*, is under review. Until it
 appears, if you publish please consider citing the references below alongside
 the repository URL and the archived release
-(DOI: [10.5281/zenodo.21880125](https://doi.org/10.5281/zenodo.21880125)):
+(DOI of all versions: [10.5281/zenodo.18516872](https://doi.org/10.5281/zenodo.18516872)):
 
 * A.-A. Anton, *Space-Time Window Reconstruction in Parallel High Performance
   Numeric Simulations. Application for CFD*. PhD thesis, Universitatea Politehnica

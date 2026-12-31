@@ -3,8 +3,8 @@
 Professional GPLv3 OpenFOAM tool: **minimal boundary-data extraction and
 re-simulation of 4D flow regions of interest.** Clean-room rewrite importing only
 the winning code and knobs from the spaceTimeWindow research tree. Companion paper:
-*"Minimal boundary-data extraction for re-simulation of 4D flow regions of
-interest."*
+*"resimFoam: Minimal boundary data extraction of 4D flow regions of interest
+for re-simulation."*
 
 ## 1. Mission and non-goals
 

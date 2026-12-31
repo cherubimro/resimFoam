@@ -18,7 +18,8 @@ authors:
 repository-code: "https://github.com/cherubimro/resimFoam"
 license: GPL-3.0-or-later
 version: "1.2"
-date-released: "2026-12-03"   # 1.2 is unreleased: set the date at publication
+date-released: "2026-12-31"
+doi: "10.5281/zenodo.18516872"
 keywords:
   - OpenFOAM
   - computational fluid dynamics
